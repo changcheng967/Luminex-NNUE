@@ -1461,6 +1461,12 @@ def forward(model, wf, bf, stm, cnt, acc=None, want_h=False):
     if DG and not QAT:   # V6's output gate: the value times max(0, 1 + u . a3 + c), u and c the position's tail's
         bk = bucket.view(n)
         _o = _o * torch.clamp(1.0 + (a3.float() * model.dg_u[bk]).sum(1) + model.dg_c[bk], min=0.0)
+    if DRAWVAL and not QAT:   # V6 DV: the value times 1 - a x P(draw), P(draw) the draw head's, a the tail's (zero at
+        # the start: the value unchanged); the draw head's logit as draw_logit() takes it, here on the value before DV
+        bk = bucket.view(n)
+        zd = h if (want_h and DRAW_MERGE) else model.dhead(hv)
+        d = zd.float().gather(1, bucket).view(n) + model.dhead_p[bk] * (_o.detach().float().abs() / 400.0)
+        _o = _o * (1.0 - model.dv_a[bk].clamp(-1.0, 1.0) * torch.sigmoid(d))
     return (_o, h) if want_h else _o
 
 
@@ -1484,6 +1490,9 @@ def batch_loss(pred, tgt, flag):
 DRAW_W = float(os.environ.get("NNUE_DRAW_W", "0"))
 DRAW_MERGE = os.environ.get("NNUE_DRAW_MERGE", "0") == "1"   # see forward()
 DG = os.environ.get("NNUE_DG", "0") == "1"   # V6 gate night: the output gate (see forward and main)
+DRAWVAL = os.environ.get("NNUE_DRAWVAL", "0") == "1"   # V6 DV: the draw head scales the value (see forward and main)
+if DRAWVAL and DRAW_W <= 0:
+    raise SystemExit("FAIL: NNUE_DRAWVAL=1 needs the draw head (NNUE_DRAW_W > 0)")
 TT32 = os.environ.get("NNUE_TT32", "0") == "1"   # V6 gate night: 32 typed tails (see expand, forward and main)
 PB3 = os.environ.get("NNUE_PB3", "0") == "1"   # V6 gate night: feature rows by phase too (see expand and main)
 SEP_W = float(os.environ.get("NNUE_SEP", "0"))   # V6 gate night 2: the separation term's weight (see sep_term)
@@ -1637,6 +1646,8 @@ def evaluate(model, val, gstep):
           f"won (pred/target) {' '.join(bins)} corr={corr:.3f} | "
           f"tail dead/stuck L2 {d2}/{s2} of {n2}, L3 {d3}/{s3} of {n3} | material (cp) {material_probe(model)}", flush=True)
     REL.health(model, gstep, val[:k])
+    if DRAWVAL:   # V6 DV: how far each tail scales its value by the draw head
+        print(f"[DV step {gstep}] a per tail: {' '.join(f'{x:+.4f}' for x in model.dv_a.detach().float().cpu().tolist())}", flush=True)
     print(f"[GATE HEALTH step {gstep}] loss={loss:.9f}", flush=True)
 
 
@@ -1804,6 +1815,10 @@ def main():
         model.dg_u = torch.nn.Parameter(torch.zeros(model.num_buckets, model.L3, device=dev))
         model.dg_c = torch.nn.Parameter(torch.zeros(model.num_buckets, device=dev))
         print(f"[dg] output gate on: {model.num_buckets} tails x ({model.L3} + 1) weights, zero (factor 1)", flush=True)
+    if DRAWVAL:   # V6 DV: a per tail, zero at the start: the value unchanged until the data moves it
+        model.dv_a = torch.nn.Parameter(torch.zeros(model.num_buckets, device=dev))
+        print(f"[dv] draw-shaped value on: the value x (1 - a x P(draw)), a per tail ({model.num_buckets}), zero; "
+              f"P(draw) the draw head's (loss weight {DRAW_W:g})", flush=True)
     gstep, opt_state = 0, None
     res = env("NNUE_RESUME", "")
     if res:
@@ -1861,6 +1876,8 @@ def main():
         groups.append(REL.group(model, LR))
     if DG:   # the output gate: its own group, the last, no weight decay, the tail's learning rate
         groups.append({"params": [model.dg_u, model.dg_c], "weight_decay": 0.0, "lr": LR * TAIL_LR_MULT})
+    if DRAWVAL:   # DV's a: its own group, the last, no weight decay, the tail's learning rate
+        groups.append({"params": [model.dv_a], "weight_decay": 0.0, "lr": LR * TAIL_LR_MULT})
     opt = torch.optim.AdamW(groups, lr=LR, amsgrad=True, fused=True)
     if opt_state:
         opt.load_state_dict(opt_state)
