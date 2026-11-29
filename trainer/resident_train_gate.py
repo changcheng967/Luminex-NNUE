@@ -969,6 +969,12 @@ def expand(rec):
     if PB3:   # V6's phase-bucketed rows: men 26-32, 13-25, 2-12 -> table block 0, 1, 2 of 32 king buckets each
         ph = torch.where(cnt >= 26, 0, torch.where(cnt >= 13, 1, 2)).view(n, 1) * (32 * 768)
         wf, bf = wf + ph, bf + ph
+    if QB:   # V6 queen blocks: a side's rows move to a second set of PB3's three phase blocks while the other side has
+        # a queen (white's view reads black's queen, black's view white's). Prior art: GaiaChess's GaiaNet-T7 indexes
+        # its piece-square inputs by whether the opponent has a queen; Triumviratus 9.0 splits experts at the queen.
+        wq = ((codes == 4) & valid).any(1).view(n, 1).long()
+        bq = ((codes == 10) & valid).any(1).view(n, 1).long()
+        wf, bf = wf + bq * (96 * 768), bf + wq * (96 * 768)
     wf = torch.where(valid, wf, NUM_INPUTS)
     bf = torch.where(valid, bf, NUM_INPUTS)
     target = rec[:, 24:26].contiguous().view(torch.int16).view(n).float()
@@ -1491,8 +1497,12 @@ SEP_S = float(os.environ.get("NNUE_SEP_SCALE", "100"))   # its scale, cp
 SEP_MODE = os.environ.get("NNUE_SEP_MODE", "softplus")   # V6 night 3: softplus (gate4) or gap (one-sided, label-matched)
 DRAW_PULL = float(os.environ.get("NNUE_DRAWPULL", "0"))   # V6 night 3: quiet label-draws pulled toward their label
 DRAW_PULL_S = float(os.environ.get("NNUE_DRAWPULL_SCALE", "100"))   # its scale, cp
-if PB3 and NUM_INPUTS != 96 * 768:
-    raise SystemExit(f"FAIL: NNUE_PB3=1 needs the PB3 luminex_nnue_train.py first on PYTHONPATH (NUM_INPUTS {NUM_INPUTS})")
+QB = os.environ.get("NNUE_QB", "0") == "1"   # V6 gate night 6: PB3's blocks twice, by the other side's queen (see expand and main)
+if QB and not PB3:
+    raise SystemExit("FAIL: NNUE_QB=1 needs NNUE_PB3=1 (the queen blocks double PB3's three phase blocks)")
+if PB3 and NUM_INPUTS != (192 if QB else 96) * 768:
+    raise SystemExit(f"FAIL: NNUE_PB3=1{' NNUE_QB=1' if QB else ''} needs the {'PB6' if QB else 'PB3'} luminex_nnue_train.py "
+                     f"first on PYTHONPATH (NUM_INPUTS {NUM_INPUTS})")
 
 
 def draw_logit(model, h, pred, cnt):
@@ -1827,6 +1837,12 @@ def main():
             sd = dict(sd)
             sd["ft.weight"] = torch.cat([w[:-1], w[:-1], w[:-1], w[-1:]], 0)
             print(f"[pb3] feature table {tuple(w.shape)} -> {tuple(sd['ft.weight'].shape)}: each phase a copy of 06's", flush=True)
+        if QB and sd["ft.weight"].shape[0] == 96 * 768 + 1:   # V6 queen blocks: PB3's three blocks copied once more
+            w = sd["ft.weight"]
+            sd = dict(sd)
+            sd["ft.weight"] = torch.cat([w[:-1], w[:-1], w[-1:]], 0)
+            print(f"[qb] feature table {tuple(w.shape)} -> {tuple(sd['ft.weight'].shape)}: the other side's queen on and "
+                  f"off each a copy of the start's PB3 blocks, so step 0 is the start exactly", flush=True)
         ck_l1 = sd["l2.weight"].shape[1] // 2
         if ck_l1 != L1:
             LNNUE.net2net_widen(model, sd, ck_l1)
