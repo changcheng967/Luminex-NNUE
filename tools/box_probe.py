@@ -389,11 +389,12 @@ def build(cc, cxx, stdlib_opts, src, cpus):
 
 # ---------------------------------------------------------------- 3-5. measuring
 class Engine:
-    def __init__(self, exe, net, env_extra=None, errfile=None):
+    def __init__(self, exe, net, env_extra=None, errfile=None, cpu=None):
         env = dict(os.environ, **(env_extra or {}))
         self.err = open(errfile, "w") if errfile else subprocess.DEVNULL
+        pin = (lambda: os.sched_setaffinity(0, {cpu})) if cpu is not None else None   # before it allocates anything
         self.p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True,
-                                  bufsize=1, env=env)
+                                  bufsize=1, env=env, preexec_fn=pin)
         self.send("uci"); self.until("uciok")
         for k, v in (("Threads", 1), ("Hash", 16), ("NNUEFile", net)):
             self.send(f"setoption name {k} value {v}")
@@ -431,8 +432,8 @@ class Engine:
             self.err.close()
 
 
-def run_step(exe, net, k, seconds, env_extra=None, errs=None):
-    engines = [Engine(exe, net, env_extra, errs[i] if errs else None) for i in range(k)]
+def run_step(exe, net, k, seconds, env_extra=None, errs=None, cpus=None):
+    engines = [Engine(exe, net, env_extra, errs[i] if errs else None, cpus[i] if cpus else None) for i in range(k)]
     stop = time.time() + seconds
 
     def loop(i, e):
@@ -552,6 +553,152 @@ def sample_report(counts, outside, frames, total, src):
         say(f"   {c / total:6.2%}  {k}")
 
 
+# ---------------------------------------------------------------- A/B mode (PROBE_MODE=ab)
+# PROBE_AB="name=REF[:pgo][:pin|:spread],...": REF a commit or branch of changcheng967/Luminex ("main" = the commit
+# above); pgo = a profile-guided build (trained on bench + game positions with the network, as the OpenBench client
+# trains); pin = each copy on its own vCPU of NUMA node 0, set before the engine allocates; spread = alternating
+# nodes. Every variant must search the same nodes (bench); then PROBE_ROUNDS rounds, the order reversed each round.
+AB_DEFAULT = "base=main,pin=main:pin,spread=main:spread,pgo=main:pgo,pgo+pin=main:pgo:pin"
+
+
+def node_cpus():
+    allowed = os.sched_getaffinity(0)
+    nodes = {}
+    base = "/sys/devices/system/node"
+    for d in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if re.fullmatch(r"node\d+", d):
+            cl = read(os.path.join(base, d, "cpulist")) or ""
+            cpus = []
+            for part in cl.split(","):
+                if "-" in part:
+                    a, b = part.split("-")
+                    cpus += range(int(a), int(b) + 1)
+                elif part.strip():
+                    cpus.append(int(part))
+            nodes[int(d[4:])] = [c for c in cpus if c in allowed]
+    return nodes or {0: sorted(allowed)}
+
+
+def pin_plan(how, k):
+    nodes = node_cpus()
+    if how == "pin":
+        return nodes[min(nodes)][:k]
+    if how == "spread":
+        lists = [nodes[n] for n in sorted(nodes)]
+        out, i = [], 0
+        while len(out) < k:
+            for l in lists:
+                if i < len(l) and len(out) < k:
+                    out.append(l[i])
+            i += 1
+        return out
+    return None
+
+
+def source_for(ref):
+    sha = COMMIT if ref == "main" else ref
+    d = os.path.join(W, f"src-{sha[:12]}")
+    if not os.path.exists(os.path.join(d, "CMakeLists.txt")):
+        tgz = d + ".tar.gz"
+        fetch(f"https://codeload.github.com/changcheng967/Luminex/tar.gz/{sha}", tgz)
+        with tarfile.open(tgz) as tf:
+            top = tf.getmembers()[0].name.split("/")[0]
+            for m in tf.getmembers():
+                m.name = m.name.split("/", 1)[1] if "/" in m.name else ""
+            members = [m for m in tf.getmembers() if m.name]
+            try:
+                tf.extractall(d, members=members, filter="tar")
+            except TypeError:
+                tf.extractall(d, members=members)
+        os.remove(tgz)
+        with open(os.path.join(d, ".top"), "w") as f:
+            f.write(top)
+    return d, (read(os.path.join(d, ".top")) or sha).split("-")[-1][:10]
+
+
+def cmake_build(cc, cxx, stdlib_opts, src, bdir, cpus, cxxflags="", ldflags=""):
+    shutil.rmtree(bdir, ignore_errors=True)
+    extra = next((o.split("=", 1)[1].strip('"') for o in stdlib_opts if o.startswith("-DLUX_EXTRA_CXX=")), "")
+    std_ld = next((o.split("=", 1)[1].strip('"') for o in stdlib_opts if o.startswith("-DCMAKE_EXE_LINKER_FLAGS=")), "")
+    libs = [o for o in stdlib_opts if o.startswith("-DCMAKE_CXX_STANDARD_LIBRARIES=")]
+    sh(f"cmake -S {src} -B {bdir} -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER={cc} "
+       f"-DCMAKE_CXX_COMPILER={cxx} -DLUMINEX_MARCH=x86-64-v3 -DCMAKE_CXX_FLAGS=\"{extra} {cxxflags}\" "
+       f"-DCMAKE_EXE_LINKER_FLAGS=\"{std_ld} {ldflags}\" {' '.join(libs)}")
+    sh(f"cmake --build {bdir} -j {max(2, cpus)}")
+    return os.path.join(bdir, "luminex")
+
+
+def bench_of(exe, env=None):
+    out = sh(f"{exe} bench 2>&1 | grep -i 'nodes searched'", env=env, check=False)
+    m = re.search(r"(\d+)", out)
+    return int(m.group(1)) if m else None
+
+
+def build_variant(cc, cxx, stdlib_opts, ref, pgo, net, cpus):
+    src, short = source_for(ref)
+    tag = f"{short}{'-pgo' if pgo else ''}"
+    if not pgo:
+        return cmake_build(cc, cxx, stdlib_opts, src, os.path.join(W, f"b-{tag}"), cpus), short
+    prof = os.path.join(W, f"prof-{short}")
+    shutil.rmtree(prof, ignore_errors=True)
+    os.makedirs(prof)
+    gen = cmake_build(cc, cxx, stdlib_opts, src, os.path.join(W, f"b-{short}-gen"), cpus,
+                      "-fprofile-instr-generate", "-fprofile-instr-generate")
+    env = dict(os.environ, LLVM_PROFILE_FILE=os.path.join(prof, "%p.profraw"))
+    bench_of(gen, env)
+    e = Engine(gen, net, {"LLVM_PROFILE_FILE": os.path.join(prof, "%p.profraw")})
+    for fen in FENS[:14]:
+        e.send("ucinewgame"); e.send("isready"); e.until("readyok")
+        e.send(f"position fen {fen}"); e.send("go nodes 300000"); e.until("bestmove")
+    e.quit()
+    pd = os.path.join(prof, "luminex.profdata")
+    sh(f"{os.path.join(LL, 'bin', 'llvm-profdata')} merge -o {pd} {os.path.join(prof, '*.profraw')}")
+    use = cmake_build(cc, cxx, stdlib_opts, src, os.path.join(W, f"b-{tag}"), cpus,
+                      f"-fprofile-instr-use={pd} -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date")
+    return use, short
+
+
+def run_ab(cc, cxx, stdlib_opts, net, cpus):
+    spec = os.environ.get("PROBE_AB", AB_DEFAULT)
+    rounds = int(os.environ.get("PROBE_ROUNDS", 3))
+    variants = []
+    builds = {}
+    say(f"\n== 3. A/B: {spec}; {rounds} rounds of {STEP:.0f} s, {cpus} copies at once")
+    nodes = node_cpus()
+    say("   NUMA nodes (usable vCPUs): " + ", ".join(f"node {n}: {len(c)}" for n, c in sorted(nodes.items())))
+    for item in spec.split(","):
+        name, rest = item.split("=", 1)
+        parts = rest.split(":")
+        ref, pgo = parts[0], "pgo" in parts[1:]
+        how = "pin" if "pin" in parts[1:] else "spread" if "spread" in parts[1:] else None
+        key = (ref, pgo)
+        if key not in builds:
+            t = time.time()
+            exe, short = build_variant(cc, cxx, stdlib_opts, ref, pgo, net, cpus)
+            builds[key] = (exe, short, bench_of(exe))
+            say(f"   built {ref} ({short}){' + PGO' if pgo else ''} in {time.time() - t:.0f} s: bench {builds[key][2]}")
+        variants.append((name, builds[key][0], how))
+    benches = {b[2] for b in builds.values()}
+    if len(benches) > 1:
+        say(f"   NOTE: the builds search different trees (benches {sorted(benches)}): compare speed only")
+    res = {name: [] for name, _, _ in variants}
+    order = list(range(len(variants)))
+    for r in range(rounds):
+        for i in (order if r % 2 == 0 else order[::-1]):
+            name, exe, how = variants[i]
+            per = run_step(exe, net, cpus, STEP, cpus=pin_plan(how, cpus))
+            v = sum(n / max(s, 1e-9) for n, s in per) / len(per)
+            res[name].append(v)
+            say(f"   round {r + 1}: {name:12s} {v / 1e6:.3f} M nodes/s a copy")
+    base = res[variants[0][0]]
+    bm = sum(base) / len(base)
+    say("\n   variant        M nodes/s a copy (mean, min-max)      v the first")
+    for name, _, _ in variants:
+        v = res[name]
+        m = sum(v) / len(v)
+        say(f"   {name:12s}   {m / 1e6:.3f}  ({min(v) / 1e6:.3f}-{max(v) / 1e6:.3f})            x{m / bm:.3f}")
+
+
 def main():
     os.makedirs(W, exist_ok=True)
     os.chdir(W)
@@ -563,6 +710,12 @@ def main():
     cpus = system_report()
     cc, cxx, stdlib_opts = setup_tools()
     src, net = get_source_and_net()
+    if os.environ.get("PROBE_MODE") == "ab":
+        run_ab(cc, cxx, stdlib_opts, net, cpus)
+        with open(os.path.join(W, "report_ab.txt"), "w") as f:
+            f.write("\n".join(REPORT) + "\n")
+        say(f"\nDONE: the report is in {os.path.join(W, 'report_ab.txt')}: paste it back.")
+        return
     exe, lib, tsc = build(cc, cxx, stdlib_opts, src, cpus)
 
     say(f"\n== 3. speed with the network (Threads=1, Hash=16, go nodes {NODES}, {len(FENS)} game positions)")
