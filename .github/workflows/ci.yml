@@ -35,12 +35,34 @@ jobs:
         curl -fsSL --retry 5 "https://codeload.github.com/official-stockfish/nnue-pytorch/tar.gz/$NP_COMMIT" \
           | tar xz -C "$RUNNER_TEMP/nnue-pytorch" --strip-components=1
         test -f "$RUNNER_TEMP/nnue-pytorch/data_loader/cpp/lib/binpack.h"
-    - name: Build the C++ tools as the trainer and the cells build them
+    # Every build is clang 23 with lld, never g++ (the project's build rule). Installed the way the engine's CI does it
+    # (Luminex .github/scripts/ci.sh, install_linux): apt.llvm.org, three tries, and the job fails without clang 23.
+    - name: Install clang 23 and lld
       run: |
-        dpkg -s libzstd-dev > /dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q libzstd-dev; }
+        V=23
+        sudo apt-get update -q && sudo apt-get install -y -q lsb-release wget gnupg software-properties-common libzstd-dev
+        for i in 1 2 3; do
+          if curl -fsSL --retry 3 --max-time 60 https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh" \
+              && sudo bash "$RUNNER_TEMP/llvm.sh" "$V" \
+              && sudo apt-get install -y -q "clang-$V" "lld-$V" \
+              && "clang++-$V" --version | sed -n 1p | grep -E "clang version $V\." \
+              && "ld.lld-$V" --version | sed -n 1p; then
+            echo "CXX=clang++-$V" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "::warning::apt.llvm.org: attempt $i of 3 failed"
+          [ "$i" -lt 3 ] && sleep $((i * 30))
+        done
+        echo "::error::no clang $V on this runner"
+        exit 1
+    # The trainer's on-first-use builds (resident_train.py, check_binfeed.py) still call g++; they move to clang 23
+    # together with the box kits that install it.
+    - name: Build the C++ tools with clang 23 (lld; executables without PIE)
+      run: |
         inc="$RUNNER_TEMP/nnue-pytorch/data_loader/cpp"; out="$RUNNER_TEMP/bin"; mkdir -p "$out"
-        g++ -O3 -march=native -shared -fPIC -pthread trainer/feeder.cpp -o "$out/libfeeder.so"
-        g++ -O3 -march=native -std=c++20 -shared -fPIC -pthread -I "$inc" trainer/binfeed.cpp -o "$out/libbinfeed.so"
-        g++ -O2 -std=c++20 -pthread -I "$inc" -o "$out/binpack2lcr" trainer/binpack2lcr.cpp
-        g++ -O2 -std=c++20 -I "$inc" -o "$out/lgs2lcr" trainer/lgs2lcr.cpp -lzstd
-        g++ -O2 -std=c++20 -I "$inc" -o "$out/sf_binpack_dump" trainer/sf_binpack_dump.cpp -lzstd
+        lib="-fuse-ld=lld -shared -fPIC"; exe="-fuse-ld=lld -fno-pie -no-pie"
+        "$CXX" -O3 -march=native $lib -pthread trainer/feeder.cpp -o "$out/libfeeder.so"
+        "$CXX" -O3 -march=native -std=c++20 $lib -pthread -I "$inc" trainer/binfeed.cpp -o "$out/libbinfeed.so"
+        "$CXX" -O2 -std=c++20 $exe -pthread -I "$inc" -o "$out/binpack2lcr" trainer/binpack2lcr.cpp
+        "$CXX" -O2 -std=c++20 $exe -I "$inc" -o "$out/lgs2lcr" trainer/lgs2lcr.cpp -lzstd
+        "$CXX" -O2 -std=c++20 $exe -I "$inc" -o "$out/sf_binpack_dump" trainer/sf_binpack_dump.cpp -lzstd
