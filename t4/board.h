@@ -1,10 +1,11 @@
 // The board table (96 blocks of 768 rows, 1,024 lanes) with the first and second layer around it, for one card of compute capability 7.5.
 //
 // A view has one row a man, about 20 of the 768 rows of its block, so the sums are taken row by row and never as a matrix product.
-// What makes that fast is where the rows lie: a block's rows for 32 lanes in 16 bits are 48 KB, the shared memory of one
-// multiprocessor. forward() goes through the 32 tiles of lanes and adds up every view's rows from there. backward() adds a view's
-// gradient into its rows there too, and the multiprocessor that holds a tile's whole gradient updates the tile's weights at once,
-// so the gradient never travels to the card's memory.
+// What makes that fast is where the numbers lie. A block's rows for 32 lanes in 16 bits are 48 KB, the shared memory of one
+// multiprocessor, and forward() adds up every view's rows from there, one tile of 32 lanes after the other. relations() does the same for
+// the most used rows of the relation table. backward() turns the work round: 1,024 views' gradients for 16 lanes lie in shared memory, by_row() has
+// sorted the views' rows so that each pair of threads sums an equal share of them in registers, and the multiprocessor that holds a tile's
+// whole gradient updates the tile's weights at once, so the gradient never travels to the card's memory.
 //
 // Numbers. A weight is a 32-bit whole number, 2048 * 65536 steps to 1.0. Its upper half, rounded, is the engine's own int16 weight and all
 // the forward pass reads. Two lanes share a word V = b * 65536 + a with a signed, so that sums of words are the two sums, exact as long
@@ -24,10 +25,10 @@ typedef unsigned char u8;
 #define FW 32    // warps in a block of forward(), each of them takes two groups
 #endif
 #ifndef BW
-#define BW 16    // warps in a block of backward()
+#define BW 32    // warps in a block of backward()
 #endif
 #ifndef WIN
-#define WIN 16   // turns of BW groups before the 16-bit sums are moved into 32 bits: 4,096 views
+#define WIN 4    // chunks of 1,024 views before the 16-bit sums are moved into 32 bits
 #endif
 #define RT 8     // tiles whose lanes the relation table shares, 32 lanes each
 #ifndef GT
@@ -37,8 +38,15 @@ typedef unsigned char u8;
 #define ROWS 768
 #define BLOCKS 96
 #define TWORDS (ROWS * 16)   // words of a tile
+#define CHUNK 64             // groups that forward() and backward() take at a time, 1,024 views
+#define WORKERS 512          // equal shares of a chunk's sorted rows
+#define ENTRIES (CHUNK * 16 * 32)
+#define KING_ROW(b) (640 + ((31 - ((b) & 31)) >> 2) * 8 + 4 + ((31 - ((b) & 31)) & 3))   // the view's own king stands on this one square of its block, in every view
 #ifndef RS
-#define RS 96    // places for a view's relation rows
+#define RS 64    // places for a view's relation rows that are not among the most used
+#endif
+#ifndef RH
+#define RH 64    // places for those that are
 #endif
 
 DEV int imin(int a, int b) { return a < b ? a : b; }
@@ -72,6 +80,15 @@ DEV u32 activate(u32 v, u32& c) {   // two lanes: the activations as whole numbe
     return (u32)((a * a * 127 + (1 << 21)) >> 22) | (u32)((b * b * 127 + (1 << 21)) >> 22) << 16;
 }
 
+DEV void add4(uint4& a, const uint4& x) { a.x += x.x; a.y += x.y; a.z += x.z; a.w += x.w; }
+
+DEV int block_of(const int* ustart, int unit) {   // the table block that a chunk belongs to
+    int b = 0;
+    for (int d = 64; d; d >>= 1)
+        if (b + d < BLOCKS && ustart[b + d] <= unit) b += d;
+    return b;
+}
+
 DEV void add_rows(uint4& a, const char* tile, u32 o) {   // two rows, the places of both in one word
     uint4 x = *(const uint4*)(tile + (o & 0xFFFFu)), y = *(const uint4*)(tile + (o >> 16));
     a.x += x.x + y.x; a.y += x.y + y.y; a.z += x.z + y.z; a.w += x.w + y.w;
@@ -85,18 +102,48 @@ DEV void add_relations(uint4& a, const uint4* tab, const int4& r) {   // four ro
 
 extern __shared__ uint4 shared4[];
 
+// The relation rows' sums of all views, a tile of 32 lanes after the other, so that the second level cache holds the tile's more used rows. The HOT most
+// used ones come from shared memory. hot [768]: their numbers, place 0 is for "none". lists2 [SLOTS][RH / 2]: a view's hot rows as places in the tile, two a word, hcnt how
+// many words, rows [SLOTS][RS] the others, filled up to whole fours with the row of zeros, rcnt how many. Out: xr [8][SLOTS][16] summable words.
+extern "C" __global__ __launch_bounds__(FW * 32) void relations(const uint4* rhi, const int* hot, const int* groups, const uint4* lists2, const u8* hcnt, const int4* rows, const u8* rcnt, uint4* xr) {
+    const int each = 256;   // groups a block takes
+    int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, q = lane >> 2, s = lane & 3, n = groups[BLOCKS];
+    if ((int)blockIdx.x * each >= n) return;
+    for (int i = tid; i < ROWS * 4; i += FW * 32) shared4[i] = i < 4 ? make_uint4(0u, 0u, 0u, 0u) : rhi[(size_t)hot[i >> 2] * 32 + t * 4 + (i & 3)];
+    __syncthreads();
+    const char* tile = (const char*)(shared4 + s);
+    const uint4* tab = rhi + t * 4 + s;
+    for (int k = tid >> 5; k < each; k += FW) {
+        int g = blockIdx.x * each + k;
+        if (g >= n) break;
+        size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
+        uint4 a0 = make_uint4(0u, 0u, 0u, 0u), a1 = a0;
+        const uint4 *l0 = lists2 + v0 * (RH / 8), *l1 = lists2 + v1 * (RH / 8);
+        const int4 *r0 = rows + v0 * (RS / 4), *r1 = rows + v1 * (RS / 4);
+        int h0 = hcnt[v0], h1 = hcnt[v1], c0 = rcnt[v0], c1 = rcnt[v1];
+        for (int j = 0, m = imax(h0, h1); j < m; j += 4) {
+            if (j < h0) { uint4 o = l0[j >> 2]; add_rows(a0, tile, o.x); if (j + 1 < h0) add_rows(a0, tile, o.y); if (j + 2 < h0) add_rows(a0, tile, o.z); if (j + 3 < h0) add_rows(a0, tile, o.w); }
+            if (j < h1) { uint4 o = l1[j >> 2]; add_rows(a1, tile, o.x); if (j + 1 < h1) add_rows(a1, tile, o.y); if (j + 2 < h1) add_rows(a1, tile, o.z); if (j + 3 < h1) add_rows(a1, tile, o.w); }
+        }
+        for (int j = 0, m = imax(c0, c1); j < m; j += 4) {
+            if (j < c0) add_relations(a0, tab, r0[j >> 2]);
+            if (j < c1) add_relations(a1, tab, r1[j >> 2]);
+        }
+        xr[((size_t)t * SLOTS + v0) * 4 + s] = a0;
+        xr[((size_t)t * SLOTS + v1) * 4 + s] = a1;
+    }
+}
+
 // One block of threads takes up to 2 FW groups of one table block through all lanes. A thread keeps 8 lanes of two views.
-//   hi [96][32][768][16] words, rhi [rows][128] words, bias [32][16] words, ustart [97] units and bg [97] groups before each table block,
-//   gmen, gkind: a group's most men and its kind (half * 8 + bucket), lists [SLOTS][16]: a view's rows as places in the tile, two a word,
-//   rows, rcnt: its relation rows, w2f [16][32][32][8]: the second layer's weights as the tensor cores want them,
+//   hi [96][32][768][16] words, bias [32][16] words, ustart [97] units and bg [97] groups before each table block,
+//   gmen, gkind: a group's most men and its kind (half * 8 + bucket), lists [SLOTS][16]: a view's rows as places in the tile, two a word, without its king,
+//   xr [8][SLOTS][16]: its relation rows' sums, w2f [16][32][32][8]: the second layer's weights as the tensor cores want them,
 //   cc [32][SLOTS][32] bytes out, zs [SLOTS][16] out: a view's share of the second layer's sums, times 127 already taken out.
-extern "C" __global__ __launch_bounds__(FW * 32) void forward(const uint4* hi, const uint4* rhi, const uint4* bias, const int* ustart, const int* bg, const int* gmen,
-                                                              const int* gkind, const uint4* lists, const int4* rows, const int* rcnt, const uint4* w2f, uint2* cc, float2* zs) {
+extern "C" __global__ __launch_bounds__(FW * 32) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* gmen,
+                                                              const int* gkind, const uint4* lists, const uint4* w2f, uint2* cc, float2* zs) {
     int unit = blockIdx.x;
     if (unit >= ustart[BLOCKS]) return;
-    int b = 0;
-    for (int d = 64; d; d >>= 1)
-        if (b + d < BLOCKS && ustart[b + d] <= unit) b += d;
+    int b = block_of(ustart, unit), king = KING_ROW(b) * 4;
     int tid = threadIdx.x, lane = tid & 31, q = lane >> 2, s = lane & 3;
     int first = bg[b] + (unit - ustart[b]) * (2 * FW) + (tid >> 5), end = bg[b + 1];
     float z[2][8];
@@ -115,9 +162,11 @@ extern "C" __global__ __launch_bounds__(FW * 32) void forward(const uint4* hi, c
             int g = first + k * FW;
             if (g >= end) continue;
             size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
-            uint4 a0 = bias[t * 4 + s], a1 = a0;
+            uint4 a0 = bias[t * 4 + s];
+            add4(a0, shared4[king + s]);
+            uint4 a1 = a0;
             const uint4 *l0 = lists + v0 * 4, *l1 = lists + v1 * 4;
-            for (int j = 0, n = (gmen[g] + 1) >> 1; j < n; j += 4) {
+            for (int j = 0, n = gmen[g] >> 1; j < n; j += 4) {
                 uint4 o0 = l0[j >> 2], o1 = l1[j >> 2];
                 add_rows(a0, tile, o0.x);
                 add_rows(a1, tile, o1.x);
@@ -126,13 +175,8 @@ extern "C" __global__ __launch_bounds__(FW * 32) void forward(const uint4* hi, c
                 if (j + 3 < n) { add_rows(a0, tile, o0.w); add_rows(a1, tile, o1.w); }
             }
             if (t < RT) {
-                int c0 = rcnt[v0], c1 = rcnt[v1], c = imax(c0, c1);
-                const uint4* tab = rhi + t * 4 + s;
-                const int4 *r0 = rows + v0 * (RS / 4), *r1 = rows + v1 * (RS / 4);
-                for (int j = 0; j < c; j += 4) {   // lists are filled up to whole fours with a row of zeros
-                    if (j < c0) add_relations(a0, tab, r0[j >> 2]);
-                    if (j < c1) add_relations(a1, tab, r1[j >> 2]);
-                }
+                add4(a0, xr[((size_t)t * SLOTS + v0) * 4 + s]);
+                add4(a1, xr[((size_t)t * SLOTS + v1) * 4 + s]);
             }
             u32 h0[4], h1[4], c0[4], c1[4];
             h0[0] = activate(a0.x, c0[0]); h0[1] = activate(a0.y, c0[1]); h0[2] = activate(a0.z, c0[2]); h0[3] = activate(a0.w, c0[3]);
@@ -200,181 +244,236 @@ DEV void split(int wa, int wb, u32& hi, u32& lo) {   // two weights into the sum
     lo = ((u32)(wa - (ha << 16)) & 0xFFFFu) | (u32)(wb - (hb << 16)) << 16;
 }
 
-extern __shared__ u32 shared1[];
 
-// One block of threads takes one table block's 32 lanes (unit = block * 32 + tile): all its views' gradients into the tile, then the tile's step.
-//   lo, mo, ve, mx: the other parts of the table, laid out like hi. big: 32-bit sums for blocks with many views. gzh [SLOTS][16] half floats: the gradient
-//   of the second layer's sums times a factor S, w2b [16][32][32][8]: its weights turned round, inv [1024]: 2 / (255 S unit), a lane's gradient in its units,
-//   gain [1024]: a lane's unit. gx [GT][SLOTS][16] out: gradients for the relation table, plain pairs. dw2 [16][32][16][32] out, dbias [1024] out in units.
-extern "C" __global__ __launch_bounds__(BW * 32) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* gmen,
-                                                               const int* gkind, const uint4* lists, const u8* cc, const u32* gzh, const uint4* w2b, const float* inv, const float* gain,
-                                                               u32* gx, float* dw2, int* dbias, float rate, float b1, float b2, float eps, float root, int seed) {
-    int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31;
-    int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3;
-    uint4* sh4 = (uint4*)shared1;
-    float* w2sum = (float*)(shared1 + TWORDS);
-    for (int i = tid; i < (TWORDS + 4096) / 4; i += BW * 32) sh4[i] = make_uint4(0u, 0u, 0u, 0u);
+extern __shared__ int counts[];
+
+// Sorts the rows of a chunk of views (up to 1,024 of one table block) for backward(): which views use row 0, row 1 and so on. WORKERS pairs of threads take equal
+// shares of that list, always a multiple of eight entries, whatever a row's length is. ent [chunks][ENTRIES]: a view's place in the chunk, with bit 14 where the
+// worker has to put its sum away (a row or its share ends there) and bit 15 where other workers have parts of the same row. frow [chunks][WORKERS]: the row
+// that a worker begins with, used [chunks][24]: the rows that have views, as bits, share [chunks][2]: a worker's entries, all entries.
+extern "C" __global__ __launch_bounds__(1024) void by_row(const int* ustart, const int* bg, const u16* lists, u16* ent, u16* frow, u32* used, int* share) {
+    int unit = blockIdx.x, tid = threadIdx.x;
+    if (unit >= ustart[BLOCKS]) return;
+    int b = block_of(ustart, unit), g0 = bg[b] + (unit - ustart[b]) * CHUNK, views = imin(bg[b + 1] - g0, CHUNK) * 16;
+    int *many = counts, *from = counts + ROWS, *next = from + ROWS + 1;   // how often a row occurs, where its stretch begins, where its next entry goes
+    if (tid < ROWS) many[tid] = 0;
     __syncthreads();
-    int g0 = bg[b], g1 = bg[b + 1], turns = (g1 - g0 + BW - 1) / BW, kind = -1, moved = 0;
-    int low_bucket = b < 32 ? 6 : b < 64 ? 3 : 0;   // the buckets that a phase can have: 6 and 7, 3 to 6, 0 to 2
-    u32 r = mixed((u32)seed * 0x9E3779B1u + (u32)(unit * (BW * 32) + tid)) | 1u;
-    float iv[8], d[16];
-    u32 f0[4], f1[4];
+    const u16* l = lists + (size_t)(g0 * 16 + tid) * 32;
+    if (tid < views)
+        for (int j = 0; j < 32 && l[j]; ++j) atomicAdd(many + (l[j] >> 6), 1);
+    __syncthreads();
+    if (tid == 0) {
+        int sum = 0;
+        for (int r = 0; r < ROWS; ++r) { from[r] = next[r] = sum; sum += many[r]; }
+        from[ROWS] = sum;
+        int q = (sum + WORKERS - 1) / WORKERS;
+        share[2 * unit] = (q + 7) & ~7;
+        share[2 * unit + 1] = sum;
+        many[0] = (q + 7) & ~7;   // row 0 is nobody's, its place serves to tell everybody
+    }
+    __syncthreads();
+    int q = many[0], all = from[ROWS];
+    u16* e = ent + (size_t)unit * ENTRIES;
+    if (tid < views && all)
+        for (int j = 0; j < 32 && l[j]; ++j) {
+            int r = l[j] >> 6, at = atomicAdd(next + r, 1), first = from[r], last = from[r + 1] - 1;
+            int ends = at == last || (at + 1) % q == 0, split = first / q != last / q;
+            e[at] = (u16)(tid | (ends ? 0x4000 : 0) | (split ? 0x8000 : 0));
+        }
+    if (tid < WORKERS) {
+        int at = tid * q, r = 0;
+        for (int d = 512; d; d >>= 1)
+            if (r + d < ROWS && from[r + d] <= at) r += d;   // the last row that begins at or before it, so one that is not empty
+        frow[unit * WORKERS + tid] = (u16)r;
+    }
+    if (tid < 24) {
+        u32 x = 0;
+        for (int i = 0; i < 32; ++i) x |= (u32)(from[tid * 32 + i + 1] > from[tid * 32 + i]) << i;
+        used[unit * 24 + tid] = x;
+    }
+}
+
+// backward()'s shared memory: the chunk's gradients [1024][8] words, the tile's sums [768][8] words, the second layer's gradient [8 kinds][9][16], the king's row [16]
+struct Room { u32 g[8192], sum[ROWS * 8]; float w2[8 * 144]; int king[16]; };
+extern __shared__ Room room[];
+
+DEV void put_w2(float* o, float* d, int q, int s) {   // one warp's share of a kind's gradient, 9 outputs by 16 lanes
 #pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        iv[2 * j] = inv[t * 32 + j * 8 + 2 * s];
-        iv[2 * j + 1] = inv[t * 32 + j * 8 + 2 * s + 1];
-        f0[j] = f1[j] = 0u;
+    for (int j = 0; j < 2; ++j) {
+        atomicAdd(o + q * 16 + j * 8 + 2 * s, d[4 * j]);
+        atomicAdd(o + q * 16 + j * 8 + 2 * s + 1, d[4 * j + 1]);
+        if (q == 0) {
+            atomicAdd(o + 128 + j * 8 + 2 * s, d[4 * j + 2]);
+            atomicAdd(o + 128 + j * 8 + 2 * s + 1, d[4 * j + 3]);
+        }
+        d[4 * j] = d[4 * j + 1] = d[4 * j + 2] = d[4 * j + 3] = 0.f;
+    }
+}
+
+DEV void put_sum(uint4* sum, uint4& a, int others) {   // a worker's part of a row, four words of it
+    if (others) {
+        atomicAdd(&sum->x, a.x); atomicAdd(&sum->y, a.y); atomicAdd(&sum->z, a.z); atomicAdd(&sum->w, a.w);
+    } else {
+        add4(*sum, a);
+    }
+    a = make_uint4(0u, 0u, 0u, 0u);
+}
+
+// One block of threads takes one table block's 16 lanes (unit = block * 64 + half tile): the views' gradients a chunk at a time, their sums over by_row()'s lists, and
+// at the end the tile's step.
+//   lo, mo, ve, mx: the other parts of the table, laid out like hi. big [96 * 64][768 * 16]: 32-bit sums for blocks with many views. gzh [SLOTS][16] half floats: the
+//   gradient of the second layer's sums times a factor S, w2b [16][32][32][8]: its weights turned round, inv [1024]: 2 / (255 S unit), a lane's gradient in its units,
+//   gain [1024]: a lane's unit. gx [GT][SLOTS][16] out: gradients for the relation table, plain pairs. dw2 [16][64][9][16] out, dbias [1024] out in units.
+extern "C" __global__ __launch_bounds__(BW * 32) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* ustart, const int* bg,
+                                                               const int* gkind, const u16* ent, const u16* frow, const u32* used, const int* share, const u8* cc, const u32* gzh, const uint4* w2b,
+                                                               const float* inv, const float* gain, u32* gx, float* dw2, int* dbias, float rate, float b1, float b2, float eps, float root, int seed) {
+    int unit = order[blockIdx.x], b = unit >> 6, t = (unit >> 1) & 31, part = unit & 1;
+    int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3;
+    int first_lane = t * 32 + part * 16;
+    for (int i = tid; i < (int)(sizeof(Room) / 16); i += BW * 32) ((uint4*)room)[i] = make_uint4(0u, 0u, 0u, 0u);
+    __syncthreads();
+    int low_bucket = b < 32 ? 6 : b < 64 ? 3 : 0;   // the buckets that a phase can have: 6 and 7, 3 to 6, 0 to 2
+    int kind = -1, moved = 0, kings[4] = {0, 0, 0, 0};
+    u32 r = mixed((u32)seed * 0x9E3779B1u + (u32)(unit * (BW * 32) + tid)) | 1u, f0[2] = {0u, 0u}, f1[2] = {0u, 0u};
+    float iv[4], d[8];
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        iv[2 * j] = inv[first_lane + j * 8 + 2 * s];
+        iv[2 * j + 1] = inv[first_lane + j * 8 + 2 * s + 1];
     }
 #pragma unroll
-    for (int j = 0; j < 16; ++j) d[j] = 0.f;
-    const u8* cb = cc + (size_t)t * SLOTS * 32;
+    for (int j = 0; j < 8; ++j) d[j] = 0.f;
+    const u8* cb = cc + (size_t)t * SLOTS * 32 + part * 16;
     const u16* gz2 = (const u16*)gzh;
-    int* bigt = big + (size_t)unit * (TWORDS * 2);
-    for (int i = 0; i <= turns; ++i) {
-        if (i == turns || (i && i % WIN == 0)) {   // everybody meets here: sums on their way into 32 bits where more views follow
-            __syncthreads();
-            if (i < turns || moved) {
-                for (int k = tid; k < TWORDS; k += BW * 32) {
-                    u32 v = shared1[k];
-                    int x = low(v), y = high(v);
-                    if (moved) { x += bigt[2 * k]; y += bigt[2 * k + 1]; }
-                    bigt[2 * k] = x;
-                    bigt[2 * k + 1] = y;
-                    shared1[k] = 0u;
-                }
-                moved = 1;
-                __syncthreads();
+    int* bigt = big + (size_t)unit * (ROWS * 16);
+    for (int c = ustart[b], c1 = ustart[b + 1], c0 = c; c < c1; ++c) {
+        if (c > c0 && (c - c0) % WIN == 0) {   // sums on their way into 32 bits, since more views follow
+            for (int k = tid; k < ROWS * 8; k += BW * 32) {
+                u32 v = room->sum[k];
+                int x = low(v), y = high(v);
+                if (moved) { x += bigt[2 * k]; y += bigt[2 * k + 1]; }
+                bigt[2 * k] = x;
+                bigt[2 * k + 1] = y;
+                room->sum[k] = 0u;
             }
-            if (i == turns) break;
+            moved = 1;
+            __syncthreads();
         }
-        int g = g0 + warp + i * BW;
-        if (g >= g1) continue;
-        int k1 = gkind[g];
-        if (k1 != kind) {
-            if (kind >= 0) {   // the second layer's gradient of the kind that ends here
-                float* o = w2sum + ((kind >> 3) * 4 + (kind & 7) - low_bucket) * 512;
+        int g0 = bg[b] + (c - c0) * CHUNK, n = imin(bg[b + 1] - g0, CHUNK);
+        for (int i = warp; i < n; i += BW) {   // the views' gradients: 16 views and 16 lanes a warp, a thread has four lanes of two views
+            int g = g0 + i, k1 = gkind[g];
+            if (k1 != kind) {
+                if (kind >= 0) put_w2(room->w2 + ((kind >> 3) * 4 + (kind & 7) - low_bucket) * 144, d, q, s);
+                kind = k1;
+                const uint4* f = w2b + ((size_t)(kind * TILES + t) * 32 + lane) * 2;
+                uint4 x = f[0], y = f[1];
+                f0[0] = part ? x.z : x.x; f0[1] = part ? x.w : x.y;
+                f1[0] = part ? y.z : y.x; f1[1] = part ? y.w : y.y;
+            }
+            size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
+            u32 a0 = gzh[v0 * 8 + s], a1 = gzh[v1 * 8 + s], a2 = gzh[v0 * 8 + 4 + s], a3 = gzh[v1 * 8 + 4 + s];
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                float e0 = 0.f, e1 = 0.f, e2 = 0.f, e3 = 0.f;
+                mma8(e0, e1, e2, e3, a0, a1, f0[j]);
+                mma8(e0, e1, e2, e3, a2, a3, f1[j]);
+                int at = 2 * (4 * j + s);
+                u32 c0 = *(const u16*)(cb + v0 * 32 + at), c1 = *(const u16*)(cb + v1 * 32 + at), r0 = next(r), r1 = next(r);
+                int x0 = whole(e0 * slope_of(c0 & 255u) * iv[2 * j], r0 & 0xFFFFu), y0 = whole(e1 * slope_of(c0 >> 8) * iv[2 * j + 1], r0 >> 16);
+                int x1 = whole(e2 * slope_of(c1 & 255u) * iv[2 * j], r1 & 0xFFFFu), y1 = whole(e3 * slope_of(c1 >> 8) * iv[2 * j + 1], r1 >> 16);
+                kings[2 * j] += x0 + x1;
+                kings[2 * j + 1] += y0 + y1;
+                u32* o = room->g + (i * 16 + q) * 8 + 4 * j + s;
+                o[0] = word(x0, y0);
+                o[64] = word(x1, y1);
+                if (t < GT) {
+                    u32* w = gx + (size_t)t * SLOTS * 16 + part * 8 + 4 * j + s;
+                    w[v0 * 16] = ((u32)x0 & 0xFFFFu) | (u32)y0 << 16;
+                    w[v1 * 16] = ((u32)x1 & 0xFFFFu) | (u32)y1 << 16;
+                }
+            }
+#pragma unroll
+            for (int v = 0; v < 2; ++v) {   // the second layer's weights: outputs times lanes over eight views at a time
+                size_t x = (size_t)g * 16 + v * 8 + 2 * s, y = x + 1;
+                u32 z0 = gz2[x * 16 + q] | (u32)gz2[y * 16 + q] << 16, z1 = q ? 0u : gz2[x * 16 + 8] | (u32)gz2[y * 16 + 8] << 16;
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    u32 h = steps_of(cb[x * 32 + j * 8 + q]) | steps_of(cb[y * 32 + j * 8 + q]) << 16;
+                    mma8(d[4 * j], d[4 * j + 1], d[4 * j + 2], d[4 * j + 3], z0, z1, halves_of(h));
+                }
+            }
+        }
+        __syncthreads();
+        int each = share[2 * c], all = share[2 * c + 1];
+        if (tid < 2 * WORKERS) {   // the rows' sums: a worker is two threads of eight lanes
+            int at = (tid >> 1) * each, end = imin(at + each, all), row = frow[c * WORKERS + (tid >> 1)];
+            const u32* bits = used + c * 24;
+            const uint4* gs = (const uint4*)room->g + (tid & 1);
+            uint4* sum = (uint4*)room->sum + (tid & 1);
+            const uint2* e = (const uint2*)(ent + (size_t)c * ENTRIES);
+            uint4 a = make_uint4(0u, 0u, 0u, 0u);
+            for (; at < end; at += 4) {
+                uint2 x = e[at >> 2];
+                u32 v[4] = {x.x & 0xFFFFu, x.x >> 16, x.y & 0xFFFFu, x.y >> 16};
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
-                    atomicAdd(o + q * 32 + j * 8 + 2 * s, d[4 * j]);
-                    atomicAdd(o + q * 32 + j * 8 + 2 * s + 1, d[4 * j + 1]);
-                    if (q == 0) {
-                        atomicAdd(o + 256 + j * 8 + 2 * s, d[4 * j + 2]);
-                        atomicAdd(o + 256 + j * 8 + 2 * s + 1, d[4 * j + 3]);
+                    if (at + j >= end) break;
+                    add4(a, gs[(v[j] & 1023u) * 2]);
+                    if (v[j] & 0x4000u) {
+                        put_sum(sum + row * 2, a, v[j] & 0x8000u);
+                        if (at + j + 1 < end) {   // the next row that has views
+                            int w = (row + 1) >> 5;
+                            u32 m = bits[w] & (0xFFFFFFFFu << ((row + 1) & 31));
+                            while (!m) m = bits[++w];
+                            row = w * 32 + __ffs((int)m) - 1;
+                        }
                     }
-                    d[4 * j] = d[4 * j + 1] = d[4 * j + 2] = d[4 * j + 3] = 0.f;
-                }
-            }
-            kind = k1;
-            const uint4* f = w2b + ((size_t)(kind * TILES + t) * 32 + lane) * 2;
-            uint4 x = f[0], y = f[1];
-            f0[0] = x.x; f0[1] = x.y; f0[2] = x.z; f0[3] = x.w;
-            f1[0] = y.x; f1[1] = y.y; f1[2] = y.z; f1[3] = y.w;
-        }
-        size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
-        u32 a0 = gzh[v0 * 8 + s], a1 = gzh[v1 * 8 + s], a2 = gzh[v0 * 8 + 4 + s], a3 = gzh[v1 * 8 + 4 + s];
-        u32 p0[4], p1[4];   // two views' gradients for four pairs of lanes
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            float e0 = 0.f, e1 = 0.f, e2 = 0.f, e3 = 0.f;
-            mma8(e0, e1, e2, e3, a0, a1, f0[j]);
-            mma8(e0, e1, e2, e3, a2, a3, f1[j]);
-            int at = 2 * (4 * j + s);
-            u32 c0 = *(const u16*)(cb + v0 * 32 + at), c1 = *(const u16*)(cb + v1 * 32 + at);
-            u32 r0 = next(r), r1 = next(r);
-            int x0 = whole(e0 * slope_of(c0 & 255u) * iv[2 * j], r0 & 0xFFFFu), y0 = whole(e1 * slope_of(c0 >> 8) * iv[2 * j + 1], r0 >> 16);
-            int x1 = whole(e2 * slope_of(c1 & 255u) * iv[2 * j], r1 & 0xFFFFu), y1 = whole(e3 * slope_of(c1 >> 8) * iv[2 * j + 1], r1 >> 16);
-            p0[j] = word(x0, y0);
-            p1[j] = word(x1, y1);
-            if (t < GT) {
-                u32* o = gx + (size_t)t * SLOTS * 16 + 4 * j + s;
-                o[v0 * 16] = ((u32)x0 & 0xFFFFu) | (u32)y0 << 16;
-                o[v1 * 16] = ((u32)x1 & 0xFFFFu) | (u32)y1 << 16;
-            }
-        }
-        const uint4 *l0 = lists + v0 * 4, *l1 = lists + v1 * 4;
-        for (int j = 0, n = (gmen[g] + 1) >> 1; j < n; j += 4) {
-            uint4 o0 = l0[j >> 2], o1 = l1[j >> 2];
-            u32 u0[4] = {o0.x, o0.y, o0.z, o0.w}, u1[4] = {o1.x, o1.y, o1.z, o1.w};
-#pragma unroll
-            for (int k = 0; k < 4; ++k) {
-                if (j + k >= n) break;
-                u32 *x0 = shared1 + ((u0[k] & 0xFFFFu) >> 2) + s, *y0 = shared1 + (u0[k] >> 18) + s;
-                u32 *x1 = shared1 + ((u1[k] & 0xFFFFu) >> 2) + s, *y1 = shared1 + (u1[k] >> 18) + s;
-#pragma unroll
-                for (int l = 0; l < 4; ++l) {
-                    atomicAdd(x0 + 4 * l, p0[l]);
-                    atomicAdd(y0 + 4 * l, p0[l]);
-                    atomicAdd(x1 + 4 * l, p1[l]);
-                    atomicAdd(y1 + 4 * l, p1[l]);
                 }
             }
         }
-#pragma unroll
-        for (int v = 0; v < 2; ++v) {   // the second layer's weights: outputs times lanes over eight views at a time
-            size_t x = (size_t)g * 16 + v * 8 + 2 * s, y = x + 1;
-            u32 z0 = gz2[x * 16 + q] | (u32)gz2[y * 16 + q] << 16, z1 = q ? 0u : gz2[x * 16 + 8] | (u32)gz2[y * 16 + 8] << 16;
-#pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                u32 h = steps_of(cb[x * 32 + j * 8 + q]) | steps_of(cb[y * 32 + j * 8 + q]) << 16;
-                mma8(d[4 * j], d[4 * j + 1], d[4 * j + 2], d[4 * j + 3], z0, z1, halves_of(h));
-            }
-        }
+        __syncthreads();
     }
-    if (kind >= 0) {
-        float* o = w2sum + ((kind >> 3) * 4 + (kind & 7) - low_bucket) * 512;
+    if (kind >= 0) put_w2(room->w2 + ((kind >> 3) * 4 + (kind & 7) - low_bucket) * 144, d, q, s);
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            atomicAdd(o + q * 32 + j * 8 + 2 * s, d[4 * j]);
-            atomicAdd(o + q * 32 + j * 8 + 2 * s + 1, d[4 * j + 1]);
-            if (q == 0) {
-                atomicAdd(o + 256 + j * 8 + 2 * s, d[4 * j + 2]);
-                atomicAdd(o + 256 + j * 8 + 2 * s + 1, d[4 * j + 3]);
-            }
-        }
+    for (int j = 0; j < 2; ++j) {
+        atomicAdd(room->king + j * 8 + 2 * s, kings[2 * j]);
+        atomicAdd(room->king + j * 8 + 2 * s + 1, kings[2 * j + 1]);
     }
     __syncthreads();
-    for (int k = 0; k < 8; ++k) {   // 512 sums a kind, lanes within outputs
-        int ki = (k >> 2) * 8 + (k & 3) + low_bucket;
-        for (int i = tid; i < 512; i += BW * 32) {
-            float x = w2sum[k * 512 + i];
-            if (x != 0.f) atomicAdd(dw2 + (size_t)(ki * TILES + t) * 512 + i, x);
-        }
+    for (int i = tid; i < 8 * 144; i += BW * 32) {
+        float x = room->w2[i];
+        int k = i / 144;
+        if (x != 0.f) atomicAdd(dw2 + (size_t)(((k >> 2) * 8 + (k & 3) + low_bucket) * 64 + 2 * t + part) * 144 + i - k * 144, x);
     }
-    int kp = 31 - (b & 31), king = 640 + (kp >> 2) * 8 + 4 + (kp & 3);   // the view's own king stands on this one square of its block, so its row holds the sum over all views
-    if (tid < 16) {
-        int at = king * 16 + tid;
-        u32 v = shared1[at];
-        int x = moved ? bigt[2 * at] : low(v), y = moved ? bigt[2 * at + 1] : high(v);
-        atomicAdd(dbias + t * 32 + 2 * tid, x);
-        atomicAdd(dbias + t * 32 + 2 * tid + 1, y);
-    }
+    if (tid < 16) atomicAdd(dbias + first_lane + tid, room->king[tid]);   // the king's row is in every view, so its sum is the bias's as well
     Adam A = {rate, b1, b2, eps, root};
-    float ga[8];
-#pragma unroll
-    for (int j = 0; j < 8; ++j) ga[j] = gain[t * 32 + s * 8 + j];
-    size_t base = (size_t)unit * (TWORDS / 4);
-    for (int i = tid; i < TWORDS / 4; i += BW * 32) {
-        if (i < 4) continue;   // row 0 is nobody's
-        uint4 G = sh4[i], H = hi[base + i], L = lo[base + i], M = mo[base + i], V = ve[base + i], X = mx[base + i], X0 = X;
+    size_t base = (size_t)(unit >> 1) * (TWORDS / 4) + part * 2;
+    int king = KING_ROW(b);
+    for (int i = tid; i < ROWS * 2; i += BW * 32) {   // eight weights: row i / 2, the first or second eight lanes
+        int row = i >> 1, h = i & 1;
+        if (row == 0) continue;   // nobody's
+        size_t at = base + row * 4 + h;
+        uint4 G = ((uint4*)room->sum)[i], H = hi[at], L = lo[at], M = mo[at], V = ve[at], X = mx[at], X0 = X;
         u32 *gw = &G.x, *hw = &H.x, *lw = &L.x, *mw = &M.x, *vw = &V.x, *xw = &X.x;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            int x = low(gw[j]), y = high(gw[j]);
-            if (moved) { x = bigt[2 * (4 * i + j)]; y = bigt[2 * (4 * i + j) + 1]; }
+            int x = low(gw[j]), y = high(gw[j]), at2 = 2 * (4 * i + j);
+            if (moved) { x += bigt[at2]; y += bigt[at2 + 1]; }
+            if (row == king) { x = room->king[h * 8 + 2 * j]; y = room->king[h * 8 + 2 * j + 1]; }
             int wa = (low(hw[j]) << 16) + low(lw[j]), wb = (high(hw[j]) << 16) + ((int)lw[j] >> 16);
             u32 ma = mw[j] & 0xFFFFu, mb = mw[j] >> 16, va = vw[j] & 0xFFFFu, vb = vw[j] >> 16, xa = xw[j] & 0xFFFFu, xb = xw[j] >> 16;
-            wa = step(wa, ma, va, xa, (float)x * ga[2 * j], A, next(r));
-            wb = step(wb, mb, vb, xb, (float)y * ga[2 * j + 1], A, next(r));
+            const float* gn = gain + first_lane + h * 8 + 2 * j;
+            wa = step(wa, ma, va, xa, (float)x * gn[0], A, next(r));
+            wb = step(wb, mb, vb, xb, (float)y * gn[1], A, next(r));
             split(wa, wb, hw[j], lw[j]);
             mw[j] = (ma & 0xFFFFu) | mb << 16;
             vw[j] = va | vb << 16;
             xw[j] = xa | xb << 16;
         }
-        hi[base + i] = H;
-        lo[base + i] = L;
-        mo[base + i] = M;
-        ve[base + i] = V;
-        if ((X.x ^ X0.x) | (X.y ^ X0.y) | (X.z ^ X0.z) | (X.w ^ X0.w)) mx[base + i] = X;
+        hi[at] = H;
+        lo[at] = L;
+        mo[at] = M;
+        ve[at] = V;
+        if ((X.x ^ X0.x) | (X.y ^ X0.y) | (X.z ^ X0.z) | (X.w ^ X0.w)) mx[at] = X;
     }
 }
