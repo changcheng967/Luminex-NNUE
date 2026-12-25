@@ -1,4 +1,5 @@
-"""Where the time of board.h's two kernels goes: each is compiled again with a part of its work taken out, and timed on made up positions."""
+"""Where the time of the kernels goes: each is compiled again with a part of its work taken out, and timed on real positions.
+    python t4/board_parts.py FOLDER        the folder with the two held-out sets"""
 import os
 import subprocess
 import sys
@@ -9,9 +10,11 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from board import OUTS, ROWS, Board   # noqa: E402
+import heldout   # noqa: E402
+import net as files   # noqa: E402
+from board import OUTS, ROWS, Board, Order   # noqa: E402
 from cuda import Module, Timer   # noqa: E402
-from made_up import NREL, Made   # noqa: E402
+from step import NREL, RH, RS, SOURCE, Step   # noqa: E402
 
 N, dev = 131072, "cuda"
 SRC = open(os.path.join(HERE, "board.h")).read()
@@ -55,24 +58,46 @@ def watch(stop):
         stop.wait(0.1)
 
 
-B = Board(N)
-D = Made(N, B.slots)
-g = D.gen
-for k in ("hi", "lo"):
-    getattr(B, k).copy_((torch.randn(B.hi.shape, device=dev, generator=g) * 100).int() * (65536 if k == "hi" else 1))
-rhi = torch.zeros((NREL + 1, 128), dtype=torch.int32, device=dev)
-B.bias.fill_(800 * 65536 + 800)
-W2, draw = torch.randn((8, 8, 2048), device=dev, generator=g) * 0.1, torch.randn((8, 2048), device=dev, generator=g) * 0.05
-B.second_layer(W2, draw)
-gz = torch.randn((N, OUTS), device=dev, generator=g) * 1e-6
-slots_of, lists2 = D.order.view_slot.view(2, N), D.split(B.most_used(D.many))
-B.scales(gz, D.bucket)
-B.by_row(D.order, D.lists)
+sets = heldout.load(sys.argv[1])
+rec = torch.cat((sets["TREE"], sets["DISJOINT"]))
+g = torch.Generator(dev).manual_seed(3)
+rec = rec[torch.randperm(len(rec), device=dev, generator=g)[:N]]
+S = Step(files.read(files.fetch("/tmp/net")), N)
+S.choose(rec)
+r, o, (gz, *_) = S.forward(rec, torch.ones(N, device=dev))
+B = S.board
+B.scales(gz, (rec[:, 27].long() - 1) >> 2)
+B.by_row(o, S.lists)
+slots_of = o.view_slot.view(2, N)
+key = torch.empty(2 * N, dtype=torch.int16, device=dev)
+T = Timer()
+for i in range(24):   # what comes before the kernels
+    T.on = i >= 4
+    with T("cells"):
+        S.k_cells(r, key, N, grid=(N + 127) // 128, block=128)
+    with T("order"):
+        Order(key, B.slots)
+    with T("lists"):
+        S.k_lists(r, S.rows.shapes, S.rows.balances, S.rows.attacks, S.place, o.view_slot, S.lists, S.rel, S.cnt, S.hot, S.hcnt, S.cold, S.ccnt, N, grid=(N + 127) // 128, block=128)
+    with T("units"):
+        B.scales(gz, (rec[:, 27].long() - 1) >> 2)
+print("before the kernels: " + ", ".join(f"{k} {v:.2f} ms" for k, v in T.report().items()), "|", S.k_cells, "|", S.k_lists, flush=True)
+PREP = open(os.path.join(HERE, "prep.h")).read()
+for what, pairs in {"without the attacks": (("    attack_rows(b, attacks, white, black);\n", ""),), "without the other rows": (("    own_rows(b, shapes, balances, white, black);\n", ""),),
+                    "without both": (("    attack_rows(b, attacks, white, black);\n", ""), ("    own_rows(b, shapes, balances, white, black);\n", ""))}.items():
+    k = Module(SOURCE + cut(PREP, *pairs), dict(S.rows.defines, RS=RS, RH=RH, NREL=NREL), "prep.h", options=("-w",)).kernel("fill_lists")
+    T = Timer()
+    for i in range(24):
+        T.on = i >= 4
+        with T("lists"):
+            k(r, S.rows.shapes, S.rows.balances, S.rows.attacks, S.place, o.view_slot, S.lists, S.rel, S.cnt, S.hot, S.hcnt, S.cold, S.ccnt, N, grid=(N + 127) // 128, block=128)
+    print(f"lists {what}: {T.report()['lists']:.2f} ms", flush=True)
+S.lay_out(rec)
 stop = threading.Event()
 threading.Thread(target=watch, args=(stop,), daemon=True).start()
 ROOM = dict(relations=("kr", 49152), forward=("kf", 49152), by_row=("ks", (3 * ROWS + 1) * 4), backward=("kb", 62016))
-RUN = dict(relations=lambda P, i: P.relations(D.order, rhi, *lists2), forward=lambda P, i: P.forward(D.order, D.lists), by_row=lambda P, i: P.by_row(D.order, D.lists),
-           backward=lambda P, i: P.backward(D.order, gz, slots_of, 1e-12, 0.9, 0.999, 2e-7, 1.0, i))
+RUN = dict(relations=lambda P, i: P.relations(o, S.rhi, S.hot, S.hcnt, S.cold, S.ccnt), forward=lambda P, i: P.forward(o, S.lists), by_row=lambda P, i: P.by_row(o, S.lists),
+           backward=lambda P, i: P.backward(o, gz, slots_of, 1e-12, 0.9, 0.999, 2e-7, 1.0, i))
 for name, table in PARTS.items():
     for what, pairs in table.items():
         P = Board.__new__(Board)

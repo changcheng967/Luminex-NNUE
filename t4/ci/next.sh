@@ -3,3 +3,4 @@
 set -uo pipefail
 date -u
 python t4/step_test.py "$CI_PROJECT_DIR"
+python t4/board_parts.py "$CI_PROJECT_DIR"
