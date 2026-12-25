@@ -1,0 +1,7 @@
+Luminex-NNUE: the training tools of the Luminex chess engine
+Copyright (C) 2025-2026 Cheng Chang
+
+Licensed under the GNU General Public License v3.0 as published by the
+Free Software Foundation. The C++ data tools build against the binpack
+reader of nnue-pytorch (https://github.com/official-stockfish/nnue-pytorch,
+also GPL-3.0), which is not included here.
