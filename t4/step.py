@@ -14,7 +14,7 @@ from rows import SOURCE, Rows
 from tail import Tail
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RS, NREL, KING_DRAW = 96, 121724, 1e-3
+ALL, RS, RH, NREL, DRAW = 96, 64, 64, 121724, 1e-3
 BETAS, EPS = (0.9, 0.999), 2e-7
 
 
@@ -29,12 +29,15 @@ class Step:
         self.N, self.dev, self.timer = positions, dev, Timer()
         self.timer.on = False
         self.rows = Rows(net.pawn, net.baln, dev)
-        self.prep = Module(SOURCE + open(os.path.join(HERE, "prep.h")).read(), dict(self.rows.defines, RS=RS, NREL=NREL), "prep.h")
+        self.prep = Module(SOURCE + open(os.path.join(HERE, "prep.h")).read(), dict(self.rows.defines, RS=RS, RH=RH, NREL=NREL), "prep.h")
         self.k_cells, self.k_lists = self.prep.kernel("view_cells"), self.prep.kernel("fill_lists")
         self.board, self.tail = Board(positions, dev), Tail(dev, steps127)
-        self.lists = torch.zeros((self.board.slots, 16), dtype=torch.int32, device=dev)
-        self.rel = torch.empty((self.board.slots, RS), dtype=torch.int32, device=dev)
-        self.cnt = torch.zeros(self.board.slots, dtype=torch.int32, device=dev)
+        S = self.board.slots
+        z = lambda t, *s: torch.zeros(s, dtype=t, device=dev)   # noqa: E731
+        # a slot without a view keeps an older batch's list. Its gradient is zero and nobody reads its sums
+        self.lists, self.rel, self.cnt = z(torch.int16, S, 32), z(torch.int32, S, ALL), z(torch.int32, S)
+        self.hot, self.hcnt, self.cold, self.ccnt = z(torch.int16, S, RH), z(torch.uint8, S), z(torch.int32, S, RS), z(torch.uint8, S)
+        self.place = z(torch.int16, NREL)   # which relation rows lie in shared memory, see choose()
         self.relation = relation(self) if relation is not None else None
         self.rhi = self.relation.hi if self.relation is not None else torch.zeros((NREL + 1, 128), dtype=torch.int32, device=dev)
         self.done = 0
@@ -78,25 +81,35 @@ class Step:
         n, r = rec.shape[0], rec.contiguous().view(torch.int64).view(-1, 4)
         key = torch.empty(2 * n, dtype=torch.int16, device=self.dev)
         self.k_cells(r, key, n, grid=(n + 127) // 128, block=128)
-        o = Order(key, self.board.slots, self.board.fw)
-        self.lists.zero_()
-        self.cnt.zero_()
-        self.k_lists(r, self.rows.shapes, self.rows.balances, self.rows.attacks, o.view_slot, self.lists, self.rel, self.cnt, n, grid=(n + 127) // 128, block=128)
+        o = Order(key, self.board.slots)
+        self.k_lists(r, self.rows.shapes, self.rows.balances, self.rows.attacks, self.place, o.view_slot, self.lists, self.rel, self.cnt, self.hot, self.hcnt, self.cold, self.ccnt,
+                     n, grid=(n + 127) // 128, block=128)
         return r, o
+
+    def choose(self, rec):
+        """Which relation rows are used most, from a batch: they are read from shared memory from here on. The results do not depend on it"""
+        _, o = self.lay_out(rec)
+        at = o.view_slot.long()
+        rows, on = self.rel[at], torch.arange(ALL, device=self.dev) < self.cnt[at].view(-1, 1)
+        many = torch.zeros(NREL + 1, dtype=torch.int64, device=self.dev).index_add_(0, torch.where(on, rows, NREL).view(-1).long(), torch.ones_like(rows, dtype=torch.int64).view(-1))[:NREL]
+        self.place = self.board.most_used(many)
+        return many
 
     def shares(self, rec, weight):
         """A position's part of both losses: its weight over the sum of all, and the draw head's"""
         flag = rec[:, 26]
         w = weight * ((flag & 6) == 0)   # quiet positions alone
         known = ((flag >> 3) & 1).float()
-        return w / w.sum().clamp(min=1e-20), known * KING_DRAW / known.sum().clamp(min=1.0)
+        return w / w.sum().clamp(min=1e-20), known * DRAW / known.sum().clamp(min=1.0)
 
     def forward(self, rec, weight):
         T = self.timer
         with T("lists"):
             r, o = self.lay_out(rec)
+        with T("relation rows"):
+            self.board.relations(o, self.rhi, self.hot, self.hcnt, self.cold, self.ccnt)
         with T("forward"):
-            self.board.forward(o, self.lists, self.rhi, self.rel, self.cnt)
+            self.board.forward(o, self.lists)
         with T("tail"):
             wn, kn = self.shares(rec, weight)
             out = self.tail.run(r, o.view_slot, self.board.zs, wn, kn)
@@ -125,10 +138,12 @@ class Step:
         r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight)
         n = rec.shape[0]
         rate, root = self.lr * f / (1.0 - BETAS[0] ** t), (1.0 - BETAS[1] ** t) ** -0.5
+        with T("units"):
+            self.board.scales(gz, (rec[:, 27].long() - 1) >> 2)
+        with T("sorting rows"):
+            self.board.by_row(o, self.lists)
         with T("backward"):
-            men = torch.zeros(n, dtype=torch.int64, device=self.dev)
-            men.copy_(rec[:, 27])
-            dw2, dbias = self.board.backward(o, self.lists, gz, o.view_slot.view(2, n), (men - 1) >> 2, rate, *BETAS, EPS, root, seed * 1000003 + t)
+            dw2, dbias = self.board.backward(o, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, seed * 1000003 + t)
         if self.relation is not None:
             with T("relation"):
                 self.relation.step(self.board.gx, self.rel, self.cnt, self.board.gain[:256], rate * self.rel_mult, *BETAS, EPS, root, seed * 1000003 + t)

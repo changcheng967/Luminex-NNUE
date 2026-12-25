@@ -1,0 +1,97 @@
+"""One whole step on real positions against the plain reference pass, then the time of a step.
+    python t4/step_test.py FOLDER        the folder with the two held-out sets"""
+import os
+import sys
+
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import heldout   # noqa: E402
+import net as files   # noqa: E402
+from board import BLOCKS, LANES, ROWS   # noqa: E402
+from ref import Reference   # noqa: E402
+from step import BETAS, EPS, NREL, Step   # noqa: E402
+
+bad = []
+
+
+def check(name, ok, text=""):
+    print(f"{'ok  ' if ok else 'FAIL'} {name} {text}", flush=True)
+    if not ok:
+        bad.append(name)
+
+
+def near(a, b):   # the distance of two gradients over the size of the second
+    a, b = a.double().flatten(), b.double().flatten()
+    return float((a - b).norm() / b.norm().clamp(min=1e-300)) if float(b.norm()) > 0 else 9.0
+
+
+net = files.scale(files.read(files.fetch("/tmp/net")), 1 / 0.9685)   # the shipped file's values are smaller than the run's that made it
+sets = heldout.load(sys.argv[1])
+N = 131072
+S = Step(net, N)
+print(S.board.kr, "|", S.board.kf, "|", S.board.ks, "|", S.board.kb, "|", S.tail.k, flush=True)
+rec = torch.cat((sets["TREE"], sets["DISJOINT"]))
+rec = rec[torch.randperm(len(rec), device="cuda", generator=torch.Generator("cuda").manual_seed(3))[:N]]
+many = S.choose(rec)
+top = torch.sort(many, descending=True).values.double()
+share = lambda k: float(top[:k].sum() / top.sum())   # noqa: E731
+print("share of the uses by the most used rows: " + ", ".join(f"{k} {share(k):.1%}" for k in (256, 767, 1520, 3800, 7600, 15200, 30400)) + f" | {float(top.sum() / 2 / N):.1f} a view, {int((top == 0).sum())} rows without any")
+
+R = Reference(net)
+few = rec[:20000]
+v, want = S.values(few), R.values(few)
+off = (v - want).abs()
+check("values", float(off.max()) < 3 and float(want.abs().mean()) > 50, f"largest difference {float(off.max()):.3f} centipawns, mean {float(off.mean()):.4f}")
+for tag, part in sets.items():
+    r = heldout.measure(part, S.values(part))
+    print(heldout.text(tag, r), flush=True)
+
+w = torch.rand(len(few), device="cuda") + 0.5
+S.schedule(lr=4.4e-4, steps=1000)
+loss, g = R.grads(few, w)
+r, o, (gz, value, l1, l2, small) = S.forward(few, w)
+check("loss", abs(float(l1.sum() + l2.sum()) / loss - 1) < 1e-4, f"{float(l1.sum() + l2.sum()):.9f} and {loss:.9f}")
+check("dL/dz", near(gz, g["z"]) < 2e-3, f"{near(gz, g['z']):.1e}")
+names = dict(b2="b2", W3="W3", b3="b3", Wo="Wo", bo="bo", draw_b="bd", draw_p="pd")
+for k, k2 in names.items():
+    check(f"gradient of {k}", near(small[k], g[k2]) < 3e-3, f"{near(small[k], g[k2]):.1e}")
+n = len(few)
+w0, r0 = S.tables()
+S.board.scales(gz, (few[:, 27].long() - 1) >> 2)
+S.board.by_row(o, S.lists)
+rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
+dw2, dbias = S.board.backward(o, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99)
+W2 = torch.cat((dw2[:8], dw2[8:]), 1)
+check("gradient of W2", near(W2[:, :, :8].transpose(1, 2), g["W2"]) < 1e-2, f"{near(W2[:, :, :8].transpose(1, 2), g['W2']):.1e}")
+check("gradient of the draw head", near(W2[:, :, 8], g["Wd"]) < 1e-2, f"{near(W2[:, :, 8], g['Wd']):.1e}")
+check("gradient of the bias", near(dbias, g["x"].sum(0)) < 1e-2, f"{near(dbias, g['x'].sum(0)):.1e}")
+low = lambda p: ((p & 0xFFFF) ^ 0x8000) - 0x8000   # noqa: E731
+gx = torch.stack((low(S.board.gx), S.board.gx >> 16), -1).flatten(2)[:, o.view_slot.long()].transpose(0, 1).reshape(2 * n, 256).float() * S.board.gain[:256]
+check("the relation table's lanes", near(gx, g["x"][:, :256]) < 0.1, f"{near(gx, g['x'][:, :256]):.1e}, the rounding's own noise")
+rows = R.rows(few)[0]
+G = torch.zeros((BLOCKS * ROWS + 1, LANES), device="cuda")
+for j in range(32):
+    G.index_add_(0, torch.where(rows[:, j] < 0, BLOCKS * ROWS, rows[:, j]).long(), g["x"])
+G = G[:-1]
+w1, _ = S.tables()
+moved = (w0 - w1).float() / 2 ** 27
+m, v2 = (1 - BETAS[0]) * G, (1 - BETAS[1]) * G * G
+step = m * rate / (v2.sqrt() * root + EPS)
+check("the table's step", near(moved, step) < 0.1 and float((G != 0).float().mean()) > 0.2, f"{near(moved, step):.1e}, {float((G != 0).float().mean()):.0%} of the weights have a gradient")
+
+S = Step(net, N)
+S.choose(rec)
+S.schedule(lr=1e-5, steps=100000)
+one = torch.ones(N, device="cuda")
+for i in range(34):
+    S.timer.on = i >= 4
+    with S.timer("a step"):
+        l = S.train(rec, one)
+    if i in (0, 3, 33):
+        print(f"step {i}: loss {float(l):.6f}")
+t = S.timer.report()
+print("milliseconds: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second without the relation table's step")
+print("memory at most", torch.cuda.max_memory_allocated() // 2 ** 20, "MiB")
+print("ALL CHECKS PASS" if not bad else "FAILED: " + ", ".join(bad), flush=True)
+sys.exit(bool(bad))
