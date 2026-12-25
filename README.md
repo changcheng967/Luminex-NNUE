@@ -50,4 +50,5 @@ they quote are its commits. Tools retired before the move are in its history.
 
 ## License
 
-GPL-3.0, like the engine. See [LICENSE](LICENSE).
+Copyright (C) 2025-2026 Cheng Chang. GPL-3.0, like the engine: [LICENSE](LICENSE) is its text, and
+[NOTICE](NOTICE) holds the copyright notices.
