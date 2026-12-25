@@ -51,6 +51,7 @@ D_ float sqrtf(float a) { float r; asm("sqrt.rn.f32 %0, %1;" : "=f"(r) : "f"(a))
 D_ float rsqrtf(float a) { float r; asm("rsqrt.approx.f32 %0, %1;" : "=f"(r) : "f"(a)); return r; }
 D_ float expf(float a) { return a; }   // for the check alone
 D_ float __exp2f(float a) { return a; }
+D_ float log1pf(float a) { return a; }
 D_ int atomicAdd(int* p, int v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
 D_ unsigned atomicAdd(unsigned* p, unsigned v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
 D_ unsigned long long atomicAdd(unsigned long long* p, unsigned long long v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }

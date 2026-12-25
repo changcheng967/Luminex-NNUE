@@ -29,8 +29,9 @@ typedef unsigned char u8;
 #ifndef WIN
 #define WIN 16   // turns of BW groups before the 16-bit sums are moved into 32 bits: 4,096 views
 #endif
-#ifndef RT
 #define RT 8     // tiles whose lanes the relation table shares, 32 lanes each
+#ifndef GT
+#define GT RT    // tiles whose gradients backward() writes out, all 32 for a test
 #endif
 #define TILES 32
 #define ROWS 768
@@ -70,8 +71,6 @@ DEV u32 activate(u32 v, u32& c) {   // two lanes: the activations as whole numbe
     c = code(a) | code(b) << 8;
     return (u32)((a * a * 127 + (1 << 21)) >> 22) | (u32)((b * b * 127 + (1 << 21)) >> 22) << 16;
 }
-
-DEV void add4(uint4& a, const uint4& x) { a.x += x.x; a.y += x.y; a.z += x.z; a.w += x.w; }
 
 DEV void add_rows(uint4& a, const char* tile, u32 o) {   // two rows, the places of both in one word
     uint4 x = *(const uint4*)(tile + (o & 0xFFFFu)), y = *(const uint4*)(tile + (o >> 16));
@@ -206,7 +205,7 @@ extern __shared__ u32 shared1[];
 // One block of threads takes one table block's 32 lanes (unit = block * 32 + tile): all its views' gradients into the tile, then the tile's step.
 //   lo, mo, ve, mx: the other parts of the table, laid out like hi. big: 32-bit sums for blocks with many views. gzh [SLOTS][16] half floats: the gradient
 //   of the second layer's sums times a factor S, w2b [16][32][32][8]: its weights turned round, inv [1024]: 2 / (255 S unit), a lane's gradient in its units,
-//   gain [1024]: a lane's unit. gx [RT][SLOTS][16] out: gradients for the relation table, plain pairs. dw2 [16][32][16][32] out, dbias [1024] out in units.
+//   gain [1024]: a lane's unit. gx [GT][SLOTS][16] out: gradients for the relation table, plain pairs. dw2 [16][32][16][32] out, dbias [1024] out in units.
 extern "C" __global__ __launch_bounds__(BW * 32) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* gmen,
                                                                const int* gkind, const uint4* lists, const u8* cc, const u32* gzh, const uint4* w2b, const float* inv, const float* gain,
                                                                u32* gx, float* dw2, int* dbias, float rate, float b1, float b2, float eps, float root, int seed) {
@@ -287,7 +286,7 @@ extern "C" __global__ __launch_bounds__(BW * 32) void backward(uint4* hi, uint4*
             int x1 = whole(e2 * slope_of(c1 & 255u) * iv[2 * j], r1 & 0xFFFFu), y1 = whole(e3 * slope_of(c1 >> 8) * iv[2 * j + 1], r1 >> 16);
             p0[j] = word(x0, y0);
             p1[j] = word(x1, y1);
-            if (t < RT) {
+            if (t < GT) {
                 u32* o = gx + (size_t)t * SLOTS * 16 + 4 * j + s;
                 o[v0 * 16] = ((u32)x0 & 0xFFFFu) | (u32)y0 << 16;
                 o[v1 * 16] = ((u32)x1 & 0xFFFFu) | (u32)y1 << 16;

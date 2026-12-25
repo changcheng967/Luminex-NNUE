@@ -53,12 +53,13 @@ def _tensor_core_index(dev):
 
 
 class Board:
-    """The board table in 16-bit parts and the two kernels. hi and lo hold a weight as board.h says, mo, ve and mx the optimizer's moments."""
+    """The board table in 16-bit parts and the two kernels. hi and lo hold a weight as board.h says, mo, ve and mx the optimizer's moments.
+    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes."""
 
-    def __init__(self, positions, dev="cuda", fw=32, bw=16, win=16, rt=8, timer=None):
+    def __init__(self, positions, dev="cuda", fw=32, bw=16, win=16, out=8, timer=None, source=None):
         self.N, self.dev, self.fw, self.bw = positions, dev, fw, bw
         self.slots = slots_for(positions)
-        self.mod = Module(open(os.path.join(HERE, "board.h")).read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, RT=rt), "board.h")
+        self.mod = Module(source or open(os.path.join(HERE, "board.h")).read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out), "board.h")
         self.kf = self.mod.kernel("forward", 49152, "shared")
         self.kb = self.mod.kernel("backward", 65536, "shared")
         part = lambda: torch.zeros((BLOCKS * TILES, ROWS, 16), dtype=torch.int32, device=dev)   # noqa: E731
@@ -67,7 +68,7 @@ class Board:
         self.bias = torch.zeros((TILES, 16), dtype=torch.int32, device=dev)
         self.cc = torch.empty((TILES, self.slots, 32), dtype=torch.uint8, device=dev)
         self.zs = torch.empty((self.slots, 16), dtype=torch.float32, device=dev)
-        self.gx = torch.empty((rt, self.slots, 16), dtype=torch.int32, device=dev)
+        self.gx = torch.empty((out, self.slots, 16), dtype=torch.int32, device=dev)
         self.order = torch.arange(BLOCKS * TILES, dtype=torch.int32, device=dev)
         self.xf, self.xb = _tensor_core_index(dev)
         self.timer = timer
