@@ -1,0 +1,119 @@
+"""The two held-out sets and the numbers that judge a network on them.
+
+    sets = load(folder)                      {"DISJOINT": records, "TREE": records}, uint8 [n, 32] on the card
+    r = loss(sets["DISJOINT"], predict)      a dict of numbers, predict(rec) gives the values [m] in centipawns for the side to move
+    print(text("DISJOINT step 0", r))        the same two lines that the former trainer printed
+
+DISJOINT holds positions of games that no network has trained on, TREE positions from inside Stockfish's search. No network may ever train on either.
+
+The numbers are those of evaluate_disjoint() in trainer/resident_train.py and its successors, whose [GATE ...] lines all our networks were judged by: the mean cube of
+the distance between s(p / 400) and s(t / 400) over the quiet positions, s the logistic function, p the value and t the label cut at 1,500 centipawns either way. How
+the values themselves were computed there, see ref.py's rounding "bf16"."""
+import glob
+import hashlib
+import lzma
+import os
+import pathlib
+
+import numpy as np
+import torch
+
+SETS = {"DISJOINT": ("jantail.000.lcr", 336261, "5acfc7d39cbabda89caaaa28da4b89c9d15e9b80143efa1d9251ade191ebf844"),
+        "TREE": ("tree.000.lcr", 585979, "ea4d7eee7154399c8c721e377dcc52462cb0ad7c1eb4b7a2422df108882117ba")}
+SCALE, CLIP = 400.0, 1500.0
+WORTH = (1, 3, 3, 5, 9, 0, -1, -3, -3, -5, -9, 0)   # pawns by a man's code, for White
+
+# Positions with a clear edge for White, who is to move. A network's value for them does not depend on what a set of positions leaves out.
+KNOWN = (("Q", "4r1k1/1p3ppp/p7/3Q4/8/1P4P1/P4P1P/3R2K1 w"),                # a queen up
+         ("R", "8/8/4k3/8/2R5/8/4K3/8 w"),                                   # a rook against the bare king
+         ("Rp", "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w"),                            # a rook up with pawns
+         ("N", "2r2rk1/pp3ppp/2n1p3/3pP3/3P4/P1N2N2/1P3PPP/2R2RK1 w"))      # a knight up
+
+
+def load(folder, device="cuda"):
+    """The sets from a folder: the record file itself, or packed as .xz, or that cut into parts (.xz.aa, .xz.ab and so on). The records' number and sum are checked."""
+    out = {}
+    for tag, (name, many, sha256) in SETS.items():
+        path = os.path.join(folder, name)
+        parts = [p for p in (path, path + ".xz") if os.path.exists(p)][:1] or sorted(glob.glob(glob.escape(path) + ".xz.*"))
+        if not parts:
+            raise FileNotFoundError(f"no {name}, {name}.xz or {name}.xz.aa in {folder}")
+        raw = b"".join(pathlib.Path(p).read_bytes() for p in parts)
+        if parts != [path]:
+            raw = lzma.decompress(raw)
+        got = hashlib.sha256(raw).hexdigest()
+        if len(raw) != 32 * many or got != sha256:
+            raise ValueError(f"{name}: {len(raw):,} bytes with the sum {got}, not {32 * many:,} with {sha256}")
+        out[tag] = torch.from_numpy(np.frombuffer(raw, np.uint8).reshape(-1, 32).copy()).to(device)
+    return out
+
+
+def labels(rec):
+    """The labels in centipawns for the side to move, cut at 1,500, and the best moves' kinds: 0 quiet, 1 a capture, 2 in check"""
+    return rec[:, 24:26].contiguous().view(torch.int16).view(-1).float().clamp(-CLIP, CLIP), (rec[:, 26].long() >> 1) & 3
+
+
+def edge(rec):
+    """What the side to move is up in material, in pawns"""
+    codes = torch.stack((rec[:, 8:24] & 15, rec[:, 8:24] >> 4), 2).view(-1, 32).long()
+    there = torch.arange(32, device=rec.device) < rec[:, 27:28]
+    white = (torch.tensor(WORTH, device=rec.device)[codes] * there).sum(1)
+    return torch.where((rec[:, 26] & 1) == 1, white, -white)
+
+
+@torch.no_grad()
+def measure(rec, p):
+    """The numbers of one set from its values p [n]"""
+    t, kind = labels(rec)
+    quiet, off = kind == 0, (p - t).abs().double()
+    if len(p) != len(rec) or not bool(quiet.any()):
+        raise ValueError(f"{len(p)} values for {len(rec)} positions, {int(quiet.sum())} of them quiet")
+    cubes = (torch.sigmoid(p / SCALE) - torch.sigmoid(t / SCALE)).abs() ** 3
+    near = t.abs() < 800
+    r = {"loss": float(cubes[quiet].double().mean()), "mae": float(off.mean()), "n": len(p),
+         "corr": float(torch.corrcoef(torch.stack((p[near], t[near])).double())[0, 1])}
+    for k, name in enumerate("qci"):
+        if bool((kind == k).any()):
+            r[name] = float(off[kind == k].mean())
+    e = edge(rec)
+    for pawns, name in ((3, "piece"), (5, "rook"), (9, "queen")):   # the side that is up: its mean value and its mean label
+        m = quiet & (e.abs() == pawns)
+        if int(m.sum()) >= 100:
+            side = torch.sign(e[m]).double()
+            r[name] = float((p[m] * side).mean()), float((t[m] * side).mean())
+    return r
+
+
+@torch.no_grad()
+def loss(rec, predict, part=8192):
+    """measure() of what predict(rec) says, asked for a part of the set at a time"""
+    return measure(rec, torch.cat([predict(rec[a:a + part]).float() for a in range(0, len(rec), part)]))
+
+
+def text(tag, r):
+    kinds = " ".join(f"{k}={r[k]:.1f}" for k in "qci" if k in r)
+    up = " ".join(f"{k} {r[k][0]:+.0f}/{r[k][1]:+.0f}" for k in ("piece", "rook", "queen") if k in r)
+    return (f"[{tag}] loss={r['loss']:.6f} MAE={r['mae']:.1f}cp ({kinds}) corr(|t|<800)={r['corr']:.3f} | quiet material up, pred/label: {up or '-'} | {r['n']:,} positions\n"
+            f"[GATE {tag}] loss={r['loss']:.9f}")
+
+
+def record(fen, label=0):
+    """The 32 bytes of a position given by the first two fields of its FEN"""
+    board, to_move = fen.split()[:2]
+    men, rank, file = {}, 7, 0
+    for ch in board:
+        if ch == "/":
+            rank, file = rank - 1, 0
+        elif ch.isdigit():
+            file += int(ch)
+        else:
+            men[8 * rank + file] = "PNBRQKpnbrqk".index(ch)
+            file += 1
+    codes = bytearray(16)
+    for k, square in enumerate(sorted(men)):
+        codes[k // 2] |= men[square] << 4 * (k % 2)
+    return sum(1 << s for s in men).to_bytes(8, "little") + bytes(codes) + int(label).to_bytes(2, "little", signed=True) + bytes([to_move == "w", len(men)]) + bytes(4)
+
+
+def records(fens, device="cuda"):
+    return torch.tensor(list(b"".join(record(f) for f in fens)), dtype=torch.uint8, device=device).view(-1, 32)

@@ -1,0 +1,313 @@
+// The rows that a position uses in the network's two tables, worked out from its 32-byte record for both of its views.
+//
+// A view is the board as one side sees it. Ranks are counted from that side's own back rank, and files are mirrored where its king stands on files
+// a to d, so that a view's own king is always on files e to h. Every row is named by squares of the view and by own and other side.
+// The board table has 96 blocks of 768 rows: a view uses one row for each man on the board (view_key gives the block, view_planes the rest).
+// The relation table has 121,724 rows: attacks between men and pairs of pawns (attack_rows), then the pawn shapes, the balance of material and
+// the passed pawns (own_rows). A view uses 26 or 27 of them on average.
+//
+// Known ideas in it: men by square and king place (HalfKA of shogi, then Stockfish's HalfKAv2_hm), blocks by the number of men (Triumviratus), attacks
+// as inputs (Stockfish's threat inputs, which credit Monty, Yukari and PlentyChess), pairs of pawns (Pawnocchio, then Stockfish), one row for a
+// whole local pattern (Michael Buro's Othello program Logistello).
+//
+// The functions compile for the card and for the processor. rows.py makes the tables they look things up in and has the same rows in plain
+// numpy and Python to compare them with.
+#ifndef T4_ROWS_H
+#define T4_ROWS_H
+typedef unsigned long long u64;
+typedef unsigned int u32;
+#ifdef __CUDACC__
+#define HD static __device__ __forceinline__
+#define HD_MEMBER __device__ __forceinline__
+HD int count64(u64 x) { return __popcll(x); }
+HD int first64(u64 x) { return __ffsll((long long)x) - 1; }
+HD u64 reverse64(u64 x) { return __brevll(x); }
+HD u64 swap64(u64 x) { return ((u64)__byte_perm((u32)x, 0u, 0x0123u) << 32) | __byte_perm((u32)(x >> 32), 0u, 0x0123u); }
+#else
+#define HD static inline
+#define HD_MEMBER inline
+HD int count64(u64 x) { return __builtin_popcountll(x); }
+HD int first64(u64 x) { return __builtin_ctzll(x); }
+HD u64 swap64(u64 x) { return __builtin_bswap64(x); }
+HD u64 reverse64(u64 x) {
+    x = ((x >> 1) & 0x5555555555555555ull) | ((x & 0x5555555555555555ull) << 1);
+    x = ((x >> 2) & 0x3333333333333333ull) | ((x & 0x3333333333333333ull) << 2);
+    x = ((x >> 4) & 0x0F0F0F0F0F0F0F0Full) | ((x & 0x0F0F0F0F0F0F0F0Full) << 4);
+    return __builtin_bswap64(x);
+}
+#endif
+
+// The hash tables of the network's two vocabularies: the number of keys, the multiplier and the shift that give a key's first slot. rows.py
+// defines all six for the network at hand. The multipliers here only let the file compile by itself.
+#ifndef SHAPE_KEYS
+#define SHAPE_KEYS 37821
+#define SHAPE_MUL 0x9E3779B97F4A7C15ull
+#define SHAPE_SHIFT 47
+#define BALANCE_KEYS 16278
+#define BALANCE_MUL 0x9E3779B97F4A7C15ull
+#define BALANCE_SHIFT 48
+#endif
+// The relation table's parts: 54,472 attacks and 1,488 pairs of pawns, the pawn shapes (a row for each key, then 1,296 coarse ones), the balance
+// (a row for each key, then one for every other balance), the passed pawns (the view's own ones, then the other side's)
+#define FIRST_SHAPE 55960
+#define COARSE_SHAPES 1296
+#define FIRST_BALANCE (FIRST_SHAPE + SHAPE_KEYS + COARSE_SHAPES)
+#define FIRST_PASSED (FIRST_BALANCE + BALANCE_KEYS + 1)
+#define PASSED_ONE_SIDE 5184
+
+#define NOT_FILE_A 0xFEFEFEFEFEFEFEFEull
+#define NOT_FILE_H 0x7F7F7F7F7F7F7F7Full
+#define FILES_A_TO_D 0x0F0F0F0F0F0F0F0Full
+#define LIGHT_SQUARES 0x55AA55AA55AA55AAull
+
+HD int imin(int a, int b) { return a < b ? a : b; }
+HD int imax(int a, int b) { return a > b ? a : b; }
+HD int iabs(int a) { return a < 0 ? -a : a; }
+HD u64 mirror(u64 x) { return reverse64(swap64(x)); }                                       // files a to h become h to a
+HD u64 north(u64 x) { x |= x << 8; x |= x << 16; return x | (x << 32); }                      // x and all squares above it
+HD u64 south(u64 x) { x |= x >> 8; x |= x >> 16; return x | (x >> 32); }                      // x and all squares below it
+HD u64 with_neighbours(u64 x) { return x | ((x & NOT_FILE_A) >> 1) | ((x & NOT_FILE_H) << 1); }   // x and the squares left and right of it
+HD u32 files_of(u64 x) { u32 y = (u32)(x | (x >> 32)); y |= y >> 16; return (y | (y >> 8)) & 255u; }
+HD int king_steps(int a, int b) { return imax(iabs((a & 7) - (b & 7)), iabs((a >> 3) - (b >> 3))); }
+
+struct Board { u64 occ, c0, c1, c2, c3; };   // the occupied squares and the four bits of every man's code (0 to 5 White's P N B R Q K, 6 to 11 Black's)
+
+HD Board board_of(const u64* rec) {   // from a record's first three words: the occupied squares, then a code of four bits for each man in square order
+    Board b = {rec[0], 0, 0, 0, 0};
+    u64 codes = rec[1];
+    int k = 0;
+    for (u64 o = b.occ; o; o &= o - 1) {
+        u64 x = o & (0 - o);
+        u32 c = (u32)codes;
+        if (c & 1) b.c0 |= x;
+        if (c & 2) b.c1 |= x;
+        if (c & 4) b.c2 |= x;
+        if (c & 8) b.c3 |= x;
+        codes = ++k == 16 ? rec[2] : codes >> 4;
+    }
+    return b;
+}
+
+HD int code_at(const Board& b, int s) {
+    return (int)((b.c0 >> s) & 1) | (int)((b.c1 >> s) & 1) << 1 | (int)((b.c2 >> s) & 1) << 2 | (int)((b.c3 >> s) & 1) << 3;
+}
+
+HD int king_of(const Board& b, int black) {
+    u64 kings = b.c0 & ((~b.c3 & b.c2 & ~b.c1) | (b.c3 & ~b.c2 & b.c1)), blacks = b.c3 | (b.c2 & b.c1);
+    return first64(kings & (black ? blacks : ~blacks));
+}
+
+struct List {   // the rows of one view: the first cap of them are kept, all are counted
+    int* out;
+    int cap, n;
+    HD_MEMBER void put(int row) { if (n < cap) out[n] = row; ++n; }
+};
+
+// ---- the board table
+
+// A view's kind: its block of the board table (32 places of its king, and 32 more for 13 to 25 men, 64 more for 12 and fewer) times 16, plus 8
+// for the side that is not to move, plus the output bucket.
+HD int view_key(const Board& b, int men, int white_to_move, int black) {
+    int k = king_of(b, black) ^ (black ? 56 : 0);
+    if ((k & 7) < 4) k ^= 7;
+    int block = 31 - ((k >> 3) * 4 + (k & 7) - 4) + (men >= 26 ? 0 : men >= 13 ? 32 : 64);
+    return block * 16 + (white_to_move == black) * 8 + ((men - 1) >> 2);
+}
+
+// A view's men as twelve boards in the view's orientation: a type's own men, then the other side's. Board t, square s is row t * 64 + s of the block.
+HD void view_planes(const Board& b, int black, u64* out) {
+    int mirrored = (king_of(b, black) & 7) < 4;
+    u64 lo = ~b.c3 & ~b.c2, mid = ~b.c3 & b.c2, hi = b.c3 & ~b.c2;
+    u64 men[12] = {b.occ & lo & ~b.c1 & ~b.c0, mid & b.c1 & ~b.c0, lo & ~b.c1 & b.c0, mid & b.c1 & b.c0, lo & b.c1 & ~b.c0, hi & ~b.c1 & ~b.c0,
+                   lo & b.c1 & b.c0, hi & ~b.c1 & b.c0, mid & ~b.c1 & ~b.c0, hi & b.c1 & ~b.c0, mid & ~b.c1 & b.c0, hi & b.c1 & b.c0};
+    for (int t = 0; t < 12; ++t) {
+        u64 x = men[t ^ black];
+        if (black) x = swap64(x);
+        out[t] = mirrored ? mirror(x) : x;
+    }
+}
+
+// ---- lines and attacks. A slider's squares on a line come from hyperbola quintessence, known from the Chess Programming Wiki.
+
+HD u64 line_hits(u64 occ, u64 b, u64 m) {   // the squares that a slider on b sees along the line m, which does not hold b itself
+    u64 o = occ & m;
+    return ((o - b) ^ reverse64(reverse64(o) - reverse64(b))) & m;
+}
+
+HD void line_masks(int q, u64 b, u64* diagonal, u64* antidiagonal, u64* file, u64* rank) {   // the four lines through q, without q
+    int f = q & 7, k = q & 56, d = 8 * f - k, a = 56 - 8 * f - k;
+    *diagonal = (d >= 0 ? 0x8040201008040201ull >> d : 0x8040201008040201ull << -d) & ~b;
+    *antidiagonal = (a >= 0 ? 0x0102040810204080ull >> a : 0x0102040810204080ull << -a) & ~b;
+    *file = (0x0101010101010101ull << f) & ~b;
+    *rank = (0xFFull << k) & ~b;
+}
+
+HD u64 knight_hits(u64 x) {
+    u64 h1 = ((x >> 1) & NOT_FILE_H) | ((x << 1) & NOT_FILE_A), h2 = ((x >> 2) & 0x3F3F3F3F3F3F3F3Full) | ((x << 2) & 0xFCFCFCFCFCFCFCFCull);
+    return (h1 << 16) | (h1 >> 16) | (h2 << 8) | (h2 >> 8);
+}
+
+HD u64 king_hits(u64 x) {
+    u64 r = with_neighbours(x);
+    return (r | (r << 8) | (r >> 8)) & ~x;
+}
+
+HD u64 pawn_hits(u64 x, int black) {   // where a pawn on x captures
+    return black ? ((x >> 9) & NOT_FILE_H) | ((x >> 7) & NOT_FILE_A) : ((x << 7) & NOT_FILE_H) | ((x << 9) & NOT_FILE_A);
+}
+
+HD int is_attacked(int q, u64 occ, u64 pawns, u64 knights, u64 diagonal, u64 straight, u64 king, int black) {   // by these men of one side, q itself aside
+    u64 b = 1ull << q;
+    if ((knight_hits(b) & knights) | (king_hits(b) & king) | (pawn_hits(b, !black) & pawns)) return 1;
+    u64 dia, ant, fil, ran;
+    line_masks(q, b, &dia, &ant, &fil, &ran);
+    if ((line_hits(occ, b, dia) | line_hits(occ, b, ant)) & diagonal) return 1;
+    return ((line_hits(occ, b, fil) | line_hits(occ, b, ran)) & straight) != 0;
+}
+
+// ---- the relation table's first 55,960 rows
+
+// Every man that attacks another man, of either colour, gives a row to each view. attacks holds the rows' numbers by attacker (side, type, square) and
+// victim (side, type, square), both in the view's orientation, and -1 where a pair of men is told the other way round or not at all. Two pawns
+// that attack each other are one pair, which White's pawn tells.
+HD void attack_rows(const Board& b, const int* attacks, List& white, List& black) {
+    int kw = king_of(b, 0), kb = king_of(b, 1);
+    int fw = (kw & 7) < 4 ? 7 : 0, fb = 56 ^ ((kb & 7) < 4 ? 7 : 0);
+    u64 not_white_pawn = b.c3 | b.c2 | b.c1 | b.c0;
+    for (u64 o = b.occ; o; o &= o - 1) {
+        int s = first64(o), c = code_at(b, s), side = c >= 6, t = c - 6 * side;
+        u64 x = 1ull << s, hit = 0;
+        if (t == 0) {
+            hit = pawn_hits(x, side);
+            if (side) hit &= not_white_pawn;
+        } else if (t == 1) {
+            hit = knight_hits(x);
+        } else if (t == 5) {
+            hit = king_hits(x);
+        } else {
+            u64 dia, ant, fil, ran;
+            line_masks(s, x, &dia, &ant, &fil, &ran);
+            if (t != 3) hit |= line_hits(b.occ, x, dia) | line_hits(b.occ, x, ant);
+            if (t != 2) hit |= line_hits(b.occ, x, fil) | line_hits(b.occ, x, ran);
+        }
+        for (hit &= b.occ; hit; hit &= hit - 1) {
+            int y = first64(hit), v = code_at(b, y), vs = v >= 6, vt = v - 6 * vs;
+            int w = attacks[((((side * 6 + t) * 64 + (s ^ fw)) * 2 + vs) * 6 + vt) * 64 + (y ^ fw)];
+            int k = attacks[((((!side * 6 + t) * 64 + (s ^ fb)) * 2 + !vs) * 6 + vt) * 64 + (y ^ fb)];
+            if (w >= 0) white.put(w);
+            if (k >= 0) black.put(k);
+        }
+    }
+}
+
+// ---- the other rows: pawn shapes, balance, passed pawns
+
+HD int find(const u64* slots, u64 mul, int shift, u64 key) {   // a key's place in its vocabulary, -1 without it. A slot is key << 22 | place, all ones when empty
+    for (u32 h = (u32)((key * mul) >> shift);; ++h) {
+        u64 e = slots[h];
+        if (e == ~0ull) return -1;
+        if ((e >> 22) == key) return (int)(e & 0x3FFFFFull);
+    }
+}
+
+HD u64 window18(u64 x, int w) {   // files w to w + 2 of ranks 2 to 7 as eighteen bits, rank by rank
+    x = (x >> (8 + w)) & 0x0000070707070707ull;
+    x = (x | (x >> 5)) & 0x0000003F003F003Full;
+    return (x & 0x3F) | ((x >> 10) & 0xFC0) | ((x >> 20) & 0x3F000);
+}
+
+// What pawns do on a file: 0 none, 1 own ones alone, 2 the other side's alone, 3 a pair locked head on, 4 some still to meet, 5 all past each other
+HD int file_kind(u32 own, u32 other, u32 locked, u32 facing, int f) {
+    int o = (own >> f) & 1, e = (other >> f) & 1;
+    return !o ? 2 * e : !e ? 1 : (locked >> f) & 1 ? 3 : (facing >> f) & 1 ? 4 : 5;
+}
+
+HD void own_rows(const Board& r, const u64* shapes, const u64* balances, List& white, List& black) {
+    u64 occ = r.occ, c0 = r.c0, c1 = r.c1, c2 = r.c2, c3 = r.c3;
+    u64 lo = ~c3 & ~c2, mid = ~c3 & c2, hi = c3 & ~c2;
+    u64 wp = occ & lo & ~c1 & ~c0, wn = lo & ~c1 & c0, wb = lo & c1 & ~c0, wr = lo & c1 & c0, wq = mid & ~c1 & ~c0, wk = mid & ~c1 & c0;
+    u64 bp = mid & c1 & ~c0, bn = mid & c1 & c0, bb = hi & ~c1 & ~c0, br = hi & ~c1 & c0, bq = hi & c1 & ~c0, bk = hi & c1 & c0;
+    int kw = first64(wk), kb = first64(bk);
+
+    // each side's knights, bishops and rooks up to two of each and whether it has a queen, and whether two single bishops run on opposite colours
+    int nwb = count64(wb), nbb = count64(bb);
+    int sw = imin(count64(wn), 2) | imin(nwb, 2) << 2 | imin(count64(wr), 2) << 4 | (wq != 0) << 6;
+    int sb = imin(count64(bn), 2) | imin(nbb, 2) << 2 | imin(count64(br), 2) << 4 | (bq != 0) << 6;
+    int opposite = nwb == 1 && nbb == 1 && ((wb & LIGHT_SQUARES) != 0) != ((bb & LIGHT_SQUARES) != 0);
+
+    for (int p = 0; p < 2; ++p) {
+        List& out = p ? black : white;
+        u64 own = p ? swap64(bp) : wp, other = p ? swap64(wp) : bp;
+        if (((p ? kb : kw) & 7) < 4) { own = mirror(own); other = mirror(other); }
+
+        // six windows of three neighbouring files: the exact squares of both sides' pawns, else what they do on each file
+        u64 up = own << 8, ahead = north(up);
+        u32 fo = files_of(own), fe = files_of(other), fl = files_of(up & other), ff = files_of(ahead & other);
+        for (int w = 0; w < 6; ++w) {
+            int at = find(shapes, SHAPE_MUL, SHAPE_SHIFT, (u64)w << 36 | window18(own, w) << 18 | window18(other, w));
+            if (at < 0) at = SHAPE_KEYS + w * 216 + file_kind(fo, fe, fl, ff, w) * 36 + file_kind(fo, fe, fl, ff, w + 1) * 6 + file_kind(fo, fe, fl, ff, w + 2);
+            out.put(FIRST_SHAPE + at);
+        }
+
+        // the balance: the pieces, each side's pawns on either half of the board up to four and its passed pawns up to two, else the pieces with the
+        // number of pawns and whether one half has none, else the last row
+        u64 pieces = (u64)((p ? sb | sw << 7 : sw | sb << 7) | opposite << 14);
+        int halves = imin(count64(own & FILES_A_TO_D), 4) | imin(count64(own & ~FILES_A_TO_D), 4) << 3 | imin(count64(other & FILES_A_TO_D), 4) << 6 | imin(count64(other & ~FILES_A_TO_D), 4) << 9;
+        int passed = imin(count64(own & ~with_neighbours(south(other >> 8))), 2) | imin(count64(other & ~with_neighbours(ahead)), 2) << 2;
+        int at = find(balances, BALANCE_MUL, BALANCE_SHIFT, pieces << 16 | (u64)(halves << 4 | passed));
+        if (at < 0) {
+            u64 all = own | other;
+            int one_half = (all & FILES_A_TO_D) == 0 || (all & ~FILES_A_TO_D) == 0;
+            at = find(balances, BALANCE_MUL, BALANCE_SHIFT, 1ull << 40 | pieces << 9 | (u64)(count64(own) << 5 | count64(other) << 1 | one_half));
+            if (at < 0) at = BALANCE_KEYS;
+        }
+        out.put(FIRST_BALANCE + at);
+    }
+
+    // a row for every pawn on its fifth rank or further that no enemy pawn stands ahead of, on its file or beside it
+    u64 passers = (wp & 0x00FFFFFF00000000ull & ~with_neighbours(south(bp >> 8))) | (bp & 0x00000000FFFFFF00ull & ~with_neighbours(north(wp << 8)));
+    u64 whites = wp | wn | wb | wr | wq | wk;
+    for (; passers; passers &= passers - 1) {
+        int s = first64(passers), c = (bp >> s) & 1, f = s & 7;   // c: whose pawn it is, 1 for Black's
+        int rank = c ? 7 - (s >> 3) : s >> 3, next = c ? s - 8 : s + 8, last = c ? f : f + 56;
+        u64 pawns = c ? wp : bp, knights = c ? wn : bn, diagonal = c ? wb | wq : bb | bq, straight = c ? wr | wq : br | bq, king = c ? wk : bk;   // the enemy's
+        u64 enemy = c ? whites : occ & ~whites;
+        // its next square: free, free but attacked, held by an own man, held by an enemy
+        int state = (occ >> next) & 1 ? ((enemy >> next) & 1 ? 3 : 2) : is_attacked(next, occ, pawns, knights, diagonal, straight, king, !c);
+        int covered = is_attacked(last, occ, pawns, knights, diagonal, straight, king, !c);
+        int enemy_king = c ? kw : kb, own_king = c ? kb : kw;
+        int row = (((rank - 4) * 4 + imin(f, 7 - f)) * 4 + state) * 2 + covered;
+        row = (row * 6 + imin(imax(king_steps(enemy_king, last) - 1, 0), 5)) * 3 + imin(imax(king_steps(own_king, next) - 1, 0), 2);
+        row = row * 3 + (straight ? 2 : knights | diagonal ? 1 : 0) + FIRST_PASSED;   // the enemy's force: a rook or queen, minor pieces, neither
+        white.put(row + c * PASSED_ONE_SIDE);
+        black.put(row + (1 - c) * PASSED_ONE_SIDE);
+    }
+}
+
+#ifdef __CUDACC__
+// n records to the rows of their views, White's view of record i at place i and Black's at n + i: board [2n, 32] the rows of the board table with -1 after
+// the last man, rel [2n, cap] those of the relation table, of which the first cnt [2n] count (more than cap: the list is cut), key [2n] view_key's.
+extern "C" __global__ void position_rows(const u64* rec, const u64* shapes, const u64* balances, const int* attacks, int* board, int* rel, int* cnt, int* key, int n, int cap) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const u64* r = rec + (u64)i * 4;
+    Board b = board_of(r);
+    int men = count64(b.occ), white_to_move = (int)(r[3] >> 16) & 1;
+    List white = {rel + (u64)i * cap, cap, 0}, black = {rel + (u64)(n + i) * cap, cap, 0};
+    attack_rows(b, attacks, white, black);
+    own_rows(b, shapes, balances, white, black);
+    cnt[i] = white.n;
+    cnt[n + i] = black.n;
+    for (int p = 0; p < 2; ++p) {
+        int v = p * n + i, k = view_key(b, men, white_to_move, p), m = 0;
+        int* out = board + (u64)v * 32;
+        u64 planes[12];
+        view_planes(b, p, planes);
+        for (int t = 0; t < 12; ++t)
+            for (u64 x = planes[t]; x; x &= x - 1) out[m++] = (k >> 4) * 768 + t * 64 + first64(x);
+        for (; m < 32; ++m) out[m] = -1;
+        key[v] = k;
+    }
+}
+#endif
+#endif

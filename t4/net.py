@@ -1,0 +1,231 @@
+"""The network's file, read and written, for the trainer of the T4.
+
+    path = fetch(folder)       the network that the engine ships, downloaded and its sum checked
+    net = read(path)           the file as a plain object
+    write(path, net)           the object as a file that the engine takes
+    net = scale(net, k)        a network whose every value is k times the given one's
+
+What the object holds after read(), all of it in the processor's memory:
+    board   int16 [73728, 1024]      the board table by block, man (type, then own or other side) and square, in steps of 1/2048
+    bias    int32 [1024]             the first layer's bias in the same steps
+    rel     int8 [121724, 256]       the relation table in steps of 1/128
+    pawn, baln   int64               the keys of the two vocabularies in ascending order: pawn shapes and balances of material
+    W2 [8, 8, 2048], b2 [8, 8]       the eight readouts in fp32: the second layer, the side to move's 1,024 lanes first,
+    W3 [8, 32, 8], b3 [8, 32]        the third layer
+    Wo [8, 32], bo [8]               and the output, to be multiplied by 300 for centipawns
+    Wd [8, 2048], bd [8], pd [8]     the draw head: weights, bias and the factor of the value's size. The file has none, so read() begins it at zero and write() leaves it out
+    kept                             the readouts as the file had them, see tail8()
+
+write() takes the board and the relation table also in fp32 (1.0 is the top of the activation) and as the trainer has them, int32 in steps of 2 to the minus 27th, the
+relation table also as int16 in steps of 1/2048, and the bias in fp32. It rounds and clips them as trainer/quantize_i8.py --rows and the conversion after it did.
+The format is LNT8 of layout 2: docs/NNUE.md of https://github.com/changcheng967/Luminex describes the network, load_stream() in its src/nnue.cpp reads the file."""
+import copy
+import hashlib
+import math
+import os
+import shutil
+import struct
+import time
+import types
+import urllib.request
+
+import numpy as np
+import torch
+
+# the network that the engine ships: pin_url and pin_sha256 in the engine's .github/scripts/ci.sh
+URL = "https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024w_02q_i8.nnue"
+SHA256 = "f1a2ec1d80676988938382e289589e70d247cff8c63b046e90ce33b4b5f73cec"
+
+L1, L2, L3, BUCKETS = 1024, 8, 32, 8
+LANES = 256                                        # the lanes that the relation table feeds
+BOARD_ROWS = 96 * 768
+ATTACK_ROWS, COARSE_SHAPES, PASSED_ROWS = 55960, 1296, 10368
+LAYERS = (("W2", "b2", L2, 2 * L1), ("W3", "b3", L3, L2), ("Wo", "bo", 1, L3))   # weights, bias, outputs, inputs
+STEPS = {("rel", torch.int16): 2.0 ** -4, ("board", torch.int32): 2.0 ** -16, ("rel", torch.int32): 2.0 ** -20}   # one step of the trainer's forms of a table in the file's steps
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while part := f.read(1 << 22):
+            h.update(part)
+    return h.hexdigest()
+
+
+def fetch(folder, url=URL, sha256=SHA256, tries=5):
+    """The file's path in a folder. It is downloaded unless it lies there whole."""
+    path = os.path.join(folder, url.rsplit("/", 1)[1])
+    os.makedirs(folder, exist_ok=True)
+    for k in range(tries):
+        if os.path.exists(path) and digest(path) == sha256:
+            return path
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r, open(path + ".part", "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            os.replace(path + ".part", path)
+        except OSError as e:
+            print(f"download {k + 1} of {tries}: {e}", flush=True)
+            time.sleep(5)
+    if os.path.exists(path) and digest(path) == sha256:
+        return path
+    raise ValueError(f"{url} did not come whole in {tries} tries")
+
+
+def header(rows):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
+    return b"LNT8", L1, L2, L3, BOARD_ROWS, BUCKETS, LANES, rows, 11, 4, 0, 2
+
+
+def read(path):
+    net = types.SimpleNamespace(kept={})
+    with open(path, "rb") as f:
+        def numbers(form):
+            raw = f.read(struct.calcsize(form))
+            if len(raw) != struct.calcsize(form):
+                raise ValueError(f"{path} ends too early")
+            return struct.unpack(form, raw)
+
+        def block(kind, *shape, counted=True):   # a tensor, after its number of elements where the file gives one
+            n = math.prod(shape)
+            if counted and numbers("<i") != (n,):
+                raise ValueError(f"{path}: a part that should be {shape} has another size")
+            a = np.fromfile(f, kind, n)
+            if a.size != n:
+                raise ValueError(f"{path} ends too early")
+            return torch.from_numpy(a.reshape(shape))
+
+        head = numbers("<4s11i")
+        rows = head[7]
+        if head != header(rows):
+            raise ValueError(f"{path} is no network of this shape: {head}")
+        net.board, net.bias, net.rel = block(np.int16, BOARD_ROWS, L1), block(np.int32, L1), block(np.int8, rows, LANES)
+        if numbers("<i") != (3,):
+            raise ValueError(f"{path}: other families of rows than pawn shapes, balance and passed pawns")
+        keys = []
+        for tag, rest in ((b"PAWN", COARSE_SHAPES), (b"BALN", 1), (b"PASS", PASSED_ROWS)):   # a row for each key and `rest` more
+            name, many, own = numbers("<4s2i")
+            if name != tag or many != own + rest:
+                raise ValueError(f"{path}: the family {name} of {many} rows and {own} keys stands where {tag} should")
+            keys.append(block(np.int64, own, counted=False))
+        net.pawn, net.baln, none = keys
+        if len(none) or rows != table_rows(net):
+            raise ValueError(f"{path}: its families do not fill {rows} rows")
+        found = {name: ([], [], []) for name, _, _, _ in LAYERS}
+        for _ in range(BUCKETS):
+            for name, _, outs, ins in LAYERS:
+                w, b, s = found[name]
+                w.append(block(np.int8, outs, ins))
+                b.append(block(np.float32, outs))
+                s.append(block(np.float32, outs, counted=name != "Wo"))   # the output's one scale stands without a count
+        if f.read(1):
+            raise ValueError(f"{path} goes on after its last readout")
+    for name, bias, _, _ in LAYERS:
+        q, b, s = (torch.stack(x) for x in found[name])
+        if name == "Wo":
+            q, b, s = q[:, 0], b[:, 0], s[:, 0]
+        setattr(net, name, q / s[..., None])
+        setattr(net, bias, b)
+        net.kept[name] = q, s
+    net.Wd, net.bd, net.pd = torch.zeros(BUCKETS, 2 * L1), torch.zeros(BUCKETS), torch.zeros(BUCKETS)
+    return net
+
+
+def table_rows(net):
+    return ATTACK_ROWS + len(net.pawn) + COARSE_SHAPES + len(net.baln) + 1 + PASSED_ROWS
+
+
+def tail8(net):
+    """The readouts as the file has them: name to (int8 weights, fp32 scale of each row), a weight being its whole number over its row's scale.
+
+    The scale is 127 over the row's largest weight and every step is in fp32, as quantize_i8.py --rows has it. A row that nobody has changed since read()
+    goes back as the file had it. Its scale came from weights that are gone, and 127 / (127 / scale) can be the next fp32 number instead of the scale."""
+    out = {}
+    for name, _, _, _ in LAYERS:
+        w = getattr(net, name).detach().cpu().float()
+        a = w.numpy()
+        if not np.isfinite(a).all():
+            raise ValueError(f"{name} holds a number that is not finite")
+        s = np.float32(127) / np.maximum(np.abs(a).max(-1), np.float32(1e-8))
+        q = torch.from_numpy(np.clip(np.round(a * s[..., None]), -127, 127).astype(np.int8))
+        s = torch.from_numpy(s)
+        if name in net.kept:
+            q0, s0 = net.kept[name]
+            same = (w == q0 / s0[..., None]).all(-1)
+            q, s = torch.where(same[..., None], q0, q), torch.where(same, s0, s)
+        out[name] = q, s
+    return out
+
+
+def whole(table, times, top, kind, even):
+    """(the table's numbers times `times` as whole numbers of a kind, how many were clipped to top on either side). Halves go to the even neighbour or away from zero."""
+    out, clipped = torch.empty(table.shape, dtype=kind), 0
+    for a in range(0, len(table), 4096):
+        x = table[a:a + 4096].detach().cpu().double() * times
+        x = x.round() if even else (x.abs() + 0.5).floor() * x.sign()
+        most = float(x.abs().max())
+        if not most < math.inf:
+            raise ValueError("a table holds a number that is not finite")
+        if most > top:
+            clipped += int((x.abs() > top).sum())
+            x = x.clamp(-top, top)
+        out[a:a + 4096] = x
+    return out, clipped
+
+
+def count(*n):
+    return struct.pack(f"<{len(n)}i", *n)
+
+
+def readouts(net):
+    """The file's last part, bucket by bucket, as (name, bytes)"""
+    tails = tail8(net)
+    for k in range(BUCKETS):
+        for name, bias, _, _ in LAYERS:
+            q, s = (t[k].contiguous() for t in tails[name])
+            b = getattr(net, bias)[k].detach().cpu().float().contiguous()
+            yield f"bucket {k} {name}", count(q.numel()) + q.numpy().tobytes()
+            yield f"bucket {k} {bias}", count(b.numel()) + b.numpy().tobytes()
+            yield f"bucket {k} scale of {name}", (b"" if name == "Wo" else count(s.numel())) + s.numpy().tobytes()
+
+
+def pieces(net, clipped=None):
+    """All of the file's parts in their order as (name, bytes). clipped, a dict, gets the number of clipped weights of each table."""
+    clipped, rows = {} if clipped is None else clipped, table_rows(net)
+    yield "header", struct.pack("<4s11i", *header(rows))
+    for name, shape, kind, per_one, top, even in (("board", (BOARD_ROWS, L1), torch.int16, 2048, 32767, False), ("bias", (L1,), torch.int32, 2048, 2 ** 31 - 1, False),
+                                                  ("rel", (rows, LANES), torch.int8, 128, 127, True)):
+        t = getattr(net, name)
+        if tuple(t.shape) != shape:
+            raise ValueError(f"{name} is {tuple(t.shape)}, not {shape}")
+        times = per_one if t.is_floating_point() else 1 if t.dtype == kind else STEPS.get((name, t.dtype))
+        if times is None:
+            raise ValueError(f"{name} is {t.dtype}")
+        q, clipped[name] = whole(t, times, top, kind, even)
+        yield name, count(q.numel()) + q.numpy().tobytes()
+    yield "families", count(3)
+    for tag, keys, rest in ((b"PAWN", net.pawn, COARSE_SHAPES), (b"BALN", net.baln, 1), (b"PASS", net.pawn[:0], PASSED_ROWS)):
+        if not bool((keys[1:] > keys[:-1]).all()):
+            raise ValueError(f"the keys of {tag} are not in ascending order")
+        yield tag.decode(), tag + count(len(keys) + rest, len(keys)) + keys.cpu().numpy().astype(np.int64).tobytes()
+    yield from readouts(net)
+
+
+def write(path, net):
+    """The object as a file. Returns how many weights of each table had to be clipped."""
+    clipped = {}
+    with open(path + ".part", "wb") as f:
+        for _, part in pieces(net, clipped):
+            f.write(part)
+    os.replace(path + ".part", path)
+    return clipped
+
+
+def scale(net, k):
+    """The network whose every value is k times the given one's, by its last layer alone: the output's biases times k, its scales over k. The search's margins
+    were made for values of a certain size, so a new network is brought to that size before it plays. What write() makes of the result is what the same
+    change of the given network's file would be, bit for bit. The given object stays as it is."""
+    q, s = tail8(net)["Wo"]
+    s = (s.double() / k).float()
+    new = copy.copy(net)
+    new.Wo, new.bo = (q / s[:, None]).to(net.Wo.device), (net.bo.detach().double() * k).float()
+    new.kept = {**net.kept, "Wo": (q, s)}
+    return new

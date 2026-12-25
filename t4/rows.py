@@ -1,0 +1,215 @@
+"""The Python side of rows.h: the tables that its functions look things up in, the kernel that lists the rows of a batch, and the same rows in plain numpy and Python.
+
+    rows = Rows(net.pawn, net.baln)          the vocabularies of a network as net.read() gives them
+    board, rel, cnt, key = rows(rec)         rec uint8 [n, 32] on the card. Views stand as White's of all records, then Black's of all records
+        board  int32 [2n, 32]                rows of the board table, -1 after a view's last man
+        rel    int32 [2n, 96]                rows of the relation table, of which the first cnt [2n] count. Two passed pawns of a view may share a row, which then stands twice
+        key    int32 [2n]                    block * 16 + (0 for the side to move's view, 8 for the other) + output bucket
+
+A kernel file that uses the functions of rows.h is compiled behind it: Module(rows.SOURCE + source, defines=r.defines), and gets r.shapes, r.balances and
+r.attacks as its tables.
+
+plain_board() and plain_relations() work the rows out square by square from what the rows mean. They share nothing with rows.h but attack_table()."""
+import os
+
+import numpy as np
+import torch
+
+import cuda
+
+SOURCE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rows.h"), encoding="utf-8").read()
+CAP = 96   # places for a view's relation rows, 67 are the most seen so far
+ATTACKS, PAIRS, COARSE_SHAPES, PASSED_ONE_SIDE = 54472, 1488, 1296, 5184
+FIRST_SHAPE = ATTACKS + PAIRS
+
+PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = range(6)
+DIAGONALS, STRAIGHTS = ((1, 1), (-1, 1), (-1, -1), (1, -1)), ((1, 0), (0, 1), (-1, 0), (0, -1))   # steps in files and ranks
+STEPS = {KNIGHT: ((1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)), BISHOP: DIAGONALS, ROOK: STRAIGHTS, QUEEN: DIAGONALS + STRAIGHTS, KING: DIAGONALS + STRAIGHTS}
+
+
+def seen(square, steps, far, occupied=()):
+    """The squares that a man attacks from a square: one step in each direction, or with far on to the board's edge or the first occupied square, which it attacks too"""
+    out = []
+    for df, dr in steps:
+        f, r = square % 8 + df, square // 8 + dr
+        while 0 <= f < 8 and 0 <= r < 8:
+            out.append(8 * r + f)
+            if not far or out[-1] in occupied:
+                break
+            f, r = f + df, r + dr
+    return out
+
+
+def attacked_from(square, kind, side, occupied=()):   # side 0 pushes its pawns toward rank 8, side 1 toward rank 1
+    if kind == PAWN:
+        return seen(square, ((-1, 1 - 2 * side), (1, 1 - 2 * side)), False)
+    return seen(square, STEPS[kind], kind in (BISHOP, ROOK, QUEEN), occupied)
+
+
+def attack_table():
+    """int32 [2, 6, 64, 2, 6, 64]: the row of an attack by the attacker's side (0 the view's own), type and square and the victim's, -1 where there is none.
+
+    A row exists for every pair of squares that an attack can join on an empty board, but for attacks that other rows always tell: attacks on a king, by the
+    view's own king, and between two men that attack each other the second telling. Of two men of one type and side the one on the lower square tells
+    it, of two of one type and different sides the own one. A bishop tells it of a queen on its diagonal, a rook of a queen on its line, a pawn of a
+    bishop or queen on its capture squares. Rows are numbered in the order of the loops. Pairs of pawns on one file or neighbouring ones follow, one
+    row a pair for both tellings (only those that attack each other or defend are ever used)."""
+    t, n = np.full((2, 6, 64, 2, 6, 64), -1, np.int32), 0
+    for sa in (0, 1):
+        for ta in range(6):
+            for sv in (0, 1):
+                for tv in range(5):
+                    if (ta == PAWN and tv == PAWN) or (ta == KING and sa == 0) or (ta == tv and sa == 1 and sv == 0):
+                        continue
+                    for a in range(64):
+                        if ta == PAWN and not 8 <= a < 56:
+                            continue
+                        if ta == QUEEN and tv in (BISHOP, ROOK):
+                            found = seen(a, STRAIGHTS if tv == BISHOP else DIAGONALS, True)
+                        else:
+                            found = attacked_from(a, ta, sa)
+                        if tv == PAWN:
+                            found = [v for v in found if 8 <= v < 56 and not (ta in (BISHOP, QUEEN) and a in attacked_from(v, PAWN, sv))]
+                        if ta == tv and sa == sv:
+                            found = [v for v in found if v > a]
+                        for v in sorted(found):
+                            t[sa, ta, a, sv, tv, v] = n
+                            n += 1
+    if n != ATTACKS:
+        raise ValueError(f"{n} attacks instead of {ATTACKS}")
+    for i in range(96):
+        for j in range(i + 1, 96):
+            (si, a), (sj, v) = divmod(i, 48), divmod(j, 48)
+            if a != v and abs(a % 8 - v % 8) <= 1:
+                t[si, PAWN, a + 8, sj, PAWN, v + 8] = t[sj, PAWN, v + 8, si, PAWN, a + 8] = n
+                n += 1
+    if n != ATTACKS + PAIRS:
+        raise ValueError(f"{n - ATTACKS} pairs of pawns instead of {PAIRS}")
+    return t
+
+
+def hash_table(keys, draws=48):
+    """(slots uint64, multiplier, shift) for find() in rows.h, from ascending keys below 2 to the 41st. A slot is key << 22 | the key's place, all ones when empty. A key
+    stands in its first slot, (key * multiplier modulo 2 to the 64th) >> shift, or in the next free one. The multiplier is the one of some random draws with the shortest longest walk."""
+    k = np.asarray(keys).astype(np.uint64)
+    if not len(k) or int(k[-1]) >= 1 << 41 or len(k) >= 1 << 22 or not (k[1:] > k[:-1]).all():
+        raise ValueError("the keys have to be ascending and below 2 to the 41st")
+    bits, spare = int(np.ceil(np.log2(3 * len(k)))), 64   # spare: slots after the last first slot, so that a walk need not wrap around
+    shift, place = 64 - bits, np.arange(len(k))
+    random, best = np.random.default_rng(1), None
+    for _ in range(draws):
+        mul = int(random.integers(1 << 62)) * 4 + 3
+        first = ((k * np.uint64(mul)) >> np.uint64(shift)).astype(np.int64)
+        order = np.argsort(first, kind="stable")
+        slot = np.maximum.accumulate(first[order] - place) + place   # each key in its first slot or right after the key before it
+        walk = int((slot - first[order]).max())
+        if slot[-1] < (1 << bits) + spare - 1 and (best is None or walk < best[0]):
+            best = walk, mul, order, slot
+    _, mul, order, slot = best
+    slots = np.full((1 << bits) + spare, np.iinfo(np.uint64).max, np.uint64)
+    slots[slot] = (k[order] << np.uint64(22)) | order.astype(np.uint64)
+    return slots, mul, shift
+
+
+class Rows:
+    def __init__(self, pawn, baln, device="cuda"):
+        shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
+        balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
+        self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift,
+                            BALANCE_KEYS=len(baln), BALANCE_MUL=f"{balance_mul:#x}ull", BALANCE_SHIFT=balance_shift)
+        self.shapes, self.balances = (torch.from_numpy(t.view(np.int64)).to(device) for t in (shapes, balances))
+        self.attack_table = attack_table()
+        self.attacks = torch.from_numpy(self.attack_table.reshape(-1)).to(device)
+        self.module = cuda.Module(SOURCE, defines=self.defines, name="rows.h")
+        self.kernel = self.module.kernel("position_rows")
+
+    def __call__(self, rec):
+        n, dev = len(rec), rec.device
+        board, rel = torch.empty((2 * n, 32), dtype=torch.int32, device=dev), torch.empty((2 * n, CAP), dtype=torch.int32, device=dev)
+        cnt, key = torch.empty(2 * n, dtype=torch.int32, device=dev), torch.empty(2 * n, dtype=torch.int32, device=dev)
+        self.kernel(rec, self.shapes, self.balances, self.attacks, board, rel, cnt, key, n, CAP, grid=(n + 127) // 128, block=128)
+        if n and int(cnt.max()) > CAP:
+            raise ValueError(f"a view uses {int(cnt.max())} relation rows, there is room for {CAP}")
+        return board, rel, cnt, key
+
+
+# ---- the same rows without rows.h
+
+def plain_board(rec):
+    """numpy, from records uint8 [n, 32]: the board rows of the views [2n, 64], a place for each square and -1 where nobody stands, and the views' keys [2n]"""
+    n = len(rec)
+    on = np.unpackbits(rec[:, :8], axis=1, bitorder="little").astype(bool)
+    codes = np.stack((rec[:, 8:24] & 15, rec[:, 8:24] >> 4), 2).reshape(n, 32).astype(np.int64)
+    code = np.where(on, np.take_along_axis(codes, np.maximum(np.cumsum(on, 1) - 1, 0), 1), -1)   # [n, 64] by square
+    men = on.sum(1)
+    phase = np.where(men >= 26, 0, np.where(men >= 13, 1, 2))
+    rows, keys = [], []
+    for view in (0, 1):   # White's, Black's
+        king = (code == KING + 6 * view).argmax(1)
+        turn = np.where(king % 8 < 4, 7, 0) ^ (56 * view)
+        at = king ^ turn
+        block = 32 * phase + 31 - (4 * (at // 8) + at % 8 - 4)
+        man = 2 * (code % 6) + (code // 6 != view)
+        rows.append(np.where(on, block[:, None] * 768 + man * 64 + (np.arange(64) ^ turn[:, None]), -1))
+        waits = (rec[:, 26] & 1) == view   # the flag is 1 when White is to move
+        keys.append(block * 16 + waits * 8 + (men - 1) // 4)
+    return np.concatenate(rows), np.concatenate(keys)
+
+
+def plain_relations(record, shapes, balances, attacks):
+    """One record's relation rows by their definitions: two sorted lists, White's view and Black's. shapes and balances are dicts from a key to its place, attacks is attack_table()."""
+    occ = int.from_bytes(bytes(record[:8]), "little")
+    squares = [q for q in range(64) if occ >> q & 1]
+    men = {q: (int(record[8 + i // 2]) >> (4 * (i % 2))) & 15 for i, q in enumerate(squares)}
+    king = [next(q for q, c in men.items() if c == KING + 6 * s) for s in (0, 1)]
+    reach = {q: attacked_from(q, c % 6, c // 6, men) for q, c in men.items()}
+    hit = [{y for q, c in men.items() if c // 6 == s for y in reach[q]} for s in (0, 1)]   # what each side attacks
+    pairs = [(a, v) for a in men for v in reach[a] if v in men]
+    far = lambda a, b: max(abs(a % 8 - b % 8), abs(a // 8 - b // 8))   # noqa: E731   king's steps
+    first_balance = FIRST_SHAPE + len(shapes) + COARSE_SHAPES
+    first_passed = first_balance + len(balances) + 1
+    out = []
+    for view in (0, 1):
+        turn = (56 * view) ^ (7 if king[view] % 8 < 4 else 0)
+        rows = {int(attacks[men[a] // 6 ^ view, men[a] % 6, a ^ turn, men[v] // 6 ^ view, men[v] % 6, v ^ turn]) for a, v in pairs} - {-1}
+        rows = list(rows)
+        here = {q ^ turn: (c // 6 ^ view, c % 6) for q, c in men.items()}   # side (0 the view's own) and type by the view's squares
+        pawns = [[[r for r in range(1, 7) if here.get(8 * r + f) == (s, PAWN)] for f in range(8)] for s in (0, 1)]   # by side and file: ranks, the lowest is 0
+        # the pawn shapes
+        for w in range(6):
+            own, other = (sum(1 << (3 * (r - 1) + f - w) for f in range(w, w + 3) for r in pawns[s][f]) for s in (0, 1))
+            place = shapes.get(w << 36 | own << 18 | other)
+            if place is None:
+                place = w
+                for f in range(w, w + 3):
+                    o, e = pawns[0][f], pawns[1][f]
+                    kind = 0 if not o and not e else 1 if not e else 2 if not o else 3 if any(r + 1 in e for r in o) else 4 if max(e) > min(o) else 5
+                    place = 6 * place + kind
+                place += len(shapes)
+            rows.append(FIRST_SHAPE + place)
+        # the balance
+        many = lambda s, t, top: min(top, sum(m == (s, t) for m in here.values()))   # noqa: E731
+        pieces = sum((many(s, KNIGHT, 2) + 4 * many(s, BISHOP, 2) + 16 * many(s, ROOK, 2) + 64 * many(s, QUEEN, 1)) << (7 * s) for s in (0, 1))
+        bishops = [[(q // 8 + q % 8) % 2 for q, m in here.items() if m == (s, BISHOP)] for s in (0, 1)]
+        if len(bishops[0]) == 1 and len(bishops[1]) == 1 and bishops[0] != bishops[1]:
+            pieces += 1 << 14
+        half = [sum(len(pawns[s][f]) for f in files) for s in (0, 1) for files in (range(4), range(4, 8))]
+        free = [sum(not any(z > r if s == 0 else z < r for g in range(max(0, f - 1), min(8, f + 2)) for z in pawns[1 - s][g]) for f in range(8) for r in pawns[s][f]) for s in (0, 1)]
+        exact = pieces << 16 | sum(min(4, h) << (3 * i) for i, h in enumerate(half)) << 4 | min(2, free[0]) | min(2, free[1]) << 2
+        coarse = 1 << 40 | pieces << 9 | (half[0] + half[1]) << 5 | (half[2] + half[3]) << 1 | (half[0] + half[2] == 0 or half[1] + half[3] == 0)
+        rows.append(first_balance + balances.get(exact, balances.get(coarse, len(balances))))
+        # the passed pawns from their fifth rank on
+        for q, c in men.items():
+            s = c // 6
+            rank = lambda y: y // 8 if s == 0 else 7 - y // 8   # noqa: E731
+            if c % 6 != PAWN or rank(q) < 4 or any(m == 6 * (1 - s) and abs(y % 8 - q % 8) <= 1 and rank(y) > rank(q) for y, m in men.items()):
+                continue
+            step, last = q + (8 if s == 0 else -8), q % 8 + (56 if s == 0 else 0)
+            state = (3 if men[step] // 6 != s else 2) if step in men else int(step in hit[1 - s])
+            enemy = {m % 6 for m in men.values() if m // 6 != s}
+            force = 2 if enemy & {ROOK, QUEEN} else 1 if enemy & {KNIGHT, BISHOP} else 0
+            row = (((rank(q) - 4) * 4 + min(q % 8, 7 - q % 8)) * 4 + state) * 2 + (last in hit[1 - s])
+            row = ((row * 6 + min(5, max(0, far(king[1 - s], last) - 1))) * 3 + min(2, max(0, far(king[s], step) - 1))) * 3 + force
+            rows.append(first_passed + (s ^ view) * PASSED_ONE_SIDE + row)
+        out.append(sorted(int(r) for r in rows))
+    return out
