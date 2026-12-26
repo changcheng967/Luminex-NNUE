@@ -302,6 +302,23 @@ def seers(board, square, black):
     return out
 
 
+def settled(board, us):
+    """Whether the side to move, us being Black, is not in check, can take no man for nothing or for one that is worth less than he is, and can promote no pawn"""
+    worth = (1, 3, 3, 5, 9, 100)
+    if seers(board, next(s for s, m in board.items() if m == (5, us)), not us):
+        return False
+    for s, (t, black) in board.items():
+        if black != us and t != 5:
+            mine = seers(board, s, us)
+            if mine and (not seers(board, s, not us) or min(worth[m] for m in mine) < worth[t]):
+                return False
+        if (t, black) == (0, us) and s // 8 == (1 if us else 6):
+            to = s - 8 if us else s + 8
+            if to not in board or any(board.get(to + d, (0, us))[1] != us for d in (-1, 1) if 0 <= s % 8 + d < 8):
+                return False
+    return True
+
+
 def answered(row):
     """The record of the position behind the best answer that a row of 34 bytes names, or None if that is not quiet. Square by square"""
     squares = [s for s in range(64) if int.from_bytes(row[:8].tobytes(), "big") >> s & 1]
@@ -320,23 +337,54 @@ def answered(row):
         board[b] = man
     else:
         raise ValueError("a best answer that promotes or takes en passant")
-    us, king = white, next(s for s, m in board.items() if m == (5, white))   # Black is to move now if White was, so `us` says whether they are Black
-    worth = (1, 3, 3, 5, 9, 100)
-    if seers(board, king, not us):
+    if not settled(board, white):   # Black is to move now if White was
         return None
-    for s, (t, black) in board.items():
-        if black != us and t != 5:
-            mine = seers(board, s, us)
-            if mine and (not seers(board, s, not us) or min(worth[m] for m in mine) < worth[t]):
-                return None
-        if (t, black) == (0, us) and s // 8 == (1 if us else 6):
-            to = s - 8 if us else s + 8
-            if to not in board or any(board.get(to + d, (0, us))[1] != us for d in (-1, 1) if 0 <= s % 8 + d < 8):
-                return None
     men, packed = sorted(board), bytearray(16)
     for k, s in enumerate(men):
         packed[k // 2] |= board[s][0] + 6 * board[s][1] << 4 * (k % 2)
     return sum(1 << s for s in men).to_bytes(8, "little") + bytes(packed) + (-score).to_bytes(2, "little", signed=True) + bytes([not white, len(men)]) + np.float32(1).tobytes()
+
+
+def goes(board, a, b):
+    """Whether the man on square a may go to the empty square b"""
+    (t, black), dx, dy = board[a], b % 8 - a % 8, b // 8 - a // 8
+    if t == 0:
+        way = -1 if black else 1
+        return dx == 0 and (dy == way or (dy == 2 * way and a // 8 == (6 if black else 1) and a + 8 * way not in board)) and 0 < b // 8 < 7
+    if t == 1:
+        return sorted((abs(dx), abs(dy))) == [1, 2]
+    if t == 5:
+        return max(abs(dx), abs(dy)) == 1
+    if (dx and dy and abs(dx) != abs(dy)) or (t == 2 and not (dx and dy)) or (t == 3 and dx and dy):
+        return False
+    step = 8 * (dy > 0) - 8 * (dy < 0) + (dx > 0) - (dx < 0)
+    return all(s not in board for s in range(a + step, b, step))
+
+
+def worse(data, odds, many=3000):
+    """The positions behind any quiet move of a game's positions, each against the one that it comes from, square by square"""
+    at, n = chunks(data)[0]
+    c, st = np.zeros(4, np.int64), np.array([7], np.uint64)
+    k = LIB.feed_decode(data[at:].ctypes.data, n, odds, st.ctypes.data, 6, 0, OUT[0].ctypes.data, OUT[1].ctypes.data, ROOM, c.ctypes.data)
+    before, behind = OUT[0][:k].copy(), OUT[1][:c[3]].copy()
+    men = lambda r: {s: ((int(r[8 + j // 2]) >> 4 * (j % 2) & 15) % 6, (int(r[8 + j // 2]) >> 4 * (j % 2) & 15) > 5)   # noqa: E731
+                     for j, s in enumerate(np.flatnonzero(np.unpackbits(r[:8], bitorder="little")).tolist())}
+    i, wrong, moved = 0, [], [0] * 6
+    for r in behind[:many]:
+        b = men(r)
+        while True:   # the one before it is the next that differs by one man's place alone
+            a = men(before[i])
+            i += 1
+            gone, come = a.keys() - b.keys(), b.keys() - a.keys()
+            if len(gone) == len(come) == 1 and all(a[s] == b[s] for s in a.keys() & b.keys()):
+                break
+        (f,), (t,), black = gone, come, not before[i - 1][26] & 1
+        good = a[f] == b[t] and a[f][1] == black and goes(a, f, t) and not seers(b, next(s for s, m in b.items() if m == (5, black)), not black) and settled(b, not black)
+        if not good or r[26] != black or r[27] != before[i - 1][27] or labels(r[None])[0] != -labels(before[i - 1][None])[0] or weights(r[None])[0] != -1:
+            wrong.append(i)
+        moved[a[f][0]] += 1
+    check("behind any quiet move", not wrong and len(behind) > many and min(moved) > 0, f"{len(behind):,} of {k:,} have such a position, {len(wrong)} of the first {many:,} are wrong, "
+          "moves of pawns, knights, bishops, rooks, queens, kings: " + ", ".join(f"{m / many:.1%}" for m in moved))
 
 
 def answers(data, odds):
@@ -485,7 +533,7 @@ def look(kind, rec, share, quiet):
               f"{share:.4f} stay, their weights together {back:.4f} of the positions read, {quiet:.4f} of part 3's were quiet")
     else:
         low, high = {"sfm": (13, 32), "sfe": (2, 12)}.get(kind, (2, 32))
-        good = low <= men.min() and men.max() <= high and (weights(rec) == 1).all() and not (flags & 56).any()
+        good = low <= men.min() and men.max() <= high and (weights(rec) == (-1 if kind == "any" else 1)).all() and not (flags & 56).any()
         check(f"{kind}: men, weights and results", good, f"{men.min()} to {men.max()} men")
     white = (flags & 1) == 1
     edge = (WORTH[codes] * there).sum(1) * np.where(white, 1, -1)
@@ -523,7 +571,7 @@ def as_a_trainer(folder, quiet):
     alone = spin(1.0)
     t = time.time()
     f = feed.Feed(seed=time.time_ns(), folder=folder, listed=feed.files(more=["late"]))
-    many = {"games": 1 << 20, "sfm": 1 << 17, "sfe": 1 << 17, "rm": 1 << 18, "rr": 1 << 17, "ex": 1 << 17}
+    many = {"games": 1 << 20, "sfm": 1 << 17, "sfe": 1 << 17, "rm": 1 << 18, "rr": 1 << 17, "ex": 1 << 17, "any": 1 << 17}
     view, first = {}, {}
     for k, n in many.items():
         raw = np.empty(32 * n + 32, np.uint8)
@@ -632,7 +680,7 @@ def main():
         quiet = {"games": 0.8315}   # of the old runs, if part 3 cannot run
         data = None
         steps = [("2 chunks from the net", lambda: samples()), ("3 the same records as the old tool", lambda: equality(data, tool, folder, odds) if tool else quiet),
-                 ("", lambda: answers(data["random"], one)),
+                 ("", lambda: answers(data["random"], one)), ("", lambda: worse(data["games"], odds["games"])),
                  ("4 speed of the decoder", lambda: speed(data, tool, folder, odds)), ("5 the held-out sets", lambda: held_out(odds["games"])), ("6 Hugging Face and the disk", site),
                  ("", net_speed), ("", lambda: disk_speed(folder)), ("7 as a trainer uses it", lambda: as_a_trainer(folder, quiet["games"]))]
         for name, step in steps:

@@ -229,6 +229,7 @@ struct Reader {   // what a thread needs to read chunks
     u64 dice = 1;            // of the one that shuffles
     unsigned split = 0;      // positions of fewer men go into the second block
     bool answers = false;    // or the positions behind the best answers to those read, see answer()
+    u32 moved = 0;           // or for so many of 2 to the 32 that stay the position behind any one of their quiet moves, see worse()
     bool ordered = false;    // for the checks: as they come, not shuffled
     Block* into[2] = {};     // null when they are not wanted
     u64 raw = 0, marked = 0, kept = 0;
@@ -236,6 +237,35 @@ struct Reader {   // what a thread needs to read chunks
     Snap snap[BATCH + 8];
     Reader() { std::memset(at, NOBODY, sizeof at); }
 };
+
+FN u32 roll(u64& dice) { return u32((dice = dice * 0x5851F42D4C957F2D + 0x14057B7EF767814F) >> 32); }   // Knuth's generator for MMIX, the upper half is used
+
+// A position as a record. A man's code is his type, and 6 more for Black: the sum in four bit planes, a bit for every man. last: the record's bytes 24 to 31
+FN Rec packed(u64 all, u64 t0, u64 t1, u64 t2, u64 black, u64 last)
+{
+    const u64 a = _pext_u64(t0, all), p = _pext_u64(t1, all), q = _pext_u64(t2, all), c = _pext_u64(black, all);
+    const u64 one = p ^ c, two = q ^ c ^ (p & c), three = c & (p | q);
+    Rec r;
+    r.w[0] = all;
+    r.w[1] = _pdep_u64(a, NIBBLES) | _pdep_u64(one, NIBBLES << 1) | _pdep_u64(two, NIBBLES << 2) | _pdep_u64(three, NIBBLES << 3);
+    r.w[2] = _pdep_u64(a >> 16, NIBBLES) | _pdep_u64(one >> 16, NIBBLES << 1) | _pdep_u64(two >> 16, NIBBLES << 2) | _pdep_u64(three >> 16, NIBBLES << 3);
+    r.w[3] = last;
+    return r;
+}
+
+// Puts a record into a block that has room. Fisher and Yates' shuffle, going along: it changes places with one of those before it, or with none
+FN void put(Reader& R, Block* b, const Rec& r)
+{
+    const u64 i = b->n++;
+    u64 j = i;
+    if (!R.ordered) {
+        j = u64(roll(R.dice)) * (i + 1) >> 32;
+        b->rec[i] = b->rec[j];
+    }
+    b->rec[j] = r;
+}
+
+template <bool White> static bool worse(Reader& R, const Snap& s, Rec& r);
 
 // Turns the waiting positions into records. Those in check stay out, unless every position is asked for
 template <bool Every> static __attribute__((noinline)) void settle(Reader& R, const Snap* end)
@@ -253,25 +283,11 @@ template <bool Every> static __attribute__((noinline)) void settle(Reader& R, co
             continue;
         const bool answered = tail >> 41 & 1;
         R.kept += !answered;
-        Block* b = R.into[(tail >> 24 & 255) < R.split || answered];
-        if (!b)
-            continue;
-        // a record's code is the type, and 6 more for Black: the sum in four bit planes, a bit for every man
-        const u64 a = _pext_u64(t0, all), p = _pext_u64(t1, all), q = _pext_u64(t2, all), c = _pext_u64(black, all);
-        const u64 one = p ^ c, two = q ^ c ^ (p & c), three = c & (p | q);
+        if (Block* b = R.into[(tail >> 24 & 255) < R.split || answered])
+            put(R, b, packed(all, t0, t1, t2, black, u32(tail) | u64(R.odds->weight[tail >> 32 & 127]) << 32));
         Rec r;
-        r.w[0] = all;
-        r.w[1] = _pdep_u64(a, NIBBLES) | _pdep_u64(one, NIBBLES << 1) | _pdep_u64(two, NIBBLES << 2) | _pdep_u64(three, NIBBLES << 3);
-        r.w[2] = _pdep_u64(a >> 16, NIBBLES) | _pdep_u64(one >> 16, NIBBLES << 1) | _pdep_u64(two >> 16, NIBBLES << 2) | _pdep_u64(three >> 16, NIBBLES << 3);
-        r.w[3] = u32(tail) | u64(R.odds->weight[tail >> 32 & 127]) << 32;
-        const u64 i = b->n++;
-        u64 j = i;
-        if (!R.ordered) {   // Fisher and Yates' shuffle, going along: the new record changes places with one of those before it, or with none
-            R.dice = R.dice * 0x5851F42D4C957F2D + 0x14057B7EF767814F;   // Knuth's generator for MMIX, the upper half is used
-            j = (R.dice >> 32) * (i + 1) >> 32;
-            b->rec[i] = b->rec[j];
-        }
-        b->rec[j] = r;
+        if (R.moved && roll(R.dice) <= R.moved && (tail >> 16 & 1 ? worse<true>(R, *s, r) : worse<false>(R, *s, r)))
+            put(R, R.into[1], r);
     }
 }
 
@@ -486,6 +502,43 @@ template <bool White, bool Every> static __attribute__((noinline)) Snap* answer(
     if (next != out)
         out->tail |= 1ull << 41;
     return next;
+}
+
+// The position behind any one of the quiet moves, all with the same chance. The best move keeps a position's value and no other one betters it, so the label with its sign turned is a
+// lower bound for the side that is to move now. A weight below nought says that it is no more than that. Like all others the position has to be quiet
+template <bool White> static __attribute__((noinline)) bool worse(Reader& R, const Snap& s, Rec& r)
+{
+    const u64 all = s.all, t0 = s.planes[0], t1 = s.planes[1], t2 = s.planes[2], black = s.planes[3], us = White ? all & ~black : black;
+    const u64 near = TAB.leap[1][first(all & ~us & t0 & t2)];   // where the other king keeps ours away
+    u64 from[32], goal[32];
+    unsigned men = 0, moves = 0;
+    for (u64 m = us; m; m &= m - 1, ++men) {
+        const unsigned at = first(m), type = unsigned(t0 >> at & 1) | unsigned(t1 >> at & 1) << 1 | unsigned(t2 >> at & 1) << 2;
+        from[men] = m & -m;
+        if (type == PAWN) {   // not onto the last rank
+            const u64 push = (White ? from[men] << 8 : from[men] >> 8) & ~(all | RANK | RANK << 56);
+            goal[men] = push | ((White ? (push & RANK << 16) << 8 : (push & RANK << 40) >> 8) & ~all);
+        } else {
+            goal[men] = reach(at, type, all) & ~(all | (type == KING ? near : 0));
+        }
+        moves += count(goal[men]);
+    }
+    if (!moves)
+        return false;
+    unsigned k = unsigned(u64(roll(R.dice)) * moves >> 32), i = 0;
+    for (; k >= count(goal[i]); ++i)
+        k -= count(goal[i]);
+    const u64 way = from[i] | _pdep_u64(1ull << k, goal[i]), now = all ^ way;
+    const auto after = [&](u64 plane) { return plane & from[i] ? plane ^ way : plane; };
+    Game g;
+    g.planes = v4{after(t0), after(t1), after(t2), after(black)};
+    g.them = us ^ way;
+    g.us = now ^ g.them;
+    const u64 n0 = g.planes[0], n1 = g.planes[1], n2 = g.planes[2], dark = g.planes[3];
+    if (in_check(now, n0, n1, n2, dark, White) || in_check(now, n0, n1, n2, dark, !White) || pending<!White>(g))
+        return false;
+    r = packed(now, n0, n1, n2, dark, (u32(u16(-int(std::int16_t(s.tail)))) | u32(!White) << 16 | count(all) << 24) | u64(0xBF800000) << 32);   // -1 as a float
+    return true;
 }
 
 // Reads a chunk: positions of 32 bytes, each followed by the number of moves that go on from it and by these moves. The 40 bytes after
@@ -960,7 +1013,8 @@ struct Outlet {   // one kind of record that the trainer asks for
     double net = 0, dec = 0;   // seconds that fill() waited for the connections and for the decoders
 };
 
-constexpr int SOURCES = 4, OUTLETS = 6;
+constexpr int SOURCES = 4, OUTLETS = 7;
+constexpr u32 MOVED = 1u << 29;   // one of eight positions of the games that stay also gives one behind a move of its own
 
 struct Settings {
     double window, start, rate, apart, split;
@@ -1036,7 +1090,7 @@ public:
             bytes += slots * ROOM;
         }
         window_open(folder, bytes);
-        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}};
+        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}, {0, 1}};
         for (int k = 0; k < OUTLETS; ++k) {
             outlet[k].source = &source[FROM[k][0]];
             outlet[k].side = FROM[k][1];
@@ -1382,6 +1436,7 @@ private:
                     got[j]->n = got[j]->at = 0;
             }
             R->answers = got[1] && &s == &source[2];
+            R->moved = got[1] && &s == &source[0] ? MOVED : 0;
             const bool good = data && read_chunk<false>(*R, data, data + n);
             const double u = now();
             lk.lock();
@@ -1484,7 +1539,7 @@ void* feed_open(const char* files, const double* set, const void* chances, u64 s
     return f.release();
 }
 
-// kind: 0 games, 1 searched positions with 13 men and more, 2 with fewer, 3 those after a random move, 4 those behind the best answer to it, 5 those of further sets
+// kind: 0 games, 1 searched positions with 13 men and more, 2 with fewer, 3 those after a random move, 4 those behind the best answer to it, 5 those of further sets, 6 those behind any quiet move of a game's position
 i64 feed_fill(void* h, int kind, void* to, i64 n, double patience)
 {
     auto* f = static_cast<Feeder*>(h);
@@ -1498,7 +1553,7 @@ void feed_close(void* h) { delete static_cast<Feeder*>(h); }
 // ---- for feed_test.py
 
 // One chunk without its header. mode 0: as the feeder reads it, 1: the same in the file's order, 2: every position but the marked ones in
-// the file's order, 5: as 1, with the positions behind the answers. Records of fewer men than `split` go to the second buffer, or those positions. counts: positions read, marked ones left out, kept. Gives
+// the file's order, 5: as 1, with the positions behind the answers, 6: as 1, with those behind any quiet move. Records of fewer men than `split` go to the second buffer, or those positions. counts: positions read, marked ones left out, kept. Gives
 // the records of the first buffer, -1 for broken data
 i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mode, int split, void* out, void* out2, i64 room, i64* counts)
 {
@@ -1512,6 +1567,7 @@ i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mod
     R->split = unsigned(split);
     R->ordered = mode != 0;
     R->answers = mode == 5;
+    R->moved = mode == 6 ? ~0u : 0;
     R->into[0] = &a;
     R->into[1] = &b;
     const bool good = mode == 2 ? read_chunk<true>(*R, copy.data(), copy.data() + n) : read_chunk<false>(*R, copy.data(), copy.data() + n);

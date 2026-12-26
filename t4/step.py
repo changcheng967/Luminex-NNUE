@@ -135,11 +135,11 @@ class Step:
         return many
 
     def shares(self, rec, weight):
-        """A position's part of both losses: its weight over the sum of all, and the draw head's"""
+        """A position's part of both losses: its weight over the sum of all, below nought where the label is a bound, and the draw head's"""
         flag = rec[:, 26]
         w = weight * ((flag & 6) == 0)   # quiet positions alone
         known = ((flag >> 3) & 1).float()
-        return w / w.sum().clamp(min=1e-20), known * DRAW / known.sum().clamp(min=1.0)
+        return w / w.abs().sum().clamp(min=1e-20), known * DRAW / known.sum().clamp(min=1.0)
 
     def forward(self, rec, weight):
         T, L = self.timer, self.lists

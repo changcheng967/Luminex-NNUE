@@ -126,6 +126,12 @@ cut = torch.where((torch.minimum(value.abs(), label.abs()) >= 800) & (value * la
 got, by_hand = T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn), S.tail.run(few.view(torch.int64), o.view_slot, S.board.zs, cut, kn)
 check("decided positions", near(got[0], by_hand[0]) < 1e-5 and near(got[2], by_hand[2]) < 1e-6 and 0.05 < float((cut != wn).float().mean()) < 0.9, f"{float((cut != wn).float().mean()):.0%} of them weigh less")
 
+bound = torch.where(torch.arange(len(few), device="cuda") % 3 == 0, -w, w)   # every third label a lower bound, so that a value above it is no error
+want, g = Reference(net).grads(few, bound)
+gz2, _, m1, m2, _ = S.forward(few, bound)[2]
+free = float((m1[::3] == 0).float().mean())
+check("labels that are bounds", near(gz2, g["z"]) < 1e-2 and abs(float(m1.sum() + m2.sum()) / want - 1) < 1e-4 and 0.2 < free < 0.95, f"{near(gz2, g['z']):.1e}, {free:.0%} of the bounds hold")
+
 P = files.read(files.fetch("/tmp/net"))   # a network without a family of rows is the one whose rows are nought
 P.rel[slice(*FAMILIES["pairs"])] = 0
 P = files.scale(P, 1 / 0.9685)

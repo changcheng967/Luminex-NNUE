@@ -59,7 +59,8 @@ DEV float logistic(float x) { return 1.f / (1.f + expf(-x)); }
 
 extern __shared__ float room[];   // ROOM floats: the numbers, the gradients of the units' ones [8][TAUGHT], and those of the single ones [FEW][8][32], a copy for each thread of a warp
 
-// rec [n][4] records, view_slot [2n], zs [slots][16] each view's share of the nine sums, par [PARAMS], wn [n] the position's weight over the sum of all,
+// rec [n][4] records, view_slot [2n], zs [slots][16] each view's share of the nine sums, par [PARAMS], wn [n] the position's weight over the sum of all. One below nought says that
+// the label is a lower bound alone, so that a value above it is no error.
 // kn [n] the draw head's weight of the position (0 where the result is unknown). Out: gz [n][9] = dL/dz, value [n] in centipawns, loss [n] and
 // loss2 [n] the value's and the draw head's share of the loss, grad [8 * TAUGHT + FEW * 8] added to, in par's order.
 extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const int* view_slot, const float* zs, const float* par, const float* wn, const float* kn, float clip,
@@ -97,8 +98,9 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         }
         if (ENGINE) y = fmaf(y, single[BUCKETS * S_UO], single[BUCKETS * S_BO]);
         float cp = 300.f * y, t = fminf(fmaxf((float)(short)(x[3] & 0xFFFFull), -clip), clip);
-        float ps = logistic(cp * (1.f / 400.f)), e = ps - logistic(t * (1.f / 400.f)), ae = fabsf(e);
-        const float w = DECIDED && fminf(fabsf(cp), fabsf(t)) >= DECIDED && cp * t > 0.f ? wn[p] * LESS : wn[p];
+        float ps = logistic(cp * (1.f / 400.f)), e = ps - logistic(t * (1.f / 400.f));
+        if (wn[p] < 0.f) e = fminf(e, 0.f);
+        const float ae = fabsf(e), w = fabsf(wn[p]) * (DECIDED && fminf(fabsf(cp), fabsf(t)) >= DECIDED && cp * t > 0.f ? LESS : 1.f);
         value[p] = cp;
         loss[p] = ae * ae * ae * w;
         float dy = 3.f * e * ae * ps * (1.f - ps) * (300.f / 400.f) * w;
