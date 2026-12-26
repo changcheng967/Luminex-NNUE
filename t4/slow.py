@@ -4,8 +4,9 @@ and use a function of any depth there for next to nothing. This asks for the cei
     python t4/slow.py RUN --data FOLDER [--minutes M]        a finished run whose file stays as it is. FOLDER holds the two held-out sets
 
 Plain networks of three layers see the slow facts of a position alone, and the value that the finished network gives it, and learn what has to be added to that value. They read the batches that
-the run would read, under its loss. Four of them learn side by side: one that sees the value and the number of men alone, which only bends the values, one with the pawns, one with the pawns and the kings, one with
-the men of each kind as well. What each takes off the two held-out losses beyond the first one is the ceiling for its facts."""
+the run would read, under its loss. Five of them learn side by side: one that sees the value and the number of men alone, which only bends the values, one with the pawns, one with the pawns and the kings, one with
+the men of each kind as well. The last one sees every man's square, which is no slow fact but says what such a model finds at all. What each takes off the two held-out losses beyond the
+first one is the ceiling for its facts."""
 import argparse
 import json
 import math
@@ -22,7 +23,7 @@ import heldout   # noqa: E402
 import net as files   # noqa: E402
 import store   # noqa: E402
 
-FACTS = ("value and men", "and pawns", "and kings", "and the men of each kind")
+FACTS = ("value and men", "and pawns", "and kings", "and the men of each kind", "and where all stand")
 OVER = 0.9685   # the size of a finished file's values over that of the run which made it
 
 
@@ -39,7 +40,7 @@ def planes(rec):
 
 
 def facts(rec, value):
-    """The numbers that the four models see, [n, 264]: the value and the men, then the pawns, the kings, the men of each kind"""
+    """The numbers that the five models see, [n, 1032]: the value and the men, then the pawns, the kings, the men of each kind, every man's square"""
     b = planes(rec)
     men = rec[:, 27].float()
     first = torch.cat((value[:, None] / 400, torch.tanh(value[:, None] / 400), torch.stack([(men - k).clamp(0, 4) / 4 for k in range(2, 32, 4)], 1)), 1)
@@ -48,7 +49,8 @@ def facts(rec, value):
     light = (torch.arange(64, device=rec.device) // 8 + torch.arange(64, device=rec.device)) % 2 == 1
     many = [(b == k).sum(1) for k in (2, 4, 5, 8, 10, 11)] + [((b == k) & (light == on)).sum(1) for k in (3, 9) for on in (True, False)]
     kinds = torch.cat([torch.stack([m > j for j in range(3)], 1) for m in many], 1).float()
-    return torch.cat((first, pawns, kings, kinds), 1), (10, 106, 234, 264)
+    every = torch.stack([b == k for k in range(1, 13)], 1).flatten(1).float()
+    return torch.cat((first, pawns, kings, kinds, every), 1), (10, 106, 234, 264, 1032)
 
 
 class Model(nn.Module):
@@ -113,7 +115,7 @@ def main():
     opt, scaler = torch.optim.AdamW([p for m in models for p in m.parameters()], lr=1e-3, weight_decay=1e-3, fused=True), torch.amp.GradScaler()
     begun, step, last = time.time(), 0, 0.0
     S.choose(sets["TREE"][:n])
-    print(f"[slow] {a.run}'s file, {sum(p.numel() for m in models for p in m.parameters()) / 1e6:.1f} million weights in four models", flush=True)
+    print(f"[slow] {a.run}'s file, {sum(p.numel() for m in models for p in m.parameters()) / 1e6:.1f} million weights in five models", flush=True)
     while time.time() - begun < 60 * a.minutes:
         rings.take_in()
         rec = rings.batch()
