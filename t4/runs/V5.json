@@ -1,0 +1,9 @@
+{
+  "like": "V4",
+  "name": "V5",
+  "what": "V4 from the state that W3 has reached when V3 is over. Against V3 it says in games whether W3's steps are worth going on with",
+  "start": {
+    "run": "W3",
+    "now": true
+  }
+}

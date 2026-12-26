@@ -1,10 +1,10 @@
 {
   "like": "V2",
   "name": "W3",
-  "what": "The first part of a full run of 1.9 million steps: 1,100,000 at a constant rate from V2's end on Leela's games of all years, other ones in every job. V4 cools it down. Positions after a random move are left to that part, since there are too few of them for so many steps",
-  "steps": 1100000,
+  "what": "The first part of a full run of 5 million steps: 4,200,000 at a constant rate from V2's end on Leela's games of all years, three quarters of them older ones and others in every job, so that a position comes back about ten times and no more. V4 cools it down. Positions after a random move are left to that part, since there are too few of them for so many steps",
+  "steps": 4200000,
   "flat": true,
-  "older": 60,
+  "older": 280,
   "start": {
     "run": "V2"
   },

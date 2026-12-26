@@ -1,7 +1,7 @@
 {
   "like": "V2",
   "name": "V4",
-  "what": "The second part of a full run of 1.9 million steps: 800,000 on one cosine from W3's end, on repaired labels alone, with 2 percent of the weight on positions after a random move",
+  "what": "The second part of a full run of 5 million steps: 800,000 on one cosine from W3's end, on repaired labels alone, with 2 percent of the weight on positions after a random move",
   "steps": 800000,
   "start": {
     "run": "W3"
