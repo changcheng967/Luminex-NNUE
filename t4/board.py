@@ -11,7 +11,8 @@ CELLS = BLOCKS * 16                                      # a cell: block * 16 + 
 KINDS_USED = 32 * (4 + 8 + 6)                            # cells that can hold a view: the men of a phase leave 2, 4 or 3 buckets
 
 
-CHUNK, WORKERS, HOT = 64, 512, 768   # groups that the kernels take at a time, equal shares of a chunk's rows, places for the most used relation rows (0 is for none)
+CHUNK, HOT = 64, 768       # groups that a block of forward() takes, places for the most used relation rows (0 is for none)
+LIMIT = 255.0 ** 2         # a root's byte at the activation's limit, squared
 
 
 def slots_for(positions):
@@ -48,10 +49,12 @@ class Order:
 
 
 def _tensor_core_index(dev):
-    """Where the tensor cores want the second layer's weights: places in [lanes, 16] of the two halves of a word, for forward() and for backward()."""
-    t, q, s, j, z, h = torch.meshgrid(*[torch.arange(n, device=dev) for n in (TILES, 8, 4, 2, 4, 2)], indexing="ij")   # tile, thread's q and s, set of outputs, chunk, half word
+    """Where the tensor cores want the second layer's weights: places in [lanes, 16 outputs] of the two halves of a word, for forward() and for backward()"""
+    grid = lambda *n: torch.meshgrid(*[torch.arange(k, device=dev) for k in n], indexing="ij")   # noqa: E731
+    t, q, s, j, z, h = grid(TILES, 8, 4, 2, 4, 2)      # tile, the thread's q and s, eight outputs of sixteen, two lanes of eight, half word: products of views by lanes and lanes by outputs
     f = (t * 32 + s * 8 + 2 * z + h) * 16 + j * 8 + q
-    b = (t * 32 + z * 8 + q) * 16 + j * 8 + 2 * s + h
+    t, q, s, k, j, m, h = grid(TILES, 8, 4, 2, 2, 2, 2)   # half of the tile, eight outputs of sixteen, which one of two lanes: products of lanes by outputs and outputs by views
+    b = (t * 32 + 2 * (8 * k + q) + m) * 16 + j * 8 + 2 * s + h
     return f.reshape(-1), b.reshape(-1)
 
 
@@ -59,27 +62,23 @@ class Board:
     """The board table in 16-bit parts and the kernels of board.h. hi and lo hold a weight as board.h says, mo, ve and mx the optimizer's moments.
     out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes."""
 
-    def __init__(self, positions, dev="cuda", bw=32, win=4, out=8, source=None, options=()):
+    def __init__(self, positions, dev="cuda", bw=16, win=1024, out=8, source=None, options=()):
         self.N, self.dev, self.bw = positions, dev, bw
         self.slots = slots_for(positions)
         self.chunks = self.slots // 16 // CHUNK + BLOCKS
         self.mod = Module(source or open(os.path.join(HERE, "board.h")).read(), dict(SLOTS=self.slots, BW=bw, WIN=win, GT=out), "board.h", options)
         self.kf = self.mod.kernel("forward", 49152, "shared")
         self.kr = self.mod.kernel("relations", 49152, "shared")
-        self.ks = self.mod.kernel("by_row", (3 * ROWS + 1) * 4)
-        self.kb = self.mod.kernel("backward", 62016, "shared")
+        self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")
         part = lambda: torch.zeros((BLOCKS * TILES, ROWS, 16), dtype=torch.int32, device=dev)   # noqa: E731
         i32 = lambda *s: torch.empty(s, dtype=torch.int32, device=dev)   # noqa: E731
         self.hi, self.lo, self.mo, self.ve, self.mx = (part() for _ in range(5))
-        self.big = i32(BLOCKS * TILES * 2, ROWS * 16)
+        self.big = i32(BLOCKS * TILES, ROWS * 32)
         self.bias = torch.zeros((TILES, 16), dtype=torch.int32, device=dev)
         self.cc = torch.empty((TILES, self.slots, 32), dtype=torch.uint8, device=dev)
         self.zs = torch.empty((self.slots, 16), dtype=torch.float32, device=dev)
         self.xr, self.gx = i32(8, self.slots, 16), i32(out, self.slots, 16)
-        self.ent = torch.empty((self.chunks, CHUNK * 16 * 32), dtype=torch.int16, device=dev)
-        self.frow = torch.empty((self.chunks, WORKERS), dtype=torch.int16, device=dev)
-        self.used, self.share = i32(self.chunks, 24), i32(self.chunks, 2)
-        self.order = torch.arange(BLOCKS * TILES * 2, dtype=torch.int32, device=dev)
+        self.tiles = torch.arange(TILES, dtype=torch.int32, device=dev)
         self.xf, self.xb = _tensor_core_index(dev)
         self.hot_rows = torch.zeros(HOT, dtype=torch.int32, device=dev)
 
@@ -103,15 +102,13 @@ class Board:
         return torch.stack((a * 65536 + c, b * 65536 + d), -1).flatten(-2)
 
     def second_layer(self, W2, draw):
-        """W2 [8, 8, 2048] and the draw head [8, 2048] to the tensor cores' two arrays, half precision."""
+        """W2 [8, 8, 2048] and the draw head [8, 2048] as forward()'s tensor cores want them, in half precision"""
         w = torch.zeros((16, LANES, 16), dtype=torch.float32, device=self.dev)
         for half in (0, 1):
             w[half * 8:half * 8 + 8, :, :8] = W2[:, :, half * LANES:(half + 1) * LANES].transpose(1, 2)
             w[half * 8:half * 8 + 8, :, 8] = draw[:, half * LANES:(half + 1) * LANES]
         self.w2 = w
-        h = w.half().view(16, -1)
-        self.w2f = h[:, self.xf].contiguous()
-        self.w2b = h[:, self.xb].contiguous()
+        self.w2f = w.view(16, -1)[:, self.xf].half().contiguous()
 
     def most_used(self, many):
         """The relation rows that lie in shared memory, by how often each was used [rows]. Gives each row's place among them, int16, 0 for the others"""
@@ -128,35 +125,35 @@ class Board:
         """Fills zs, a view's share of the nine sums, and cc, after relations(). o: Order, lists int16 [slots, 32]"""
         self.kf(self.hi, self.xr, self.bias, o.ustart, o.bg, o.gmen, o.gkind, lists, self.w2f, self.cc, self.zs, grid=self.chunks, block=1024)
 
+    def roots(self):
+        """What forward() left for backward(): the activations' roots in steps of 1/255, uint8 [slots, lanes]"""
+        c = self.cc.view(TILES, self.slots // 16, 8, 16, 2, 2)   # a word has two lanes of view q and the same two of view q + 8
+        return c.permute(1, 4, 2, 0, 3, 5).reshape(self.slots, LANES)
+
     def scales(self, gz, bucket):
-        """From dL/dz [n, 9]: S that brings it into half precision, and every lane's unit for its gradient, about an eighth of its typical size."""
-        S = 8192.0 / gz.abs().max().clamp(min=1e-30)
+        """Every lane's unit for its gradient, from dL/dz [n, 9]: an eighth of its typical size before the activation's slope. Any numbers of about that size will do, so old ones serve too"""
         C = torch.zeros((8, OUTS * OUTS), dtype=torch.float32, device=self.dev)
-        g = gz * S
-        C.index_add_(0, bucket.long(), (g.unsqueeze(2) * g.unsqueeze(1)).view(-1, OUTS * OUTS))
+        C.index_add_(0, bucket.long(), (gz.unsqueeze(2) * gz.unsqueeze(1)).view(-1, OUTS * OUTS))
+        C = C.view(8, OUTS, OUTS)
         w = self.w2[:, :, :OUTS]
-        e2 = torch.einsum("kla,kab,klb->l", w, C.view(8, OUTS, OUTS).repeat(2, 1, 1), w) / (2 * gz.shape[0])
-        rms = e2.clamp(min=0).sqrt()
-        unit = torch.maximum(rms, rms.mean() * 1e-3).clamp(min=1e-20) * 0.12   # of the scaled gradient
-        self.S = S
-        self.inv = (2.0 / 255.0 / unit).contiguous()
-        self.gain = (unit / S).contiguous()
+        rms = (torch.einsum("kla,kab,klb->l", w, C.repeat(2, 1, 1), w) / (2 * gz.shape[0])).clamp(min=0).sqrt()
+        self.gain = (torch.maximum(rms, rms.mean() * 1e-3) * 0.12).clamp(min=1e-30).contiguous()
+        self.S = 2.0 ** -11 / (C.diagonal(dim1=1, dim2=2).sum() / (OUTS * gz.shape[0])).sqrt().clamp(min=1e-30)   # brings gz where half precision has room on both sides
+        self.inv = 2.0 / 255.0 / 8192.0 / (self.gain * self.S)
 
-    def by_row(self, o, lists):
-        """Sorts each chunk's rows for backward()"""
-        self.ks(o.ustart, o.bg, lists, self.ent, self.frow, self.used, self.share, grid=self.chunks, block=1024)
-
-    def backward(self, o, gz, slots_of, rate, b1, b2, eps, root, seed):
-        """One step of the board table from gz = dL/dz [n, 9], after scales() and by_row(). slots_of int [2, n]: where a position's two views lie. Gives the
-        gradients of the second layer [16, lanes, 9] and of the bias [lanes], and leaves the relation table's lanes in gx."""
+    def backward(self, o, lists, gz, slots_of, rate, b1, b2, eps, root, seed):
+        """One step of the board table from gz = dL/dz [n, 9], after forward() and once scales() has run. slots_of int [2, n]: where a position's two views lie. Gives the
+        gradients of the second layer [16, lanes, 9] and of the bias [lanes], and leaves the relation table's lanes in gx, in summable words."""
         gzh = torch.zeros((self.slots, 16), dtype=torch.float16, device=self.dev)
         half = (gz * self.S).half()
         for v in (0, 1):
             gzh[slots_of[v].long(), :OUTS] = half
-        dw2 = torch.zeros((16, TILES * 2, OUTS, 16), dtype=torch.float32, device=self.dev)
+        w2b = (self.w2 * self.inv.view(1, -1, 1)).view(16, -1)[:, self.xb].clamp(-6e4, 6e4).half().contiguous()
+        dw2 = torch.zeros((16, LANES, OUTS), dtype=torch.float32, device=self.dev)
         dbias = torch.zeros(LANES, dtype=torch.int32, device=self.dev)
+        large = torch.argsort(o.bg[1:] - o.bg[:-1], descending=True).int()   # blocks with many views first, so that no multiprocessor ends late with one of them
+        order = (large.view(-1, 1) * TILES + self.tiles).view(-1).contiguous()
         self.gzh = gzh
-        self.kb(self.hi, self.lo, self.mo, self.ve, self.mx, self.big, self.order, o.ustart, o.bg, o.gkind, self.ent, self.frow, self.used, self.share, self.cc, gzh, self.w2b,
-                self.inv, self.gain, self.gx, dw2, dbias, float(rate), float(b1), float(b2), float(eps), float(root), int(seed), grid=BLOCKS * TILES * 2, block=self.bw * 32)
-        d = dw2.permute(0, 1, 3, 2).reshape(16, LANES, OUTS) / (127.0 * self.S)
-        return d, dbias.float() * self.gain
+        self.kb(self.hi, self.lo, self.mo, self.ve, self.mx, self.big, order, o.bg, o.gmen, o.gkind, lists, self.cc, gzh, w2b, self.gain, self.gx, dw2, dbias,
+                float(rate), float(b1), float(b2), float(eps), float(root), int(seed), grid=BLOCKS * TILES, block=self.bw * 32)
+        return dw2 / (LIMIT * self.S), dbias.float() * self.gain

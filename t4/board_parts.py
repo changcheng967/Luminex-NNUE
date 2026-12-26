@@ -28,23 +28,19 @@ def cut(src, *pairs):
     return src
 
 
-TC = ("mma8(z[k][0], z[k][1], z[k][2], z[k][3], x0, x1, w0[j]);\n                mma8(z[k][4], z[k][5], z[k][6], z[k][7], x0, x1, w1[j]);", "z[k][j] += __uint_as_float(x0 ^ x1 ^ w0[j] ^ w1[j]);")
-CC = ("            out[v0 * 4] = make_uint2(c0[0]", "            if (tid < 0) out[v0 * 4] = make_uint2(c0[0]")
-CC2 = ("            out[v1 * 4] = make_uint2(c1[0]", "            if (tid < 0) out[v1 * 4] = make_uint2(c1[0]")
+CC = ("            cc[(((size_t)t * (SLOTS / 16) + g) * 8 + q) * 4 + s] = c;", "            if (tid < 0 || c.x == 0x12345678u) cc[(((size_t)t * (SLOTS / 16) + g) * 8 + q) * 4 + s] = c;")
 SUM = ("for (int j = 0, n = gmen[g] >> 1; j < n; j += 4) {", "for (int j = 0, n = 0; j < n; j += 4) {")
 COLD = ("for (int j = 0, m = imax(c0, c1); j < m; j += 4) {", "for (int j = 0, m = 0; j < m; j += 4) {")
 HOT = ("for (int j = 0, m = imax(h0, h1); j < m; j += 4) {", "for (int j = 0, m = 0; j < m; j += 4) {")
-ADAM = ("for (int i = tid; i < ROWS * 2; i += BW * 32) {", "for (int i = tid; i < 0; i += BW * 32) {")
-ROWSUM = ("if (tid < 2 * WORKERS) {", "if (tid < 0) {")
-AWAY = ("                        put_sum(sum + row * 2, a, v[j] & 0x8000u);", "                        if (a.x == 0x12345678u) put_sum(sum + row * 2, a, v[j] & 0x8000u);")
-W2G = ("for (int v = 0; v < 2; ++v) {   // the second", "for (int v = 0; v < 0; ++v) {   // the second")
-VIEWS = ("for (int i = warp; i < n; i += BW) {", "for (int i = warp; i < 0; i += BW) {")
-CHUNKS = ("c1 = ustart[b + 1], c0 = c;", "c0 = c, c1 = c;")
+ADAM = ("for (int i = tid; i < ROWS * 4; i += BW * 32) {   // eight weights", "for (int i = tid; i < 0; i += BW * 32) {   // eight weights")
+ROWSUM = ("            for (int j = 0; j < words; j += 4) {\n                const uint4 o[4]", "            if ((first[0] ^ second[0] ^ first[1] ^ second[1] ^ first[2] ^ second[2] ^ first[3] ^ second[3]) == 0x12345678u) room->sum[0] = 1u;\n            for (int j = 0; j < 0; j += 4) {\n                const uint4 o[4]")
+W2G = ("    mma8(d[0], d[1], d[2], d[3], h0, h1, t0);\n    mma8(d[4], d[5], d[6], d[7], h0, h1, t1);\n", "")
+GX = ("                if (t < GT) {", "                if (tid < 0) {")
+VIEWS = ("for (int from = g0; from < g1; from += WIN) {", "for (int from = g0; from < g0; from += WIN) {")
 PARTS = {"relations": {"all of it": (), "without the others": (COLD,), "without the most used": (HOT,), "without both": (HOT, COLD)},
-         "forward": {"all of it": (), "without storing activations": (CC, CC2), "and without the board's rows": (CC, CC2, SUM)},
-         "by_row": {"all of it": ()},
-         "backward": {"all of it": (), "without the optimizer": (ADAM,), "and without the second layer's gradient": (ADAM, W2G), "and without putting sums away": (ADAM, W2G, AWAY), "and without the rows' sums": (ADAM, W2G, ROWSUM),
-                      "only the optimizer": (CHUNKS,), "nothing but the start": (CHUNKS, ADAM)}}
+         "forward": {"all of it": (), "without storing activations": (CC,), "and without the board's rows": (CC, SUM)},
+         "backward": {"all of it": (), "without the optimizer": (ADAM,), "and without the second layer's gradient": (ADAM, W2G), "and without the relation table's lanes": (ADAM, W2G, GX), "and without the rows' sums": (ADAM, W2G, GX, ROWSUM),
+                      "only the optimizer": (VIEWS,), "nothing but the start": (VIEWS, ADAM)}}
 
 seen = []
 
@@ -67,7 +63,6 @@ S.choose(rec)
 r, o, (gz, *_) = S.forward(rec, torch.ones(N, device=dev))
 B = S.board
 B.scales(gz, (rec[:, 27].long() - 1) >> 2)
-B.by_row(o, S.lists)
 slots_of = o.view_slot.view(2, N)
 key = torch.empty(2 * N, dtype=torch.int16, device=dev)
 T = Timer()
@@ -95,14 +90,14 @@ for what, pairs in {"without the attacks": (("    attack_rows(b, attacks, white,
 S.lay_out(rec)
 stop = threading.Event()
 threading.Thread(target=watch, args=(stop,), daemon=True).start()
-ROOM = dict(relations=("kr", 49152), forward=("kf", 49152), by_row=("ks", (3 * ROWS + 1) * 4), backward=("kb", 62016))
-RUN = dict(relations=lambda P, i: P.relations(o, S.rhi, S.hot, S.hcnt, S.cold, S.ccnt), forward=lambda P, i: P.forward(o, S.lists), by_row=lambda P, i: P.by_row(o, S.lists),
-           backward=lambda P, i: P.backward(o, gz, slots_of, 1e-12, 0.9, 0.999, 2e-7, 1.0, i))
+ROOM = dict(relations=("kr", 49152), forward=("kf", 49152), backward=("kb", (ROWS * 16 + 8 * 32 * OUTS) * 4))
+RUN = dict(relations=lambda P, i: P.relations(o, S.rhi, S.hot, S.hcnt, S.cold, S.ccnt), forward=lambda P, i: P.forward(o, S.lists),
+           backward=lambda P, i: P.backward(o, S.lists, gz, slots_of, 1e-12, 0.9, 0.999, 2e-7, 1.0, i))
 for name, table in PARTS.items():
     for what, pairs in table.items():
         P = Board.__new__(Board)
         P.__dict__.update(B.__dict__)
-        P.mod = Module(cut(SRC, *pairs), dict(SLOTS=B.slots, BW=B.bw, WIN=4), "board.h", options=("-w",))
+        P.mod = Module(cut(SRC, *pairs), dict(SLOTS=B.slots, BW=B.bw), "board.h", options=("-w",))
         setattr(P, ROOM[name][0], P.mod.kernel(name, ROOM[name][1], "shared"))
         T, t0 = Timer(), time.time()
         for i in range(44):

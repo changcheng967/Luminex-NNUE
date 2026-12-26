@@ -63,4 +63,5 @@ D_ int __shfl_xor_sync(unsigned m, int v, int s) { int r; asm volatile("shfl.syn
 D_ float __shfl_xor_sync(unsigned m, float v, int s) { float r; asm volatile("shfl.sync.bfly.b32 %0, %1, %2, 31, %3;" : "=f"(r) : "f"(v), "r"(s), "r"(m)); return r; }
 template <class T> D_ T min(T a, T b) { return a < b ? a : b; }
 template <class T> D_ T max(T a, T b) { return a > b ? a : b; }
+D_ unsigned __funnelshift_rc(unsigned lo, unsigned hi, unsigned s) { unsigned r; asm("shf.r.clamp.b32 %0, %1, %2, %3;" : "=r"(r) : "r"(lo), "r"(hi), "r"(s)); return r; }
 #undef D_

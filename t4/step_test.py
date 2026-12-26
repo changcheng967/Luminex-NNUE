@@ -10,6 +10,7 @@ import heldout   # noqa: E402
 import net as files   # noqa: E402
 from board import BLOCKS, LANES, ROWS   # noqa: E402
 from ref import Reference   # noqa: E402
+from rel import Relation   # noqa: E402
 from step import BETAS, EPS, NREL, Step   # noqa: E402
 
 bad = []
@@ -30,7 +31,7 @@ net = files.scale(files.read(files.fetch("/tmp/net")), 1 / 0.9685)   # the shipp
 sets = heldout.load(sys.argv[1])
 N = 131072
 S = Step(net, N)
-print(S.board.kr, "|", S.board.kf, "|", S.board.ks, "|", S.board.kb, "|", S.tail.k, flush=True)
+print(S.board.kr, "|", S.board.kf, "|", S.board.kb, "|", S.tail.k, flush=True)
 rec = torch.cat((sets["TREE"], sets["DISJOINT"]))
 rec = rec[torch.randperm(len(rec), device="cuda", generator=torch.Generator("cuda").manual_seed(3))[:N]]
 many = S.choose(rec)
@@ -59,15 +60,14 @@ for k, k2 in names.items():
 n = len(few)
 w0, r0 = S.tables()
 S.board.scales(gz, (few[:, 27].long() - 1) >> 2)
-S.board.by_row(o, S.lists)
 rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
-dw2, dbias = S.board.backward(o, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99)
+dw2, dbias = S.board.backward(o, S.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99)
 W2 = torch.cat((dw2[:8], dw2[8:]), 1)
 check("gradient of W2", near(W2[:, :, :8].transpose(1, 2), g["W2"]) < 1e-2, f"{near(W2[:, :, :8].transpose(1, 2), g['W2']):.1e}")
 check("gradient of the draw head", near(W2[:, :, 8], g["Wd"]) < 1e-2, f"{near(W2[:, :, 8], g['Wd']):.1e}")
 check("gradient of the bias", near(dbias, g["x"].sum(0)) < 3e-2, f"{near(dbias, g['x'].sum(0)):.1e}")
 low = lambda p: ((p & 0xFFFF) ^ 0x8000) - 0x8000   # noqa: E731
-gx = torch.stack((low(S.board.gx), S.board.gx >> 16), -1).flatten(2)[:, o.view_slot.long()].transpose(0, 1).reshape(2 * n, 256).float() * S.board.gain[:256]
+gx = torch.stack((low(S.board.gx), (S.board.gx - low(S.board.gx)) >> 16), -1).flatten(2)[:, o.view_slot.long()].transpose(0, 1).reshape(2 * n, 256).float() * S.board.gain[:256]
 check("the relation table's lanes", near(gx, g["x"][:, :256]) < 0.1, f"{near(gx, g['x'][:, :256]):.1e}, the rounding's own noise")
 rows = R.rows(few)[0]
 G = torch.zeros((BLOCKS * ROWS + 1, LANES), device="cuda")
@@ -84,7 +84,7 @@ check("the table's gradient", near(mo, m) < 0.08 and float((G != 0).float().mean
 big = G.abs() > 2e-6
 check("the table's step", near(moved[big], step[big]) < 0.02 and int(big.sum()) > 10000, f"{near(moved[big], step[big]):.1e} for the {int(big.sum())} largest gradients")
 
-S = Step(net, N)
+S = Step(net, N, relation=lambda s: Relation(s.board.slots, words=True, timer=s.timer))
 S.choose(rec)
 S.schedule(lr=1e-5, steps=100000)
 one = torch.ones(N, device="cuda")
@@ -95,7 +95,7 @@ for i in range(34):
     if i in (0, 3, 33):
         print(f"step {i}: loss {float(l):.6f}")
 t = S.timer.report()
-print("milliseconds: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second without the relation table's step")
+print("milliseconds: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
 print("memory at most", torch.cuda.max_memory_allocated() // 2 ** 20, "MiB")
 print("ALL CHECKS PASS" if not bad else "FAILED: " + ", ".join(bad), flush=True)
 sys.exit(bool(bad))

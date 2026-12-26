@@ -40,7 +40,7 @@ class Step:
         self.place = z(torch.int16, NREL)   # which relation rows lie in shared memory, see choose()
         self.relation = relation(self) if relation is not None else None
         self.rhi = self.relation.hi if self.relation is not None else torch.zeros((NREL + 1, 128), dtype=torch.int32, device=dev)
-        self.done = 0
+        self.done, self.fresh = 0, True
         self.load_net(net)
 
     # ---- weights
@@ -128,6 +128,7 @@ class Step:
         self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm = lr, steps, tail, relation, done, warm
         self.opt = self.tail.optimizer(lr, tail, decay, BETAS, EPS)
         self.base = [g["lr"] for g in self.opt.param_groups]
+        self.fresh = True
 
     def factor(self):
         f = 0.5 * (1.0 + math.cos(math.pi * min(1.0, self.done / max(1, self.steps))))
@@ -138,12 +139,12 @@ class Step:
         r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight)
         n = rec.shape[0]
         rate, root = self.lr * f / (1.0 - BETAS[0] ** t), (1.0 - BETAS[1] ** t) ** -0.5
-        with T("units"):
-            self.board.scales(gz, (rec[:, 27].long() - 1) >> 2)
-        with T("sorting rows"):
-            self.board.by_row(o, self.lists)
+        if self.fresh or t % 8 == 0:   # the lanes' units change slowly, and any of about their size will do
+            with T("units"):
+                self.board.scales(gz, (rec[:, 27].long() - 1) >> 2)
+            self.fresh = False
         with T("backward"):
-            dw2, dbias = self.board.backward(o, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, seed * 1000003 + t)
+            dw2, dbias = self.board.backward(o, self.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, seed * 1000003 + t)
         if self.relation is not None:
             with T("relation"):
                 self.relation.step(self.board.gx, self.rel, self.cnt, self.board.gain[:256], rate * self.rel_mult, *BETAS, EPS, root, seed * 1000003 + t)

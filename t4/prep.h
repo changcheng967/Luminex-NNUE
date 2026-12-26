@@ -49,11 +49,12 @@ extern "C" __global__ void fill_lists(const u64* rec, const u64* shapes, const u
         ccnt[v] = (unsigned char)c;
         for (; c & 3; ++c) co[c] = NREL;
         unsigned short* out = lists + v * 32;
-        u64 planes[12];
+        u64 planes[12], some = v & 2 ? 0xAAAAAAAAAAAAAAAAull : 0x5555555555555555ull;   // every second pair of slots begins with the odd rows, see board.h
         view_planes(b, p, planes);
-        for (int t = 0; t < 12; ++t)
-            if (t != 2 * 5)
-                for (u64 x = planes[t]; x; x &= x - 1) out[k++] = (unsigned short)((t * 64 + first64(x)) << 6);
+        for (int turn = 0; turn < 2; ++turn, some = ~some)
+            for (int t = 0; t < 12; ++t)
+                if (t != 2 * 5)
+                    for (u64 x = planes[t] & some; x; x &= x - 1) out[k++] = (unsigned short)((t * 64 + first64(x)) << 6);
         for (int e = imin(k + 4, 32); k < e; ++k) out[k] = 0;   // a group reads as far as its largest view, which has at most three men more
     }
 }

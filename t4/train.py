@@ -119,7 +119,7 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        S = Step(self.net, run["positions"], relation=lambda s: Relation(s.board.slots, renew=run["choose"], timer=s.timer))
+        S = Step(self.net, run["positions"], relation=lambda s: Relation(s.board.slots, words=True, renew=run["choose"], timer=s.timer))
         S.schedule(run["lr"], self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done)
         S.choose(self.sets["TREE"][:run["positions"]])
         return S
