@@ -195,7 +195,7 @@ class Judge:
             x = norm(x + self.alpha * wide(x, a.wide), a.norm2)
         return x
 
-    def heads(self, x, moves=True):
+    def said(self, x, moves=True):
         """Won, drawn and lost for the side to move. With moves also how much the network likes each way from square to square, 64 for each square, and behind them 192 promotions: from
         file, to file, then queen, rook or bishop. A knight is the plain way"""
         n = len(x)
@@ -212,7 +212,7 @@ class Judge:
 
     @staticmethod
     def places(moves, dark):
-        """Where moves stand in what heads() gives. moves: from + 64 * to + 4096 * kind, kinds 4 to 7 promote to a knight, bishop, rook or queen. dark: (n, 1), Black is to move"""
+        """Where moves stand in what said() gives. moves: from + 64 * to + 4096 * kind, kinds 4 to 7 promote to a knight, bishop, rook or queen. dark: (n, 1), Black is to move"""
         m, turn = moves.long(), 56 * dark.long()
         a, b, kind = (m & 63) ^ turn, (m >> 6 & 63) ^ turn, m >> 12
         return torch.where(kind > 4, 4096 + 24 * (a & 7) + 3 * (b & 7) + 7 - kind, 64 * a + b)
@@ -223,15 +223,15 @@ class Judge:
 
     @torch.inference_mode()
     def look(self, mask, clock):
-        """heads() for at most a batch of positions, see unpacked()"""
-        return self.heads(self.whole(unpacked(mask, clock, self.kind)))
+        """said() for at most a batch of positions, see unpacked()"""
+        return self.said(self.whole(unpacked(mask, clock, self.kind)))
 
     @torch.inference_mode()
     def __call__(self, rows, moves=None):
         qs, ds, bests = [], [], []
         for at in range(0, len(rows), self.batch):
             x, dark = planes(rows[at:at + self.batch], self.kind)
-            v, way = self.heads(self.whole(x), moves is not None)
+            v, way = self.said(self.whole(x), moves is not None)
             qs.append(v[:, 0] - v[:, 2])
             ds.append(v[:, 1])
             if moves is not None:
