@@ -1,7 +1,7 @@
 """Lets Leela's network score positions that no public set holds, and puts them into the project's store, where the trainer finds them.
 
     python t4/score.py NAME [--minutes M] [--rows N]            one quiet move off Leela's games
-    python t4/score.py NAME --own [--card K OF] [--minutes M]   out of the engine's own test games
+    python t4/score.py NAME --own [--card K OF | --held] [--minutes M]   out of the engine's own test games
 
 FROM LEELA'S GAMES. A job takes stretches of 16 MB from random places of her games of all years. offpath.cpp picks one position of 64 there, makes a quiet move by chance and keeps what is
 quiet behind it. leela.py gives each its value and the best answer. What a game's own label said is not used, so the older games are as good as the newer ones here, although their labels are
@@ -38,8 +38,9 @@ SAVE = 40 * 60
 SERVER = "https://bench.luminexchess.com/api/pgns"
 PART = 20 << 20   # bytes of a test's file in a unit
 # tests with many games between recent versions, and the bytes of their files: the newest first, those at a real clock before the ones with a fixed number of nodes
-TESTS = {1055: 36997120, 1014: 125501440, 1060: 3665920, 943: 9195520, 878: 23572480, 742: 24268800, 595: 64860160, 592: 65474560, 594: 28764160, 575: 66007040, 574: 15861760, 573: 19015680,
+TESTS = {1055: 36997120, 1014: 125501440, 943: 9195520, 878: 23572480, 742: 24268800, 595: 64860160, 592: 65474560, 594: 28764160, 575: 66007040, 574: 15861760, 573: 19015680,
          569: 41728000, 555: 28272640, 546: 28139520, 543: 27965440, 516: 38809600, 510: 60262400, 490: 28456960}
+HELD = {1060: 3665920}   # no run trains on this test's positions, they go into a package of their own and say what a run has learned of the kind
 CHANCES = (1.0, 0.35, 0.06, 0.33)   # that a position gives a row: a rare kind, another one with 13 to 23 men, any other, and that it also gives one with a quiet move made
 SKIP = 6                            # plies behind the opening that many games share
 
@@ -125,9 +126,9 @@ def pgns(test, k=0, parts=1):
 class Own:
     """Rows of our own games. Between two units comes None"""
 
-    def __init__(self, name, seed, card=(0, 1)):
+    def __init__(self, name, seed, card=(0, 1), tests=TESTS):
         done = {s for s, _ in store.steps(name)}
-        every = [(1000 * t + k, t, k, n) for t, size in TESTS.items() for n in (-(-size // PART),) for k in range(n)][card[0]::card[1]]
+        every = [(1000 * t + k, t, k, n) for t, size in tests.items() for n in (-(-size // PART),) for k in range(n)][card[0]::card[1]]
         self.units = [u for u in every if u[0] not in done]
         self.seed, self.ready, self.over = seed, queue.Queue(8), False
         print(f"[score] {len(self.units)} units of {len(every)} are left", flush=True)
@@ -194,11 +195,14 @@ def main():
     a.add_argument("name")
     a.add_argument("--own", action="store_true")
     a.add_argument("--card", type=int, nargs=2, default=(0, 1))
+    a.add_argument("--held", action="store_true")
     a.add_argument("--minutes", type=float, default=168)
     a.add_argument("--rows", type=int, default=10 ** 12)
     a = a.parse_args()
     until, job = store.began() + 60 * a.minutes, int(os.environ.get("CI_JOB_ID", 0))
-    source = Own(a.name, job, a.card) if a.own else Games(job)
+    source = Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job)
+    if a.own and not source.units:
+        return
     judge = leela.Judge(leela.fetch(tempfile.gettempdir()))
     folder = tempfile.mkdtemp()
     out, part, done, t0, change = File(folder), 0, 0, None, 0.0
