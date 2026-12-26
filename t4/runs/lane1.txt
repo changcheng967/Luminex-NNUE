@@ -1,8 +1,1 @@
-# what the first card works through, one run a line. The shapes for the next architecture from nothing, all against Z0 (Z2 ended 5,355 steps early, it spares nothing). G1 against G0: the values of
-# Leela's own search as labels. Then Leela scores positions, see ci/lane1.sh
-Q2
-Z0
-Z1
-Z3
-T1
-G1
+# what the first card works through, one run a line. A run is over when the store holds NAME-net, so a name leaves this list before that package goes. Then Leela scores positions, see ci/lane1.sh

@@ -1,3 +1,1 @@
-# what the fourth card works through until the end of December 2026. G0 is the control for G1 on the first card. Z8 against Z0: twice the rate. Then Leela scores positions, see ci/lane4.sh
-G0
-Z8
+# what the fourth card works through until the end of December 2026, one run a line. A run is over when the store holds NAME-net, so a name leaves this list before that package goes. Then Leela scores positions, see ci/lane4.sh
