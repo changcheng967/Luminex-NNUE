@@ -7,6 +7,7 @@
     p.sums(o, uses, counts, xr)           the views' sums of their rows, for the forward pass
     p.step(gx, o, uses, counts, gain, rate, b1, b2, eps, root, seed)      one step from the views' gradients in words
     p.weights(), p.state(), p.load_state(d)                               by row again"""
+import ctypes
 import os
 
 import torch
@@ -19,24 +20,24 @@ RARE = 1 << 21   # places for the uses of rows from MID on, four times what a ba
 PARTS = ("hi", "lo", "mo", "ve", "mx")
 
 
-def compact(rel, cnt, place):
+def compact(rel, cnt, place, mid=MID):
     """The lists that pairs.h reads, from rows' numbers rel int [slots, k] of which the first cnt [slots] count, in plain PyTorch (the trainer's own kernel writes them at once):
     uses int16 [slots, 96], counts int32 [slots]"""
     dev, S = rel.device, rel.shape[0]
     on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
     p = torch.where(on, place[rel.clamp(max=ROWS - 1).long()], 0)
-    hot, middle, far = on & (p < HOT), on & (p >= HOT) & (p < 65536), on & (p >= 65536)
     slot = torch.arange(S, device=dev).view(-1, 1)
     late = ((p ^ slot ^ (slot >> 1)) & 1) == 1   # hot rows of the other parity come second
-    key = torch.where(hot, late.int(), torch.where(middle, 3, torch.where(far, 5, 6)))
-    a, b, c = hot.sum(1), middle.sum(1), far.sum(1)
-    fill = torch.arange(3, device=dev).view(1, -1)   # up to three entries fill each of the first two parts up to a multiple of four
-    key = torch.cat((key, torch.where(fill < (-a % 4).view(-1, 1), 2, 6), torch.where(fill < (-b % 4).view(-1, 1), 4, 6)), 1)
-    entry = torch.where(hot, p * 64, torch.where(far, p - 65536, p))
-    entry = torch.cat((entry, entry.new_zeros(S, 6)), 1)
-    entry = torch.gather(entry, 1, torch.sort(key, dim=1, stable=True).indices)[:, :USES]
-    a, b = a + -a % 4, b + -b % 4
-    counts = a | (a + b) << 8 | (a + b + c).clamp(max=USES) << 16
+    key = torch.where(~on, 8, torch.where(p < HOT, late.int(), torch.where(p < mid, 3, torch.where(p < 65536, 5, 7))))
+    entry, ends, end = [torch.where(p < HOT, p * 64, torch.where(p < 65536, p, p - 65536))], [], 0
+    for part in ((0, 1), (3,), (5,)):   # up to three entries fill each of these up to a multiple of four
+        n = sum((key == k).sum(1) for k in part)
+        end = end + n + -n % 4
+        ends.append(end)
+        key = torch.cat((key, torch.where(torch.arange(3, device=dev) < (-n % 4).view(-1, 1), part[-1] + 1, 8)), 1)
+        entry.append(p.new_zeros(S, 3))
+    entry = torch.gather(torch.cat(entry, 1), 1, torch.sort(key, dim=1, stable=True).indices)[:, :USES]
+    counts = ends[0] | ends[1] << 8 | ends[2] << 16 | (end + (key == 7).sum(1)).clamp(max=USES) << 24
     return torch.where(entry > 32767, entry - 65536, entry).to(torch.int16).contiguous(), counts.int().contiguous()
 
 
@@ -49,10 +50,10 @@ class Pairs:
         self.timer = timer
         self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw), "pairs.h")
         self.k_sums, self.k_add, self.k_step = self.mod.kernel("sums", HOT * 64, "shared"), self.mod.kernel("add_uses", HOT * 64, "shared"), self.mod.kernel("step_rows", carveout="cache")
-        self.k_place = self.mod.kernel("place_uses", carveout="cache")
+        self.k_rare = self.mod.kernel("rare_uses", carveout="cache")
         zero = lambda *s: torch.zeros(s, dtype=torch.int32, device=dev)   # noqa: E731
         self.hi, self.lo, self.mo, self.ve, self.mx = (zero(TILES, ROWS + 1, 16) for _ in range(5))
-        self.far, self.rare, self.many = zero(TILES, mid, 16), zero(RARE, 2), zero(1)
+        self.far = zero(TILES, mid, 16)
         self.users, self.start, self.ent = zero(ROWS + 2 - mid), zero(ROWS + 2 - mid), zero(RARE)
         self.near = zero(TILES, HOT, 32)
         self.place = torch.arange(1, ROWS + 1, dtype=torch.int32, device=dev)
@@ -111,10 +112,11 @@ class Pairs:
         self.k_sums(self.hi, o.bg, uses, counts, xr, grid=self._grid(), block=32 * self.sw)
 
     def add(self, gx, o, uses, counts):
-        """The rows below MID, and the lists of uses of the others, whose pairs of place and slot stand in rare (the first many of them) and whose numbers at users, one place on"""
+        """The gradients of the rows below place mid, and the uses of the others by row"""
         self.k_add(gx, o.bg, uses, counts, self.far, self.near, grid=self._grid(), block=32 * self.aw)
+        self.k_rare(o.bg, uses, counts, self.users, self.start, ctypes.c_void_p(0), grid=160, block=256)
         torch.cumsum(self.users, 0, dtype=torch.int32, out=self.start)
-        self.k_place(self.rare, self.many, self.users, self.start, self.ent, grid=160, block=256)
+        self.k_rare(o.bg, uses, counts, self.users, self.start, self.ent, grid=160, block=256)
 
     def step(self, gx, o, uses, counts, gain, rate, b1, b2, eps, root, seed):
         with self.timer("pairs add"):

@@ -51,18 +51,6 @@ def uses_of(rec):
     return o, many
 
 
-def list_rare(p):
-    """The uses of the rows from place mid on as pairs, and their number by row, in plain PyTorch. The trainer's own kernel writes them with the lists"""
-    on = torch.arange(S.rel.shape[1], device=dev) < S.cnt.view(-1, 1)
-    place, slot = p.place[S.rel[on].long()], torch.arange(S.rel.shape[0], device=dev, dtype=torch.int32).view(-1, 1).expand_as(on)[on]
-    far = place >= p.mid
-    n = int(far.sum())
-    p.rare[:n] = torch.stack((place[far], slot[far]), 1)
-    p.many.fill_(n)
-    p.users.copy_(torch.bincount(place[far].long() - p.mid + 1, minlength=len(p.users)).int())
-    return p.users.clone()
-
-
 def plain_sums(rel, cnt, gx):
     """The rows' gradients in 32 bits, [TILES, ROWS, 32] by row"""
     on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
@@ -83,7 +71,7 @@ for name, r in batches.items():
     total = int(S.cnt.sum())
     top = torch.sort(many, descending=True).values
     print(f"{name}: {total / 2 / N:.1f} rows a view, {float(top[:HOT - 1].sum()) / total:.1%} of the uses in shared memory, {float(top[65535:].sum()) / total:.2%} beyond place 65,535, {int((many > 0).sum()):,} rows in use, "
-          f"at most {int((counts >> 16).max())} entries in a list", flush=True)
+          f"at most {int((counts >> 24).max())} entries in a list", flush=True)
     S.board.relations(o, S.rhi, S.hot, S.hcnt, S.cold, S.ccnt)
     xr = torch.empty_like(S.board.xr)
     P.sums(o, uses, counts, xr)
@@ -94,7 +82,6 @@ for name, r in batches.items():
     g = torch.round(g * torch.exp(torch.rand((1, S.board.slots, 1), device=dev) * 3 - 1) * 4).clamp(-2047, 2047).int()
     gx = ((g[..., 1::2] << 16) + g[..., 0::2]).int().contiguous()
     del g
-    list_rare(P)
     P.add(gx, o, uses, counts)
     want = plain_sums(S.rel, S.cnt, gx)
     got = lanes(P.far)
@@ -134,17 +121,17 @@ for name, r in batches.items():
         q = Pairs(S.board.slots, mid=mid)
         for k in ("hi", "lo", "mo", "ve", "mx", "near", "place"):
             setattr(q, k, getattr(P, k))
-        users, T = list_rare(q), Timer()
+        T = Timer()
+        uses, counts = compact(S.rel, S.cnt, P.place, mid)
         for i in range(24):
             T.on = i >= 4
-            q.users.copy_(users)
             with T("the views' sums"):
                 q.sums(o, uses, counts, xr)
             with T("adding the gradients"):
                 q.add(gx, o, uses, counts)
             with T("the optimizer"):
                 q.k_step(q.hi, q.lo, q.mo, q.ve, q.mx, q.far, q.near, q.start, q.ent, gx, gain, 1e-12, b1, b2, eps, root, i, grid=640, block=256)
-        print(f"TIME {name}, {int(q.many)} uses from place {mid} on ({int(q.many) / total:.1%}): " + ", ".join(f"{k} {v:.2f}" for k, v in T.report().items()) + " ms", flush=True)
+        print(f"TIME {name}, {int(q.start[-1])} uses from place {mid} on ({int(q.start[-1]) / total:.1%}): " + ", ".join(f"{k} {v:.2f}" for k, v in T.report().items()) + " ms", flush=True)
         del q
 print("memory at most", torch.cuda.max_memory_allocated() // 2 ** 20, "MiB")
 print("ALL CHECKS PASS" if not bad else "FAILED: " + ", ".join(bad), flush=True)

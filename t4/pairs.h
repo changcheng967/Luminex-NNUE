@@ -46,10 +46,10 @@ DEV int high(u32 v) { return (int)(v - (u32)low(v)) >> 16; }
 DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
 DEV u32 joined(u32 low, u32 high, u32 by) { return __funnelshift_rc(low, high, by); }   // the 64 bits high:low moved down
 
-// A view's list has three parts: hot rows as byte offsets in the tile (place << 6), then places below 65,536, then places less 65,536. The first two are filled up to a
-// multiple of four with entries 0. counts holds the parts' ends, eight bits each.
-struct Ends { int hot, middle, all; };
-DEV Ends ends_of(u32 c) { Ends e = {(int)(c & 255u), (int)(c >> 8 & 255u), (int)(c >> 16 & 255u)}; return e; }
+// A view's list has four parts: hot rows as byte offsets in the tile (place << 6), then places below MID, then places below 65,536, then the others less 65,536. The first
+// three are filled up to a multiple of four with entries 0. counts holds the parts' ends, eight bits each.
+struct Ends { int hot, mid, far, all; };
+DEV Ends ends_of(u32 c) { Ends e = {(int)(c & 255u), (int)(c >> 8 & 255u), (int)(c >> 16 & 255u), (int)(c >> 24)}; return e; }
 
 extern __shared__ uint4 shared4[];
 
@@ -68,12 +68,12 @@ DEV void one_view(uint4& a, const char* tile, const uint4* tab, const u16* l, co
         add_near(a, tile, o.x);
         add_near(a, tile, o.y);
     }
-    for (int j = e.hot; j < e.middle; j += 4) {
+    for (int j = e.hot; j < e.far; j += 4) {
         const uint2 o = *(const uint2*)(l + j);
         add_far(a, tab, o.x);
         add_far(a, tab, o.y);
     }
-    for (int j = e.middle; j < e.all; ++j) {
+    for (int j = e.far; j < e.all; ++j) {
         const uint4 x = tab[(size_t)(l[j] + 65536u) * 4];
         a.x += x.x; a.y += x.y; a.z += x.z; a.w += x.w;
     }
@@ -124,7 +124,7 @@ extern "C" __global__ __launch_bounds__(AW * 32) void add_uses(const u32* gx, co
             atomicAdd((u32*)(sum + (o.y & 0xFFFFu)), x);
             atomicAdd((u32*)(sum + (o.y >> 16)), x);
         }
-        for (int j = e.hot; j < e.middle; j += 4) {
+        for (int j = e.hot; j < e.mid; j += 4) {
             const uint2 o = *(const uint2*)(l + j);
             add_one(tab, o.x & 0xFFFFu, x);
             add_one(tab, o.x >> 16, x);
@@ -161,13 +161,18 @@ DEV int step(int w, u32& m16, u32& v16, u32& x16, float g, const Adam& A, u32 r)
     return imin(imax(w - (__float_as_int(fmaf(d, 134217728.f, 12582912.f)) - 0x4B400000), -LIMIT), LIMIT);
 }
 
-// The slots of every row from MID on behind each other: those of place MID + r are ent [start[r] to start[r + 1]). rare: pairs of place and slot, many: how many. users is zero again afterwards.
-extern "C" __global__ void place_uses(const uint2* rare, const int* many, int* users, const int* start, int* ent) {
-    const int all = blockDim.x * gridDim.x;
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < *many; i += all) {
-        const uint2 e = rare[i];
-        const int r = (int)e.x - MID, left = atomicAdd(&users[r + 1], -1);
-        ent[start[r] + left - 1] = (int)e.y;
+// The uses of the rows from MID on, by row. A first pass counts them: users, zero before, holds the number of place MID + r at r + 1. The second one writes the slots of each row behind each
+// other, those of place MID + r to ent [start[r] to start[r + 1]), where start has the sums of users, and leaves users zero again.
+extern "C" __global__ void rare_uses(const int* groups, const u16* uses, const u32* counts, int* users, const int* start, int* ent) {
+    const int all = blockDim.x * gridDim.x, slots = groups[96] * 16;
+    for (int v = blockIdx.x * blockDim.x + threadIdx.x; v < slots; v += all) {
+        const Ends e = ends_of(counts[v]);
+        for (int j = e.mid; j < e.all; ++j) {
+            const int r = (int)uses[(size_t)v * USES + j] + (j < e.far ? 0 : 65536) - MID;
+            if (r < 0) continue;   // an entry that only fills up the list
+            const int left = atomicAdd(users + r + 1, ent ? -1 : 1);
+            if (ent) ent[start[r] + left - 1] = v;
+        }
     }
 }
 
