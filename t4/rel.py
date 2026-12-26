@@ -69,7 +69,7 @@ def built(**names):
 
 
 class Relation:
-    def __init__(self, slots, lists=40, common=256, own=None, warps=32, lazy=False, words=False, renew=5000, timer=None, dev="cuda", own_cap=32768, unit_cap=32768, rare_cap=1 << 22, spill_cap=4096,
+    def __init__(self, slots, lists=40, common=256, own=None, warps=16, lazy=False, words=False, renew=5000, timer=None, dev="cuda", own_cap=32768, unit_cap=32768, rare_cap=1 << 22, spill_cap=4096,
                  **more):
         own = LOCAL - common if own is None else own
         self.slots, self.n_lists, self.n_common, self.n_own, self.warps, self.lazy, self.renew, self.dev = slots, lists, common, own, warps, lazy, renew, dev

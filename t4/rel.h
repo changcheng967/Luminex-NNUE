@@ -46,7 +46,7 @@ typedef unsigned short u16;
 #define OWN 760          // rows of one set alone
 #endif
 #ifndef AW
-#define AW 32            // warps in a block of add_uses()
+#define AW 16            // warps in a block of add_uses()
 #endif
 #ifndef GXWORDS
 #define GXWORDS 0        // 1: the views' gradients come as summable words and not as plain pairs

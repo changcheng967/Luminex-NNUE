@@ -1,0 +1,105 @@
+"""A run's state in one file of about 1.1 GB: both tables with their moments, the small layers with their optimizer's state, and the step.
+
+    kept = state(step, about, more)          off the card, between two steps. A copy, so training may go on at once
+    save(path, kept)                         the file, with a sum over all of it at its end. Any thread may do that
+    more = load_state(step, path, about)     into a Step that has its schedule already. It goes on with the very numbers that were saved
+
+about says which run it is (names and numbers that JSON can hold), more is anything to go with it. load_state() refuses a file that is not whole, the state of another run and
+arrays of another shape, and it changes nothing in the Step before all that is settled.
+
+The file: eight letters, the length of a text, the text (JSON, filled up with blanks to a multiple of 64 bytes), then the arrays one after the other, then 32 bytes of BLAKE2b."""
+import hashlib
+import json
+import math
+import os
+import struct
+
+import numpy as np
+import torch
+
+MAGIC, KINDS = b"T4STATE1", {"int32": np.int32, "float32": np.float32}
+
+
+def places(step):
+    """The Step's tensors that are saved as they stand"""
+    out = {f"board.{k}": getattr(step.board, k) for k in ("hi", "lo", "mo", "ve", "mx")}
+    out.update({f"tail.{k}": v for k, v in step.tail.state().items()})
+    return out
+
+
+def moving(step):
+    """What the small layers' optimizer moves, in its order"""
+    return [p for g in step.opt.param_groups for p in g["params"]]
+
+
+def state(step, about, more=None):
+    arrays, rest = {k: v.detach().cpu() for k, v in places(step).items()}, None
+    if step.relation is not None:
+        kept = step.relation.state()
+        arrays.update({f"relation.{k}": v.cpu() for k, v in kept.items() if torch.is_tensor(v)})
+        rest = {k: v for k, v in kept.items() if not torch.is_tensor(v)}
+    for i, s in step.opt.state_dict()["state"].items():
+        arrays.update({f"optimizer.{i}.{k}": v.detach().cpu() for k, v in s.items()})
+    head = dict(about=about, done=step.done, relation=rest, more=more or {}, arrays=[[k, str(v.dtype).split(".")[1], list(v.shape)] for k, v in arrays.items()])
+    return head, arrays
+
+
+def save(path, kept):
+    head, arrays = kept
+    text = json.dumps(head).encode()
+    text += b" " * (-(len(MAGIC) + 4 + len(text)) % 64)
+    total = hashlib.blake2b(digest_size=32)
+    with open(path + ".part", "wb") as f:
+        for part in [MAGIC + struct.pack("<I", len(text)) + text] + [v.contiguous().reshape(-1).view(torch.uint8).numpy() for v in arrays.values()]:
+            total.update(part)
+            f.write(part)
+        f.write(total.digest())
+    os.replace(path + ".part", path)
+    return path
+
+
+def read(path):
+    """The text and the arrays of a file whose sum is right"""
+    raw = np.fromfile(path, np.uint8)
+    if len(raw) < 64 or raw[:8].tobytes() != MAGIC or hashlib.blake2b(raw[:-32], digest_size=32).digest() != raw[-32:].tobytes():
+        raise ValueError(f"{path} is not a whole state, {len(raw):,} bytes")
+    n = struct.unpack("<I", raw[8:12].tobytes())[0]
+    head, at, arrays = json.loads(raw[12:12 + n].tobytes()), 12 + n, {}
+    for name, kind, shape in head["arrays"]:
+        size = 4 * math.prod(shape)
+        arrays[name] = torch.from_numpy(raw[at:at + size].view(KINDS[kind]).reshape(shape))
+        at += size
+    if at != len(raw) - 32:
+        raise ValueError(f"{path}: its arrays end at byte {at:,} of {len(raw):,}")
+    return head, arrays
+
+
+def load_state(step, path, about):
+    head, arrays = read(path)
+    mine = json.loads(json.dumps(about))
+    if head["about"] != mine:
+        other = [f"{k}: {head['about'].get(k)} there, {mine.get(k)} here" for k in {**mine, **head["about"]} if head["about"].get(k) != mine.get(k)]
+        raise ValueError(f"{path} is the state of another run. {', '.join(other)}")
+    want = {k: v.shape for k, v in places(step).items()}
+    if step.relation is not None:
+        want.update({k: getattr(step.relation, k[9:]).shape for k in {*arrays, *(f"relation.{x}" for x in ("hi", "lo", "mo", "ve", "mx"))} if k.startswith("relation.")})
+    params = moving(step)
+    optimizer = {k: v for k, v in arrays.items() if k.startswith("optimizer.")}
+    want.update({k: () if k.endswith(".step") else params[int(k.split(".")[1])].shape for k in optimizer})
+    wrong = [k for k in {**want, **arrays} if k not in want or k not in arrays or tuple(arrays[k].shape) != tuple(want[k])]
+    if wrong or (head["done"] > 0) != (len(optimizer) == 4 * len(params)):
+        raise ValueError(f"{path} does not fit this trainer: {', '.join(wrong) or 'the optimizer has no state'}")
+    with torch.no_grad():
+        for k, v in places(step).items():
+            v.copy_(arrays[k])
+    if step.relation is not None:
+        step.relation.load_state({**{k[9:]: v for k, v in arrays.items() if k.startswith("relation.")}, **head["relation"]})
+    d = step.opt.state_dict()
+    d["state"] = {}
+    for k, v in optimizer.items():
+        _, i, name = k.split(".")
+        d["state"].setdefault(int(i), {})[name] = v
+    step.opt.load_state_dict(d)
+    step.done = head["done"]
+    step.refresh()
+    return head["more"]
