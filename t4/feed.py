@@ -249,12 +249,12 @@ class Feed:
     decoders     threads that decode, at a lower priority than the trainer's own
     connections  to Hugging Face, all sources together
     odds         the text of a table of chances for the games
-    loud         the games and the searched positions give those in which the side to move can win something at once, whatever Leela plays there
+    loud         the games and the searched positions give those in which the side to move can win something at once, 1: whatever Leela plays there, 2: where her move takes nothing
     listed       other files, a list as files() gives it"""
 
     COUNTS = ("raw", "read", "kept", "chunks", "readings", "broken", "seconds", "disk", "bytes", "requests", "failed", "lost", "full", "slots", "fresh", "passes")
 
-    def __init__(self, seed, folder=tempfile.gettempdir(), window=None, rate=None, ring=None, decoders=2, connections=6, stretch=32 << 20, odds=GAMES3, listed=None, loud=False):
+    def __init__(self, seed, folder=tempfile.gettempdir(), window=None, rate=None, ring=None, decoders=2, connections=6, stretch=32 << 20, odds=GAMES3, listed=None, loud=0):
         lib = library()
         window, rate, ring = ({**a, **(b or {})} for a, b in ((MEMORY if folder is None else WINDOW, window), (RATE, rate), (RING, ring)))
         listed = files() if listed is None else listed
@@ -270,7 +270,7 @@ class Feed:
             rate["random"] = max(rate["random"], 1e6)
         apart = {"games": ring["games"] / CHUNK["games"], "searched": max(ring["sfm"] / CHUNK["sfm"], ring["sfe"] / CHUNK["sfe"]), "random": max(ring["rm"] / CHUNK["rm"], ring["rr"] / CHUNK["rr"]),
                  "extra": ring["ex"] / CHUNK["ex"]}
-        sets = np.array([[window[s], window[s], rate[s], apart[s], 13 if s == "searched" else 0, loud and s in ("games", "searched")] for s in SOURCES], dtype=np.float64)
+        sets = np.array([[window[s], window[s], rate[s], apart[s], 13 if s == "searched" else 0, loud if s in ("games", "searched") else 0] for s in SOURCES], dtype=np.float64)
         odds = table(odds)
         self.h = lib.feed_open("\n".join(line(f) for f in listed).encode(), sets.ctypes.data, odds, int(seed) & (1 << 64) - 1,
                                int(decoders), int(connections), int(stretch), (folder or "").encode())

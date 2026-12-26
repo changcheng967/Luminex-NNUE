@@ -232,7 +232,7 @@ struct Reader {   // what a thread needs to read chunks
     unsigned split = 0;      // positions of fewer men go into the second block
     bool answers = false;    // or the positions behind the best answers to those read, see answer()
     bool ordered = false;    // for the checks: as they come, not shuffled
-    bool loud = false;       // only the positions in which the side to move can win something at once, whatever Leela plays there. Else those in which her move takes nothing
+    int loud = 0;            // 1: only the positions in which the side to move can win something at once, whatever Leela plays there, 2: those of them where her move takes nothing. 0: all in which it does not
     Block* into[2] = {};     // null when they are not wanted
     u64 raw = 0, marked = 0, kept = 0;
     u8 at[72];               // the man on a square, right where one stands
@@ -422,7 +422,7 @@ template <bool White, bool Every>
 static __attribute__((noinline)) const u8* follow(Reader& R, Snap*& last, Game g, const u8* text, const u8* end, unsigned plies, unsigned flags, unsigned reply)
 {
     const Chances& odds = *R.odds;
-    const bool loud = R.loud;
+    const bool loud = R.loud == 1;
     u8* const at = R.at;
     Snap* out = last;
     u64 state = R.state, marked = 0;
@@ -538,7 +538,7 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
         g.to = move ? 1ull << (move >> 2 & 63) : 0;
         g.score = unzip(be16(p + 26));
         g.planes = v4{t0, t1, t2, black};
-        out = enter<Every>(*R.odds, out, R.state, R.marked, g, (about & 0x3FFF) >= ALONE ? white : white | 8 | result << 4, R.loud);
+        out = enter<Every>(*R.odds, out, R.state, R.marked, g, (about & 0x3FFF) >= ALONE ? white : white | 8 | result << 4, R.loud == 1);
         R.raw += 1 + plies;
         p += 34;
         if (plies || (R.answers && (about & 0x3FFF) == SOUGHT)) {
@@ -955,7 +955,7 @@ struct Source {
     bool whole = false;         // the window holds all of it, so it is fetched once
     const Chances* odds = nullptr;
     unsigned split = 0;
-    bool loud = false;
+    int loud = 0;
     Traffic traffic;
     // counts
     u64 raw = 0, read = 0, kept = 0, chunks = 0, readings = 0, broken = 0;
@@ -1042,7 +1042,7 @@ public:
             s.start = set[k].start;
             s.rate = set[k].rate;
             s.split = unsigned(set[k].split);
-            s.loud = set[k].loud != 0;
+            s.loud = int(set[k].loud);
             s.odds = k == 0 ? &odds_ : &plain_;
             u64 slots = s.files.empty() ? 0 : std::max<u64>(u64(set[k].window / (1 << 20)), 8);
             const u64 most = total / 1000000 + 2 * s.files.size() + 8;

@@ -3,7 +3,7 @@
   "name": "P1",
   "what": "Small layers of their own for positions in which the side to move can win something at once: four in ten of what a search asks the network about, which no run has learned from unless Leela played another move there. Q2's tables and bias stand still, the small layers begin as Q2's",
   "lr": 0.0001,
-  "loud": true,
+  "loud": 1,
   "worst": 3,
   "start": {
     "url": "https://gitlab.com/api/v4/projects/luminex-chess%2Fluminex-training/packages/generic/Q2-net/0.0.20000/Q2.nnue",

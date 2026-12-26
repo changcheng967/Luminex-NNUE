@@ -54,13 +54,13 @@ def labels(rec):
     return rec[:, 24:26].contiguous().view(torch.int16).view(-1).float().clamp(-CLIP, CLIP), (rec[:, 26].long() >> 1) & 3
 
 
-def loud(rec):
-    """Those of the records in which the side to move can win something at once and is not in check, marked as quiet ones, so that measure() counts them all"""
+def loud(rec, which=1):
+    """Those of the records in which the side to move can win something at once and is not in check, marked as quiet ones, so that measure() counts them all. which 2: where the best move takes nothing"""
     from feed import library
     a = rec.cpu().numpy()
     yes = np.zeros(len(a), np.uint8)
     library().feed_loud(a.ctypes.data, len(a), yes.ctypes.data)
-    out = rec[torch.from_numpy(yes).bool().to(rec.device) & (((rec[:, 26] >> 1) & 3) != 2)].clone()
+    out = rec[torch.from_numpy(yes).bool().to(rec.device) & (((rec[:, 26] >> 1) & 3) < (2 if which == 1 else 1))].clone()
     out[:, 26] &= 0xF9
     return out
 

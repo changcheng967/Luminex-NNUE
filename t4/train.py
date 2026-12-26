@@ -33,7 +33,7 @@ look of their own, from and to, the share of its loss and perhaps a floor, see s
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
 beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `loud`, for a finishing run: the small layers learn positions in which the side to move can win something at once,
-which no other run sees unless Leela plays another move there, the first layer's bias stands still as well, and the held-out sets give just such positions. `muon`: the second and the third layer's weights are moved by Muon, see tail.py. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+1 whatever Leela plays there, 2 where her move takes nothing, as in all other runs. The first layer's bias stands still as well, and the held-out sets give just such positions. `muon`: the second and the third layer's weights are moved by Muon, see tail.py. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "at": STEP} a certain one, which store.forget() has to be told to keep."""
 import argparse
 import glob
@@ -172,7 +172,7 @@ class Job:
         os.makedirs(work, exist_ok=True)
         self.sets = heldout.load(data)
         if run.get("loud"):
-            self.sets = {tag: heldout.loud(rec) for tag, rec in self.sets.items()}
+            self.sets = {tag: heldout.loud(rec, run["loud"]) for tag, rec in self.sets.items()}
         say("the held-out sets are here: " + ", ".join(f"{tag} {len(rec):,}" for tag, rec in self.sets.items()))
 
     # ---- the beginning
@@ -183,7 +183,7 @@ class Job:
 
         def work():
             try:
-                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91"), random=run.get("random")), loud=run.get("loud", False))
+                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91"), random=run.get("random")), loud=run.get("loud", 0))
                 self.rings = Rings(feed.fill, {kind: (k, ring[kind], run["sources"][kind]["draws"]) for kind, (k, _) in self.shares.items()}, seed)
                 self.feed = feed
             except Exception as e:
