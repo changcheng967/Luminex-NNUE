@@ -35,6 +35,9 @@ typedef unsigned int u32;
 #ifndef ENGINE
 #define ENGINE 0
 #endif
+#ifndef THREADS
+#define THREADS 512   // of a block, 96 or more
+#endif
 #define ROW (ENGINE ? 352 : 320)
 #define PARAMS (BUCKETS * (ROW + (ENGINE ? 20 : 11)))
 #define ROOM (PARAMS + BUCKETS * (TAUGHT + FEW * 32))
@@ -53,8 +56,8 @@ extern __shared__ float room[];   // ROOM floats: the numbers, the gradients of 
 
 // rec [n][4] records, view_slot [2n], zs [slots][16] each view's share of the nine sums, par [PARAMS], wn [n] the position's weight over the sum of all,
 // kn [n] the draw head's weight of the position (0 where the result is unknown). Out: gz [n][9] = dL/dz, value [n] in centipawns, loss [n] and
-// loss2 [n] the value's and the draw head's share of the loss, grad [8 * TAUGHT + FEW * 8] added to, in par's order. A block needs 96 threads or more.
-extern "C" __global__ void tail(const u64* rec, const int* view_slot, const float* zs, const float* par, const float* wn, const float* kn, float clip,
+// loss2 [n] the value's and the draw head's share of the loss, grad [8 * TAUGHT + FEW * 8] added to, in par's order.
+extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const int* view_slot, const float* zs, const float* par, const float* wn, const float* kn, float clip,
                                 float* gz, float* value, float* loss, float* loss2, float* grad, int n) {
     float *d = room + PARAMS, *few = d + BUCKETS * TAUGHT;
     const int T = blockDim.x, tid = threadIdx.x, lane = tid & 31;

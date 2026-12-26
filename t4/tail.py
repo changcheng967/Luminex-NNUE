@@ -29,7 +29,7 @@ class Tail:
 
     def __init__(self, dev="cuda", steps127=False, engine=False):
         self.dev, self.engine = dev, engine
-        self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), dict(STEPS127=int(steps127), ENGINE=int(engine)), "tail.h")
+        self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS), "tail.h")
         self.k = self.mod.kernel("tail", 4 * B * (2 * TAUGHT + FEW + 32 * FEW + (L3 + L2 + 1 if engine else 0)), "shared")
         z = lambda *s: torch.zeros(s, dtype=torch.float32, device=dev)   # noqa: E731
         self.W2, self.b2, self.W3, self.b3, self.Wo, self.bo = z(B, L2, 2048), z(B, L2), z(B, L3, L2), z(B, L3), z(B, L3), z(B)

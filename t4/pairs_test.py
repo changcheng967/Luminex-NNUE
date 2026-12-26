@@ -45,7 +45,7 @@ P.sums(o, L.uses, L.counts, xr)
 some = o.view_slot[torch.randperm(2 * N, device=dev)[:20000]].long()
 want, upper = torch.zeros((len(some), 256), dtype=torch.int32, device=dev), ((w + 32768) >> 16).int()
 for j in range(int(cnt.max())):
-    want += torch.where((j < cnt[some]).view(-1, 1), upper[rel[some, j].long()], 0)
+    want += torch.where((j < cnt[some]).view(-1, 1), upper[rel[some, j].long().clamp(0, ROWS - 1)], 0)   # what stands behind a list's end is no row
 got = lanes(xr[:, some]).transpose(0, 1).reshape(len(some), 256)
 check("the views' sums", torch.equal(got, want) and int((want != 0).sum()) > 1e6, f"{int((got != want).sum())} of {want.numel():,} differ")
 
