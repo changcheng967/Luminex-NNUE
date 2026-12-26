@@ -1,12 +1,13 @@
 # what the second card works through, one run a line. Short runs that ask one thing each, all against K0, but I1 against I0
 K0
-I1
-I0
+O1
+N1
 R1
 S1
 N2
-N1
 D1
+I1
+I0
 B1
 E1
 E2
