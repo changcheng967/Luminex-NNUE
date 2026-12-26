@@ -372,7 +372,7 @@ def compare(job):
     weight, old, small = rec[:, 28:32].contiguous().view(torch.float32).view(-1), S.tables(), S.tail.W2.clone()
     for s in (S, T):
         s.choose(rec)
-        s.steps = 2 * step + 1   # the run is over and its rate at nought, so it takes the rate of a run's middle
+        s.steps, s.fresh = 2 * step + 1, True   # the run is over and its rate at nought, so it takes the rate of a run's middle. And both work out the lanes' units anew
         s.train(rec, weight, job.run["seed"])
     for name, was, a, b in zip(("board table", "relation table"), old, S.tables(), T.tables()):
         moved, apart = (a - was).float(), (a - b).float()

@@ -109,8 +109,8 @@ class Step:
         return r, o
 
     def choose(self, rec):
-        """How the kernels share out the rows, by how often a batch uses each: which ones they read from shared memory and which ones go over the tensor cores. The results do not depend on it.
-        Gives the relation rows' numbers of uses"""
+        """How the kernels share out the rows, by how often a batch uses each: which ones they read from shared memory and which ones go over the tensor cores. The results
+        depend on it only as far as Board.choose() says. Gives the relation rows' numbers of uses"""
         _, o = self.lay_out(rec)
         L, at = self.lists, o.view_slot.long()
         block = torch.searchsorted(o.bg, (at >> 4).int().contiguous(), right=True) - 1
@@ -151,12 +151,14 @@ class Step:
         return r, o, out
 
     def values(self, rec):
-        """Centipawns for any number of records"""
+        """Centipawns for any number of records. All rows are added up one by one here, since half precision rounds a weight of 1.0 and more, and what is read should hang on the network alone"""
         self.settle()
-        out = []
+        b, out = self.board, []
+        kept, b.sets, b.dplace = (b.sets, b.dplace), torch.zeros_like(b.sets), torch.zeros_like(b.dplace)
         for i in range(0, rec.shape[0], self.N):
             x = rec[i:i + self.N]
             out.append(self.forward(x, torch.ones(x.shape[0], device=self.dev))[2][1])
+        b.sets, b.dplace = kept
         return torch.cat(out)
 
     # ---- training

@@ -114,7 +114,7 @@ class Board:
 
     def choose(self, many, views):
         """The rows of each block that go over the tensor cores, from how many views used each row in a batch, int [BLOCKS, ROWS], and how many views the blocks had [BLOCKS]: its most used ones,
-        eight at a time as long as eight have more uses than 0.7 a view. The results do not depend on it"""
+        eight at a time as long as eight have more uses than 0.7 a view. Half precision rounds their weights of 1.0 and more to 11 bits, else the results do not depend on it"""
         top = torch.sort(many, dim=1, descending=True)
         self.sets = (top.values[:, :DENSE].reshape(BLOCKS, -1, 8).sum(2) > 0.7 * views.view(-1, 1)).int().cumprod(1).sum(1).int()
         self.dense = top.indices[:, :DENSE].int().contiguous()
