@@ -1,4 +1,4 @@
-# what the second card works through, one run a line. Short runs that ask one thing each, all against K0, and Z1 and Z2 against Z0
+# what the second card works through, one run a line. Short runs that ask one thing each, all against K0, but I1 against I0
 K0
 I1
 I0
@@ -7,10 +7,6 @@ S1
 N2
 N1
 D1
-Z0
-Z1
-Z3
-Z2
 T1
 T3
 P0
