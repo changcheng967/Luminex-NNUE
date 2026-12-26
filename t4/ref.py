@@ -76,20 +76,20 @@ def one_rounding(product, factor, bias):
 
 
 def pairs(x):
-    """The second layer's inputs of a network with a gate for each value, [n, 512] numbers from -64 to 64 in whole steps, rounded down, from the lanes [n, 1024]: of each 32 the first 16, cut off at -1 and 1, times
+    """The second layer's inputs of a network with a gate for each value, [n, 512] numbers from -64 to 64 in whole steps, halves upward, from the lanes [n, 1024]: of each 32 the first 16, cut off at -1 and 1, times
     the other 16, cut off at 0 and 1"""
     v, g = x.view(-1, 32, 2, 16).unbind(2)
     p = (v.clamp(-1, 1) * g.clamp(0, 1) * 64).reshape(len(x), -1)
-    return through(p, p.detach().floor())
+    return through(p, (p.detach() + 0.5).floor())
 
 
 def fours(x):
-    """Those of a network with a gate for three values, [n, 1024] numbers from 0 to 128 in whole steps, rounded down, from the lanes [n, 1024]: of each 32 the last 8 are the gates, cut off at 0 and
+    """Those of a network with a gate for three values, [n, 1024] numbers from 0 to 128 in whole steps, halves upward, from the lanes [n, 1024]: of each 32 the last 8 are the gates, cut off at 0 and
     1. The others, cut off at -1 and 1, give (1 + value) / 2 times their gate, and the gates stand for themselves"""
     v, g = x.view(-1, 32, 4, 8).clamp(-1, 1).split((3, 1), 2)
     g = g.clamp(0, 1)
     p = (torch.cat(((1 + v) / 2 * g, g), 2) * 128).reshape(len(x), -1)
-    return through(p, p.detach().floor())
+    return through(p, (p.detach() + 0.5).floor())
 
 
 def bag(table, rows, count):

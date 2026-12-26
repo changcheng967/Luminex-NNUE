@@ -171,9 +171,13 @@ class Board:
         C = C.view(8, OUTS, OUTS)
         w = self.w2[:, :, :OUTS]
         rms = (torch.einsum("kla,kab,klb->l", w, C.repeat(2, 1, 1), w) / (2 * gz.shape[0])).clamp(min=0).sqrt()
-        if self.gates:   # a gate and its values have one unit
-            rms = rms.view(TILES, 2, 16)[:, :1].expand(-1, 2, -1).reshape(-1) if GATES[self.gates] == 1 else rms.view(TILES, 4, 8).square().mean(1, keepdim=True).sqrt().expand(-1, 4, -1).reshape(-1)
-        self.gain = (torch.maximum(rms, rms.mean() * 1e-3) * 0.12).clamp(min=1e-30).contiguous()
+        rms = torch.maximum(rms, rms.mean() * 1e-3)
+        if GATES[self.gates] == 1:   # a gate has its value's unit
+            rms = rms.view(TILES, 2, 16)[:, :1].expand(-1, 2, -1).reshape(-1)
+        elif self.gates:             # it has four times that of its three values, which fours() in board.h takes for granted
+            mean = rms.view(TILES, 4, 8).square().mean(1, keepdim=True).sqrt()
+            rms = torch.cat((mean, mean, mean, 4 * mean), 1).view(-1) / 4
+        self.gain = (rms * 0.12).clamp(min=1e-30).contiguous()
         self.S = 2.0 ** -11 / (C.diagonal(dim1=1, dim2=2).sum() / (OUTS * gz.shape[0])).sqrt().clamp(min=1e-30)   # brings gz where half precision has room on both sides
         self.inv = (1.0 if self.gates else 2.0) / 255.0 / 1024.0 / (self.gain * self.S)   # a square's slope is twice its root, a product's is the other factor
 

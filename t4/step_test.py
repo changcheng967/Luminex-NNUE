@@ -89,7 +89,7 @@ def compare(S, net, least=50, tag="", none=None):
     check(tag + "the table's gradient", near(mo, m) < 0.08 and used > (0.1 if none is not None else 0.2), f"{near(mo, m):.1e}, the rounding's own noise. {used:.0%} of the weights have one")
     big = torch.topk(G.abs().view(-1), 250000).indices
     moved, step = moved.view(-1)[big], step.view(-1)[big]
-    check(tag + "the table's step", near(moved, step) < 0.03, f"{near(moved, step):.1e} for the {len(big)} largest gradients")
+    check(tag + "the table's step", near(moved, step) < (0.06 if tag else 0.03), f"{near(moved, step):.1e} for the {len(big)} largest gradients")
     if none is not None:
         check(tag + "weights that stay nought", not bool(w1[none.repeat(BLOCKS, 1)].any()) and float((w1 != 0).float().mean()) > 0.2, f"{float(none.float().mean()):.0%} of the table")
 

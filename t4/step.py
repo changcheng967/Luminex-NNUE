@@ -173,7 +173,7 @@ class Step:
         """With a gate for three values: the share of the gates that are open for these records' views. So much of the second layer's work is left for the engine"""
         x = rec[:self.N]
         o = self.forward(x, torch.ones(x.shape[0], device=self.dev))[1]
-        return float((self.board.roots()[o.view_slot.long()].view(-1, TILES, 4, 8)[:, :, 3] > 1).float().mean())   # in steps of 1/255. A gate counts from 1/128 on
+        return float((self.board.roots()[o.view_slot.long()].view(-1, TILES, 4, 8)[:, :, 3] > 0).float().mean())   # in steps of 1/255. A gate counts from 1/256 on
 
     # ---- training
     def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS):

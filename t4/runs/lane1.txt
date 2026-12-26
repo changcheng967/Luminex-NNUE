@@ -1,7 +1,11 @@
-# what the first card works through, one run a line. After Q2 the shapes for the next architecture from nothing, all against Z0, then the long run
+# what the first card works through, one run a line. After Q2 the shapes for the next architecture from nothing, all against Z0, then forms of the small layers against K0, then the long run
 Q2
 Z0
 Z1
 Z3
 Z2
+T1
+T3
+P0
+T2
 W3

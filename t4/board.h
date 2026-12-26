@@ -126,13 +126,13 @@ DEV u32 placed(u32 u, u32 v, const float* d, bool gate, u32& mu, u32& mv) {
     return codes(a, b, c, e);
 }
 
-DEV u32 products(u32 v, u32 g) {   // two values times their gates in whole steps of 1/64, rounded down as the engine does it, as half floats
-    const int a = (((int)(v & 0xFFFFu) - 2048) * (int)(g & 0xFFFFu)) >> 17, b = (((int)(v >> 16) - 2048) * (int)(g >> 16)) >> 17;   // a gate's number counts steps of 1/4096
+DEV u32 products(u32 v, u32 g) {   // two values times their gates in whole steps of 1/64, halves upward, as vpmulhrsw gives them, as half floats
+    const int a = (((int)(v & 0xFFFFu) - 2048) * (int)(g & 0xFFFFu) + 65536) >> 17, b = (((int)(v >> 16) - 2048) * (int)(g >> 16) + 65536) >> 17;   // a gate's number counts steps of 1/4096
     return add2(((u32)b << 16) + (u32)a + 0x66006600u, 0xE600E600u);
 }
 
-DEV u32 parts(u32 v, u32 g) {   // with GATED 2: two numbers (1 + v) / 2 times their gates in whole steps of 1/128, rounded down as the engine does it, as half floats
-    const u32 a = (v & 0xFFFFu) * (g & 0xFFFFu) >> 17, b = (v >> 16) * (g >> 16) >> 17;
+DEV u32 parts(u32 v, u32 g) {   // with GATED 2: two numbers (1 + v) / 2 times their gates in whole steps of 1/128, halves upward, as half floats
+    const u32 a = ((v & 0xFFFFu) * (g & 0xFFFFu) + 65536u) >> 17, b = ((v >> 16) * (g >> 16) + 65536u) >> 17;
     return add2((b << 16) + a + 0x64006400u, 0xE400E400u);
 }
 
@@ -469,7 +469,7 @@ DEV void two_pairs(u32 x, u32 y, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1,
 
 // The same with GATED 2, for both halves of a tile. x: a thread's two values out of the first half. y: its two lanes out of the second one, values as well for the first 16 threads of a warp and for the
 // others the gates of these three times two. f, m: the second layer's weights of the first and of the second half. With p the gradient at a number, a value learns p g / 2, and a gate the sum of
-// p (1 + v) / 2 over its values and of its own p
+// p (1 + v) / 2 over its values and of its own p. That is more, so a gate's unit is four times its values', see Board.scales()
 DEV void fours(bool gates, u32 x, u32 y, const uint4& f, const uint4& m, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a0, u32& b0, u32& n0, u32& n1, u32& a1, u32& b1, u32& n2, u32& n3) {
     const u32 its = of_partner(y, 16), g = gates ? y : its;
     const u32 x0 = plain(x), x1 = plain(x >> 8), g0 = plain(g), g1 = plain(g >> 8);
@@ -479,7 +479,9 @@ DEV void fours(bool gates, u32 x, u32 y, const uint4& f, const uint4& m, u32 z0,
     mma8(p0, p1, p2, p3, f.z, f.w, z1);
     mma8(o0, o1, o2, o3, m.x, m.y, z0);
     mma8(o0, o1, o2, o3, m.z, m.w, z1);
-    float e0 = p0 * lower(x0) + o0 * lower(y0), e1 = p1 * upper(x0) + o1 * upper(y0), e2 = p2 * lower(x1) + o2 * lower(y1), e3 = p3 * upper(x1) + o3 * upper(y1);
+    const float part = gates ? 1.f : 0.25f;
+    float e0 = 0.25f * p0 * lower(x0) + part * o0 * lower(y0), e1 = 0.25f * p1 * upper(x0) + part * o1 * upper(y0);
+    float e2 = 0.25f * p2 * lower(x1) + part * o2 * lower(y1), e3 = 0.25f * p3 * upper(x1) + part * o3 * upper(y1);
     e0 += of_partner(e0, 16); e1 += of_partner(e1, 16); e2 += of_partner(e2, 16); e3 += of_partner(e3, 16);
     const u32 s0 = mul2(g0, inside(x0)), s1 = mul2(g1, inside(x1));
     const u32 q0 = gates ? inside(g0) : mul2(g0, inside(y0)), q1 = gates ? inside(g1) : mul2(g1, inside(y1));
