@@ -6,8 +6,9 @@
 // the most used rows of the relation table. backward() turns the work round: a tile's gradient is added up in shared memory by atomic adds, and the
 // multiprocessor that holds it updates the tile's weights at once, so the gradient never travels to the card's memory.
 //
-// Shared memory has 32 banks of 4 bytes, and a warp's 32 words are only fast if they lie in different ones. A row fills half of them. So a view with an even
-// (slot >> 1) & 1 has its rows with even numbers first in its list and the others the odd ones, and a warp's eight views are half and half.
+// Shared memory has 32 banks of 4 bytes, and words that a warp asks for at once are only fast if they lie in different ones. A row fills half of them. So one half of the
+// slots, those with (slot ^ (slot >> 1)) & 1 zero, have their rows with even numbers first in their lists and the others the odd ones. Then two neighbours differ, whose rows
+// a wide load of forward() takes together, and so do a slot and the one two places on, whose words backward() adds together.
 //
 // Numbers. A weight is a 32-bit whole number, 2048 * 65536 steps to 1.0. Its upper half, rounded, is the engine's own int16 weight and all
 // the forward pass reads. Two lanes share a word V = b * 65536 + a with a signed, so that sums of words are the two sums, exact as long

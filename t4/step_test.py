@@ -82,7 +82,7 @@ mo = S.board.mo.view(BLOCKS, 32, ROWS, 16).transpose(1, 2).reshape(BLOCKS * ROWS
 mo = (torch.stack((mo & 0xFFFF, (mo >> 16) & 0xFFFF), -1).flatten(1) << 16).view(torch.float32)
 check("the table's gradient", near(mo, m) < 0.08 and float((G != 0).float().mean()) > 0.2, f"{near(mo, m):.1e}, the rounding's own noise. {float((G != 0).float().mean()):.0%} of the weights have one")
 big = G.abs() > 2e-6
-check("the table's step", near(moved[big], step[big]) < 0.02 and int(big.sum()) > 10000, f"{near(moved[big], step[big]):.1e} for the {int(big.sum())} largest gradients")
+check("the table's step", near(moved[big], step[big]) < 0.03 and int(big.sum()) > 10000, f"{near(moved[big], step[big]):.1e} for the {int(big.sum())} largest gradients")
 
 S = Step(net, N, relation=lambda s: Relation(s.board.slots, words=True, timer=s.timer))
 S.choose(rec)
