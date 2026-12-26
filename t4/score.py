@@ -34,6 +34,7 @@ import store
 
 STRETCH, SHARE = 16 << 20, 1 / 64
 CHUNK = (1 << 20) // 34   # rows in a chunk
+BATCH, ROUND = 256, 2048    # rows for the network at a time, its fastest number on a T4, and on their way to the card
 SAVE = 40 * 60
 SERVER = "https://bench.luminexchess.com/api/pgns"
 PART = 20 << 20   # bytes of a test's file in a unit
@@ -203,28 +204,32 @@ def main():
     source = Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job)
     if a.own and not source.units:
         return
-    judge = leela.Judge(leela.fetch(tempfile.gettempdir()))
+    judge = leela.Judge(leela.fetch(tempfile.gettempdir()), batch=BATCH)
     folder = tempfile.mkdtemp()
-    out, part, done, t0, change = File(folder), 0, 0, None, 0.0
+    out, part, done, t0, change, wait = File(folder), 0, 0, None, 0.0, []
     while time.time() < until and done < a.rows:
         got = source.ready.get(timeout=900)
         if got is None:
             break
-        if isinstance(got, int):   # a unit of our own games is over
+        over = isinstance(got, int)   # a unit of our own games
+        wait += [] if over else [got]
+        have = sum(len(w[0]) for w in wait)
+        n = min(have if over else have // ROUND * ROUND, a.rows - done)   # the network takes whole batches alone, so the rest waits for more
+        if n:
+            rows, moves, before = (np.concatenate(x) for x in zip(*wait))
+            wait = [(rows[n:], moves[n:], before[n:])]
+            r, m = (torch.from_numpy(x[:n]).pin_memory().cuda(non_blocking=True) for x in (rows, moves))
+            q, _, best = judge(r, m)
+            out.add(finished(r, m, q, best).cpu().numpy())
+            if t0 is None:   # the first pass builds the kernels
+                t0, done0 = time.time(), done + n
+            done += n
+            old = torch.from_numpy(before[:n].astype(np.float32)).cuda()
+            change += float((torch.sigmoid(leela.centipawns(q) / 400) - torch.sigmoid(old / 400)).sum())
+        if over:
             out.close()
             store.put(a.name, got, "rows.binpack", out.path)
             out = File(folder)
-            continue
-        rows, moves, before = got
-        n = min(len(rows), a.rows - done)
-        r, m = (torch.from_numpy(x[:n]).pin_memory().cuda(non_blocking=True) for x in (rows, moves))
-        q, _, best = judge(r, m)
-        out.add(finished(r, m, q, best).cpu().numpy())
-        if t0 is None:   # the first pass builds the kernels
-            t0, done0 = time.time(), done + n
-        done += n
-        old = torch.from_numpy(before[:n].astype(np.float32)).cuda()
-        change += float((torch.sigmoid(leela.centipawns(q) / 400) - torch.sigmoid(old / 400)).sum())
         if not a.own and time.time() - out.begun > SAVE:
             part += 1
             out.close()
