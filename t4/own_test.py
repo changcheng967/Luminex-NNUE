@@ -89,7 +89,7 @@ def met(h, lines):
     text, room, seen = "".join(x + "\n" for x in lines).encode(), len(lines), np.zeros(2, np.int64)
     r, m, z = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.int16), np.empty(room, np.int16)
     k = lib.own_met(h, text, len(text), r.ctypes.data, m.ctypes.data, z.ctypes.data, room, seen.ctypes.data)
-    check(seen[0] == len(lines) and not seen[1] and ((r[:k, 29].astype(int) + 256 * r[:k, 28] - 8100) >> 6 == 1).all(), f"{len(lines):,} lines, {seen[1]} unreadable, give {k:,} rows")
+    check(seen[0] == len(lines) and not seen[1] and ((r[:k, 29].astype(int) + 256 * r[:k, 28].astype(int) - 8100) >> 6 == 1).all(), f"{len(lines):,} lines, {seen[1]} unreadable, give {k:,} rows")
     return {bytes(x[:24]): (bytes(y), bytes(x[30:32])) for x, y in zip(r[:k], m[:k])}
 
 
