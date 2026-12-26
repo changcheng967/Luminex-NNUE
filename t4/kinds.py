@@ -32,7 +32,8 @@ SETS = (("inside Stockfish's search", "sf-searchtree-moveidx/resolve/main/heldou
         ("two random moves", "nnue-candidate-data/resolve/main/games/two-random-moves-bt4.binpack", PART),
         ("second to fifth best quiet move", "nnue-candidate-data/resolve/main/moves/rank2-5-quiet-move.binpack", PART),
         ("one of the three best quiet moves", "sibling-groups-bt4/resolve/main/sibling-groups-3cand-quiet.0.binpack", PART),
-        ("Stockfish's games", "nnue-candidate-data/resolve/main/games/ltc-game-rows-bt4.binpack", PART))
+        ("inside a search of Stockfish's games", "nnue-candidate-data/resolve/main/tree/tree-nodes-ltc-roots.binpack", PART),
+        ("Leela's older games", "nnue-candidate-data/resolve/main/parents/old-game-rows-depth6-filtered.binpack", PART))
 LED = ("no move, the root", "first move", "moves 2 and 3", "moves 4 to 8", "move 9 and later", "null move", "ProbCut's move")
 
 

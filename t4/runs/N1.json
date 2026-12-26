@@ -1,0 +1,33 @@
+{
+  "like": "K0",
+  "name": "N1",
+  "what": "K0 with positions of further kinds beside those after a random move: after one of the three best quiet moves, two random moves, a random move and its best answer",
+  "more": [
+    "siblings",
+    "candidates"
+  ],
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.18,
+      "weight": 0.06,
+      "ring": 20000000,
+      "draws": 4
+    }
+  }
+}

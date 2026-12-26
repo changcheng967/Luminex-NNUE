@@ -21,10 +21,13 @@ source's share of the weight over its share of the rows, a game's record also 1 
 checks weigh nothing and are left out by the feeder.
 
 What a run file says beside the recipe: `start` is a network file, `over` being the size of its values over those that it had in training, or {"run": NAME}, the end of another run out
-of the store. As long as that one is not over, this one does nothing. `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the
-network does without, `small` a form of the small layers for experiments, see step.py. `go_on` false lets the chain end, a job that finds it does nothing. ring: places on the card for
-a source's records, draws: how often one is drawn before another takes its place, fill: the part of every ring that has to be full before the first step. choose: steps between two looks for the most used relation rows. look: steps between two
-readings of the held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves."""
+of the store. As long as that one is not over, this one does nothing. `go_on` false lets the chain end, a job that finds it does nothing. ring: places on the card for a source's records,
+draws: how often one is drawn before another takes its place, fill: the part of every ring that has to be full before the first step. choose: steps between two looks for the most used
+relation rows. look: steps between two readings of the held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time
+between two saves.
+
+What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the small
+layers for experiments, see step.py. `more` lists sets in feed.MORE that join the positions after a random move."""
 import argparse
 import glob
 import json
@@ -43,6 +46,7 @@ import heldout
 import net as files
 import store
 from feed import KINDS, SOURCES, Feed
+from feed import files as feed_files
 from ref import Reference
 from rings import Dry, Rings
 from state import held, load_state, network, read, save, state
@@ -52,7 +56,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "go_on", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small")
+MAY = ("without", "small", "more")
 
 
 class Broken(Exception):
@@ -141,7 +145,7 @@ class Job:
 
         def work():
             try:
-                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"])
+                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ())))
                 self.rings = Rings(feed.fill, {kind: (k, ring[kind], run["sources"][kind]["draws"]) for kind, (k, _) in self.shares.items()}, seed)
                 self.feed = feed
             except Exception as e:

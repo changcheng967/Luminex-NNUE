@@ -68,6 +68,11 @@ RING = {"games": 100e6, "sfm": 20e6, "sfe": 20e6, "rm": 20e6}                  #
 T91 = {"2025-11": 3906715062, "2025-12": 7666258506, "2026-01": 5051528565, "2026-02": 2439059849, "2026-03": 1316671715, "2026-04": 1119953825,
        "2026-05": 1571867246, "2026-06": 1446321586, "2026-07": 1526376947, "2026-08": 432909354, "2026-10": 334927808}
 T80 = {"2024-01": 9253615038, "2024-02": 8325815095, "2024-03": 10555979821, "2024-04": 14818926227, "2024-05": 10646987310, "2024-06": 9516044713}
+MORE = {   # further positions with Leela's values that may join those after a random move, each a row of its own: about 40 and 21 million
+    "siblings": (("sibling-groups-bt4", "sibling-groups-3cand-quiet.0.binpack", 1358376498),),   # after one of the three best quiet moves
+    "candidates": (("nnue-candidate-data", "parents/one-random-move-ltc-and-tree-parents.binpack", 252629380), ("nnue-candidate-data", "parents/random-move-then-best-reply.binpack", 127402714),
+                   ("nnue-candidate-data", "games/two-random-moves-bt4.binpack", 127042858), ("nnue-candidate-data", "moves/rank2-5-quiet-move.binpack", 117212968),
+                   ("nnue-candidate-data", "parents/old-game-rows-depth6-filtered.binpack", 113288964))}
 RANDOM = (615448796, 614437942, 615293076, 615135384, 639619588, 639658450, 639959418, 663480334)
 SEARCHED = [int(x) for x in """
 4206226852 4213514622 4218994274 4211848082 4175653984 4173622096 4216034178 4233816860 4219857772 4181462456 4582804784 4241728228 4200919256
@@ -116,8 +121,8 @@ GAMES3 = """
 """
 
 
-def files(site=SITE):
-    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter)"""
+def files(site=SITE, more=()):
+    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE"""
     out = []
 
     def add(source, name, dataset, path, size, end=None, sha256=""):
@@ -134,6 +139,9 @@ def files(site=SITE):
         add("searched", f"searched_{k:03d}", "xushawn/sf-searchtree-bt4", f"sf-searchtree-n200k.{k:03d}.relabel-BT4-tf13tune.binpack", size)
     for k, size in enumerate(RANDOM):
         add("random", f"random_{k:03d}", "xushawn/t80-randmove", f"t80-randmove.{k:03d}.relabel-BT4-tf13tune.binpack", size)
+    for name in more:
+        for k, (dataset, path, size) in enumerate(MORE[name]):
+            add("random", f"{name}_{k}", f"xushawn/{dataset}", path, size)
     return out
 
 
@@ -206,6 +214,7 @@ class Feed:
         lib = library()
         window, rate, ring = ({**a, **(b or {})} for a, b in ((MEMORY if folder is None else WINDOW, window), (RATE, rate), (RING, ring)))
         listed = files() if listed is None else listed
+        window["random"] = max(window["random"], 1.08 * sum(f[3] for f in listed if f[0] == "random")) if folder is not None else window["random"]
         if folder is not None:
             os.makedirs(folder, exist_ok=True)
             free, want = shutil.disk_usage(folder).free - 4e9, sum(window.values())

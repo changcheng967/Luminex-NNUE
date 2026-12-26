@@ -71,7 +71,7 @@ typedef u64 v4u __attribute__((vector_size(32), aligned(8), may_alias));   // th
 constexpr u64 FILE_A = 0x0101010101010101, FILE_H = FILE_A << 7, RANK = 0xFF, NIBBLES = 0x1111111111111111;
 constexpr u64 GOLD = 0x9E3779B97F4A7C15;   // the step of the splitmix64 generator (Steele, Lea and Flood 2014)
 constexpr int SKIP = 32002;                // the score of a position that its maker marks as one to leave out
-constexpr unsigned SEARCHED = 9999;        // the ply of a position from inside a search, which has no game and no result
+constexpr unsigned ALONE = 8000;           // plies from here on mark positions that have no game and no result: 9999 one from inside a search or off a game, 8000 and 8001 one of a group
 
 enum : unsigned { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NOBODY = 7, BLACK = 8 };   // a man is a type, and 8 for Black
 enum : unsigned { PLAIN, TWICE, PASSANT, CASTLE };                                    // a move, a pawn's double step, a capture en passant, castling
@@ -463,7 +463,7 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
         g.to = move ? 1ull << (move >> 2 & 63) : 0;
         g.score = unzip(be16(p + 26));
         g.planes = v4{t0, t1, t2, black};
-        out = enter<Every>(*R.odds, out, R.state, R.marked, g, (about & 0x3FFF) == SEARCHED ? white : white | 8 | result << 4);
+        out = enter<Every>(*R.odds, out, R.state, R.marked, g, (about & 0x3FFF) >= ALONE ? white : white | 8 | result << 4);
         R.raw += 1 + plies;
         p += 34;
         if (plies) {
