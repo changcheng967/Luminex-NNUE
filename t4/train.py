@@ -502,6 +502,8 @@ def main():
     if job.S.done == job.steps:
         job.finish()
         say(f"{job.name} is over after {job.steps:,} steps")
+        if store.TOKEN:   # its network is in the store, and its states serve only a run that begins where it ends
+            store.forget(job.name, keep=int(awaited(job.name)))
     job.close()
     return 0
 
