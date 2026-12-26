@@ -27,7 +27,7 @@
     },
     "any": {
       "rows": 0.12,
-      "weight": 0.12,
+      "weight": 0.135,
       "ring": 6000000,
       "draws": 2,
       "one": true

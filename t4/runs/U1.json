@@ -1,7 +1,7 @@
 {
   "like": "K0",
   "name": "U1",
-  "what": "K0 with positions behind any quiet move of Leela's games as a source of their own. Such a move betters nothing, so what the position was worth before it is a bound for what comes behind it",
+  "what": "K0 with positions behind any quiet move of Leela's games as a source of their own. No move betters a position, so what it was worth before is a bound for what comes behind it",
   "sources": {
     "games": {
       "ring": 100000000,
@@ -26,8 +26,8 @@
       "draws": 4
     },
     "any": {
-      "rows": 0.06,
-      "weight": 0.06,
+      "rows": 0.12,
+      "weight": 0.2,
       "ring": 6000000,
       "draws": 2
     }

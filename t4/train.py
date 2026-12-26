@@ -213,7 +213,7 @@ class Job:
         """What a record's own weight is multiplied by, for every row of a batch"""
         n, rows = self.run["positions"], []
         for kind, (k, part) in self.shares.items():
-            rows.append((kind, k, part, part * n / k * self.feed.share(kind)))
+            rows.append((kind, k, part, part * n / k * self.feed.share(kind) * (GROUP if self.run["sources"][kind].get("one") else 1)))
         say("[rows] " + ", ".join(f"{kind} {k:,} rows ({k / n:.1%}) with {part:.1%} of the weight, {each:.3f} each" for kind, k, part, each in rows) + f", times the record's own. {self.feed.share('games'):.4f} of the games stay")
         return torch.cat([torch.full((k,), each, dtype=torch.float32, device=self.S.dev) for _, k, _, each in rows])
 
