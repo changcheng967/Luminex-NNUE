@@ -1,7 +1,7 @@
 """Lets Leela's network score positions that no public set holds, and puts them into the project's store, where the trainer finds them.
 
     python t4/score.py NAME [--minutes M] [--rows N]            one quiet move off Leela's games
-    python t4/score.py NAME --own [--minutes M]                 out of the engine's own test games
+    python t4/score.py NAME --own [--card K OF] [--minutes M]   out of the engine's own test games
 
 FROM LEELA'S GAMES. A job takes stretches of 16 MB from random places of her games of all years. offpath.cpp picks one position of 64 there, makes a quiet move by chance and keeps what is
 quiet behind it. leela.py gives each its value and the best answer. What a game's own label said is not used, so the older games are as good as the newer ones here, although their labels are
@@ -9,7 +9,7 @@ not. The held-out part of January 2026 is never read, see feed.py.
 
 FROM OUR OWN GAMES, which our server has in public, one file for each test. own.cpp takes the positions of the kinds in which our network errs more than Stockfish's (kings on opposite wings, a
 king without pawns before him, a pawn far ahead, locked pawns, all with more than twelve men), a part of the other middlegames and few of the rest, and one quiet move off a third of them. A
-unit of work is a test's file or a part of a large one, and a job takes the first ones that the store does not have.
+unit of work is a test's file or a part of a large one, and a job takes the first ones that the store does not have. Of several cards each has units of its own.
 
 The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9999, Leela's value as the score and her best move. Rows out of
 our own games have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
@@ -125,12 +125,12 @@ def pgns(test, k=0, parts=1):
 class Own:
     """Rows of our own games. Between two units comes None"""
 
-    def __init__(self, name, seed):
+    def __init__(self, name, seed, card=(0, 1)):
         done = {s for s, _ in store.steps(name)}
-        parts = {t: -(-size // PART) for t, size in TESTS.items() if size}
-        self.units = [(1000 * t + k, t, k, n) for t, n in parts.items() for k in range(n) if 1000 * t + k not in done]
+        every = [(1000 * t + k, t, k, n) for t, size in TESTS.items() for n in (-(-size // PART),) for k in range(n)][card[0]::card[1]]
+        self.units = [u for u in every if u[0] not in done]
         self.seed, self.ready, self.over = seed, queue.Queue(8), False
-        print(f"[score] {len(self.units)} units of {sum(parts.values())} are left", flush=True)
+        print(f"[score] {len(self.units)} units of {len(every)} are left", flush=True)
         threading.Thread(target=self.work, daemon=True).start()
 
     def work(self):
@@ -193,11 +193,12 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("name")
     a.add_argument("--own", action="store_true")
+    a.add_argument("--card", type=int, nargs=2, default=(0, 1))
     a.add_argument("--minutes", type=float, default=168)
     a.add_argument("--rows", type=int, default=10 ** 12)
     a = a.parse_args()
     until, job = store.began() + 60 * a.minutes, int(os.environ.get("CI_JOB_ID", 0))
-    source = Own(a.name, job) if a.own else Games(job)
+    source = Own(a.name, job, a.card) if a.own else Games(job)
     judge = leela.Judge(leela.fetch(tempfile.gettempdir()))
     folder = tempfile.mkdtemp()
     out, part, done, t0, change = File(folder), 0, 0, None, 0.0
