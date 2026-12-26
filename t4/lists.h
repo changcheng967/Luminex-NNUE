@@ -48,12 +48,13 @@ struct Tables {            // the same for all blocks, copied into shared memory
     u8 jump[64][8];        // a knight's jumps as places in Work::man, 0 for none
 };
 
-struct Work {              // a warp's
+struct __align__(16) Work {   // a warp's
     u32 man[66];           // by square + 1, 0 where nobody stands
     u32 knight[4], unused[2];
     uint2 pair[PAIRS + 5];
     u8 square[64];         // of the men in their order, the second half is never used
 };
+static_assert(sizeof(Tables) == 3328 && sizeof(Work) % 16 == 0, "lists.py lays the tables out so, and the workspace is cleared in pieces of 16 bytes");
 
 DEV int imin(int a, int b) { return a < b ? a : b; }
 DEV int imax(int a, int b) { return a > b ? a : b; }
@@ -121,8 +122,8 @@ DEV u32 file_kind(u32 own, u32 other, int f) {   // what the pawns do on one of 
 // uses [slots][96]: its rows of the relation table in four parts. First those with a place below HOT as places in a tile, ordered by parity as in lists, then those with a
 // place below MID and those with one below 65536, by their place, then the others by their place less 65536. Zeros fill up the first three to a multiple of four.
 // counts [slots]: where the four parts end, a byte each.
-extern "C" __global__ __launch_bounds__(WARPS * 32, 2) void make_lists(const u32* rec, const int* view_slot, const u32* small, const u32* codes, const u16* moves, const uint2* book, u16* lists,
-                                                                       u16* uses, u32* counts, int n) {
+extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(const u32* rec, const int* view_slot, const u32* small, const u32* codes, const u16* moves,
+                                                                                const uint2* book, u16* lists, u16* uses, u32* counts, int n) {
     __shared__ Tables table;
     __shared__ Work room[WARPS];
     __shared__ u32 taken;
@@ -228,7 +229,7 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 2) void make_lists(const u32
         const int item = lane & 7;
         const bool v = lane & 8;
         const int m = v ? mb : mw;
-        const u32 order = v ? 0x00010203u : 0x03020100u;   // Black counts the ranks from the other end
+        const u32 order = v ? 0x0123u : 0x3210u;   // Black counts the ranks from the other end
         const int shift = 8 + (m ? 5 - item : item);
         u32 a = three_files(__byte_perm(v ? bh : wl, 0u, order), __byte_perm(v ? bl : wh, 0u, order), shift & 31);
         u32 b = three_files(__byte_perm(v ? wh : bl, 0u, order), __byte_perm(v ? wl : bh, 0u, order), shift & 31);

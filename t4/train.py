@@ -25,6 +25,7 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -97,6 +98,16 @@ def base(run, folder):
         run = read_run(file_of(run["start"]["run"]))
     s = run["start"]
     return files.scale(files.read(files.fetch(folder, s["url"], s["sha256"])), 1 / s["over"])
+
+
+def card():
+    """Its clock, power, heat and memory now. The 70 watts and the heat hold the clock down, so a step's time follows them"""
+    ask = "clocks.sm,power.draw,temperature.gpu,memory.used"
+    try:
+        got = subprocess.run(["nvidia-smi", f"--query-gpu={ask}", "--format=csv,noheader"], capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        got = type(e).__name__
+    return got
 
 
 class Job:
@@ -236,6 +247,7 @@ class Job:
             self.last[tag] = r["loss"]
         if self.feed and self.S.done:
             print(self.feed, flush=True)
+            say("the card: " + card())
         for tag, x in self.last.items():
             limit = self.run["worst"] * self.first[tag] if self.first else math.inf
             if not x < limit:
@@ -352,7 +364,7 @@ def compare(job):
     if exact:
         check(near == 0, "the engine's file has the trainer's own losses to the last digit: " + ", ".join(f"{tag} {engine[tag]['loss']!r} and {trained[tag]['loss']!r}" for tag in trained))
         worse = {tag: trained[tag]["loss"] / job.first[tag] - 1 for tag in trained}
-        check(max(worse.values()) < 0.02, "and these losses are no worse than the start's in the same arithmetic but for a little: " + ", ".join(f"{tag} {x:+.2%}" for tag, x in worse.items()))
+        check(sum(worse.values()) < 0.02, "and these losses together are no worse than the start's in the same arithmetic but for a little: " + ", ".join(f"{tag} {x:+.2%}" for tag, x in worse.items()))
     else:
         check(near < 0.05, f"the engine's file has the trained losses to {near:.2%}. Its readouts are rounded to int8, which they were not trained for")
 

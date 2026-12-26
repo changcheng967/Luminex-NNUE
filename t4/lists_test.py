@@ -131,7 +131,8 @@ for tag, rec, p in (("TREE", sets["TREE"], place), ("DISJOINT", sets["DISJOINT"]
     before = seen.clone()
     off = [compare(rec[i:i + N].contiguous(), p) for i in range(0, len(rec), N)]
     text = ", ".join(f"{k} {v:,}" for k, v in zip(FAMILIES, (seen - before).tolist()))
-    check(tag, not any(map(sum, off)), f"{sum(a for a, _ in off):,} board lists and {sum(b for _, b in off):,} relation lists of {2 * len(rec):,} views differ. Rows compared: {text}")
+    check(tag, not any(map(sum, off)), f"{sum(a for a, _ in off):,} board lists and {sum(b for _, b in off):,} relation lists of {2 * len(rec):,} views differ. "
+          f"Rows compared: {text}")
 check("every family of rows came up", int(seen.min()) > 1000 and int((knights > 4).sum()) > 1000, f"the rarest {int(seen.min()):,} times")
 del boards
 
@@ -143,8 +144,8 @@ try:
     batches["a training batch"] = sample.batch(N)
 except Exception as e:   # needs a compiler for the feeder and the network
     print(f"no training batch: {type(e).__name__}: {e}")
-STAGES = (("the men", "the board table's rows"), ("the board's lists", "pairs of men"), ("pairs", "both sides' pawns"), ("pawns and sums", "keys: lanes"), ("keys", "the book"), ("the book", "passed pawns"),
-          ("passed pawns", "the relation table's rows"), ("the relation lists", None))
+STAGES = (("the men", "the board table's rows"), ("the board's lists", "pairs of men"), ("pairs", "both sides' pawns"), ("pawns and sums", "keys: lanes"), ("keys", "the book"),
+          ("the book", "passed pawns"), ("passed pawns", "the relation table's rows"), ("the relation lists", None))
 SOURCE = open(os.path.join(HERE, "lists.h"), encoding="utf-8").read()
 
 
