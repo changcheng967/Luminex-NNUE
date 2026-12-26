@@ -20,10 +20,10 @@ def unit(x):
 
 
 class Small(Tail):
-    def __init__(self, form, dev="cuda"):
+    def __init__(self, form, dev="cuda", inputs=2048):
         self.sides, self.sums = FORMS[form]
         self.dev, self.engine, self.k = dev, False, f"small layers in the form '{form}'"
-        self.zeros(self.sides, self.sums)
+        self.zeros(inputs, self.sides, self.sums)
 
     def load(self, d):
         W3, b3 = (torch.as_tensor(d[k]).to(self.dev, torch.float32) for k in ("W3", "b3"))

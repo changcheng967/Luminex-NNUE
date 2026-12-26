@@ -1,0 +1,9 @@
+{
+  "like": "V2",
+  "name": "Z0",
+  "what": "200,000 steps from nothing in V8's shape, the control for shapes that no trained network has",
+  "steps": 200000,
+  "eps": 1e-8,
+  "drawn": true,
+  "warm": 1000
+}

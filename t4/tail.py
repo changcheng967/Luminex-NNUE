@@ -23,23 +23,23 @@ def whole(w):
 class Tail:
     """W2 [8, 8, 2048], b2, W3 [8, 32, 8], b3, Wo [8, 32], bo, the draw head (draw [8, 2048], draw_b, draw_p [8]) and the first layer's bias [1024], all fp32.
     engine: the kernel computes with whole() of the weights as the engine does, and then the zs that run() gets must be sums with whole(W2)'s numbers too. The optimizer moves the
-    fp32 weights all the same, with the gradient of what the whole numbers stand for. decided: (centipawns, share), see DECIDED in tail.h."""
+    fp32 weights all the same, with the gradient of what the whole numbers stand for. decided: (centipawns, share), see DECIDED in tail.h. inputs: how many numbers the second layer reads."""
 
     NAMES = ("W2", "W3", "Wo", "b2", "b3", "bo", "draw", "draw_b", "draw_p", "bias")
 
-    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None):
+    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048):
         self.dev, self.engine = dev, engine
         defines = dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS)
         if decided:
             defines.update(DECIDED=decided[0], LESS=f"{decided[1]}f")
         self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), defines, "tail.h")
         self.k = self.mod.kernel("tail", 4 * B * (2 * TAUGHT + FEW + 32 * FEW + (L3 + L2 + 1 if engine else 0)), "shared")
-        self.zeros()
+        self.zeros(inputs)
 
-    def zeros(self, sides=1, sums=1):   # smalls.py has forms with more of both
+    def zeros(self, inputs, sides=1, sums=1):   # smalls.py has forms with more of the last two
         z = lambda *s: torch.zeros(s, dtype=torch.float32, device=self.dev)   # noqa: E731
-        self.W2, self.b2, self.W3, self.b3, self.Wo, self.bo = z(B, L2, 2048), z(B, L2), z(B, L3 * sums, L2 * sides), z(B, L3 * sums), z(B, L3), z(B)
-        self.draw, self.draw_b, self.draw_p, self.bias = z(B, 2048), z(B), z(B), z(1024)
+        self.W2, self.b2, self.W3, self.b3, self.Wo, self.bo = z(B, L2, inputs), z(B, L2), z(B, L3 * sums, L2 * sides), z(B, L3 * sums), z(B, L3), z(B)
+        self.draw, self.draw_b, self.draw_p, self.bias = z(B, inputs), z(B), z(B), z(1024)
 
     def pack(self):
         """The kernel's numbers in tail.h's order"""

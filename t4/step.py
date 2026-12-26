@@ -9,7 +9,8 @@ the numbers that net.write() puts into the file. Both tables are rounded once an
 gradients pass it as if it were not there.
 
 Step(net, 131072, without=("pairs",)) leaves families of relation rows out, by their names in rows.FAMILIES: no view has them and their weights are nought. small names a form of the small layers
-that smalls.py knows, for experiments: such a network has no file for the engine yet. decided is Tail's, a loss that cares less for positions that are won or lost anyway."""
+that smalls.py knows, for experiments: such a network has no file for the engine yet. decided is Tail's, a loss that cares less for positions that are won or lost anyway. gated is
+Board's: the second layer reads products of a value and a gate, for a network that net.gated() has made."""
 import math
 import os
 
@@ -49,12 +50,14 @@ def both_tables(hi, lo, rhi, rlo):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, gated=False):
         self.N, self.dev, self.timer, self.engine = positions, dev, Timer(), engine
         self.timer.on = False
         rows = Rows(net.pawn, net.baln, dev)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board, self.tail = Board(positions, dev, out=0, options=STILL) if engine else Board(positions, dev), Small(small, dev) if small else Tail(dev, steps127, engine, decided)
+        self.board = Board(positions, dev, out=0, options=STILL) if engine else Board(positions, dev, gated=gated)
+        inputs = 2 * len(self.board.read)
+        self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs)
         S = self.board.slots
         self.rows, self.lists, self.relation = rows, Lists(rows, S), Pairs(S, self.timer)
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
@@ -187,11 +190,11 @@ class Step:
                 self.board.scales(gz, (rec[:, 27].long() - 1) >> 2)
             self.fresh = False
         with T("backward"):
-            lazy = self.done >= FULL and not self.engine and not self.warm
+            lazy = self.done >= max(FULL, self.warm) and not self.engine   # catch_up() knows the rate of the cosine alone
             dw2, dbias = self.board.backward(o, self.lists.lists, gz, o.view_slot.view(2, n), rate, *how, root, seed * 1000003 + t, self.done, lazy)
             self.behind = self.behind or lazy
         if not self.engine:
-            self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[:256], rate * self.rel_mult, *how, root, seed * 1000003 + t)
+            self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[self.board.shared], rate * self.rel_mult, *how, root, seed * 1000003 + t)
         with T("small layers"):
             self.tail.set_grads(grads, dw2, dbias)
             for g, b in zip(self.opt.param_groups, self.base):

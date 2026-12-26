@@ -42,50 +42,62 @@ share = lambda k: float(top[:k].sum() / top.sum())   # noqa: E731
 print("share of the uses by the most used relation rows: " + ", ".join(f"{k} {share(k):.1%}" for k in (256, 1015, 32767, 65535)) + f" | {float(top.sum() / 2 / N):.1f} a view, {int((top == 0).sum())} rows without any. "
       f"Over the tensor cores go {float(S.board.sets.float().mean() * 8):.0f} rows of a block on average")
 
-R = Reference(net)
 few = rec[:20000]
-v, want = S.values(few), R.values(few)
-off = (v - want).abs()
-check("values", float(off.max()) < 3 and float(want.abs().mean()) > 50, f"largest difference {float(off.max()):.3f} centipawns, mean {float(off.mean()):.4f}")
+w = torch.rand(len(few), device="cuda") + 0.5
+
+
+def compare(S, net, least=50, tag=""):
+    """The values of a few positions and one step's gradients against the reference. least: how far the values are from nought in the mean, so that a dead network does not pass"""
+    R, n, read = Reference(net), len(few), len(S.board.read)
+    v, want = S.values(few), R.values(few)
+    off = (v - want).abs()
+    size = float(want.abs().mean())
+    check(tag + "values", float(off.max()) < 3 and size > least, f"largest difference {float(off.max()):.3f} centipawns, mean {float(off.mean()):.4f}, their own size {size:.0f}")
+    S.schedule(lr=4.4e-4, steps=1000)
+    loss, g = R.grads(few, w)
+    r, o, (gz, value, l1, l2, small) = S.forward(few, w)
+    check(tag + "loss", abs(float(l1.sum() + l2.sum()) / loss - 1) < 1e-4, f"{float(l1.sum() + l2.sum()):.9f} and {loss:.9f}")
+    check(tag + "dL/dz", near(gz, g["z"]) < 1e-2, f"{near(gz, g['z']):.1e}")
+    for k, k2 in dict(b2="b2", W3="W3", b3="b3", Wo="Wo", bo="bo", draw_b="bd", draw_p="pd").items():
+        check(f"{tag}gradient of {k}", near(small[k], g[k2]) < 3e-3, f"{near(small[k], g[k2]):.1e}")
+    w0, _ = S.tables()
+    S.board.scales(gz, (few[:, 27].long() - 1) >> 2)
+    rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
+    dw2, dbias = S.board.backward(o, S.lists.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99)
+    W2 = torch.cat((dw2[:8], dw2[8:]), 1)
+    check(tag + "gradient of W2", W2.shape == (8, 2 * read, 9) and near(W2[:, :, :8].transpose(1, 2), g["W2"]) < 1e-2, f"{near(W2[:, :, :8].transpose(1, 2), g['W2']):.1e}")
+    check(tag + "gradient of the draw head", near(W2[:, :, 8], g["Wd"]) < 1e-2, f"{near(W2[:, :, 8], g['Wd']):.1e}")
+    check(tag + "gradient of the bias", near(dbias, g["x"].sum(0)) < 3e-2, f"{near(dbias, g['x'].sum(0)):.1e}")
+    low = lambda p: ((p & 0xFFFF) ^ 0x8000) - 0x8000   # noqa: E731
+    gx = torch.stack((low(S.board.gx), (S.board.gx - low(S.board.gx)) >> 16), -1).flatten(2)[:, o.view_slot.long()].transpose(0, 1).reshape(2 * n, 256).float() * S.board.gain[S.board.shared]
+    check(tag + "the relation table's lanes", near(gx, g["x"][:, S.board.shared]) < 0.1, f"{near(gx, g['x'][:, S.board.shared]):.1e}, the rounding's own noise")
+    rows = R.rows(few)[0]
+    G = torch.zeros((BLOCKS * ROWS + 1, LANES), device="cuda")
+    for j in range(32):
+        G.index_add_(0, torch.where(rows[:, j] < 0, BLOCKS * ROWS, rows[:, j]).long(), g["x"])
+    G = G[:-1]
+    w1, _ = S.tables()
+    moved = (w0 - w1).float() / 2 ** 27
+    m, v2 = (1 - BETAS[0]) * G, (1 - BETAS[1]) * G * G
+    step = m * rate / (v2.sqrt() * root + EPS)
+    mo = S.board.mo.view(BLOCKS, 32, ROWS, 16).transpose(1, 2).reshape(BLOCKS * ROWS, 512)
+    mo = (torch.stack((mo & 0xFFFF, (mo >> 16) & 0xFFFF), -1).flatten(1) << 16).view(torch.float32)
+    used = float((G != 0).float().mean())
+    check(tag + "the table's gradient", near(mo, m) < 0.08 and used > 0.2, f"{near(mo, m):.1e}, the rounding's own noise. {used:.0%} of the weights have one")
+    big = torch.topk(G.abs().view(-1), 250000).indices
+    moved, step = moved.view(-1)[big], step.view(-1)[big]
+    check(tag + "the table's step", near(moved, step) < 0.03, f"{near(moved, step):.1e} for the {len(big)} largest gradients")
+
+
 for tag, part in sets.items():
     r = heldout.measure(part, S.values(part))
     print(heldout.text(tag, r), flush=True)
-
-w = torch.rand(len(few), device="cuda") + 0.5
-S.schedule(lr=4.4e-4, steps=1000)
-loss, g = R.grads(few, w)
-r, o, (gz, value, l1, l2, small) = S.forward(few, w)
-check("loss", abs(float(l1.sum() + l2.sum()) / loss - 1) < 1e-4, f"{float(l1.sum() + l2.sum()):.9f} and {loss:.9f}")
-check("dL/dz", near(gz, g["z"]) < 1e-2, f"{near(gz, g['z']):.1e}")
-names = dict(b2="b2", W3="W3", b3="b3", Wo="Wo", bo="bo", draw_b="bd", draw_p="pd")
-for k, k2 in names.items():
-    check(f"gradient of {k}", near(small[k], g[k2]) < 3e-3, f"{near(small[k], g[k2]):.1e}")
-n = len(few)
-w0, r0 = S.tables()
-S.board.scales(gz, (few[:, 27].long() - 1) >> 2)
-rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
-dw2, dbias = S.board.backward(o, S.lists.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99)
-W2 = torch.cat((dw2[:8], dw2[8:]), 1)
-check("gradient of W2", near(W2[:, :, :8].transpose(1, 2), g["W2"]) < 1e-2, f"{near(W2[:, :, :8].transpose(1, 2), g['W2']):.1e}")
-check("gradient of the draw head", near(W2[:, :, 8], g["Wd"]) < 1e-2, f"{near(W2[:, :, 8], g['Wd']):.1e}")
-check("gradient of the bias", near(dbias, g["x"].sum(0)) < 3e-2, f"{near(dbias, g['x'].sum(0)):.1e}")
-low = lambda p: ((p & 0xFFFF) ^ 0x8000) - 0x8000   # noqa: E731
-gx = torch.stack((low(S.board.gx), (S.board.gx - low(S.board.gx)) >> 16), -1).flatten(2)[:, o.view_slot.long()].transpose(0, 1).reshape(2 * n, 256).float() * S.board.gain[:256]
-check("the relation table's lanes", near(gx, g["x"][:, :256]) < 0.1, f"{near(gx, g['x'][:, :256]):.1e}, the rounding's own noise")
-rows = R.rows(few)[0]
-G = torch.zeros((BLOCKS * ROWS + 1, LANES), device="cuda")
-for j in range(32):
-    G.index_add_(0, torch.where(rows[:, j] < 0, BLOCKS * ROWS, rows[:, j]).long(), g["x"])
-G = G[:-1]
-w1, _ = S.tables()
-moved = (w0 - w1).float() / 2 ** 27
-m, v2 = (1 - BETAS[0]) * G, (1 - BETAS[1]) * G * G
-step = m * rate / (v2.sqrt() * root + EPS)
-mo = S.board.mo.view(BLOCKS, 32, ROWS, 16).transpose(1, 2).reshape(BLOCKS * ROWS, 512)
-mo = (torch.stack((mo & 0xFFFF, (mo >> 16) & 0xFFFF), -1).flatten(1) << 16).view(torch.float32)
-check("the table's gradient", near(mo, m) < 0.08 and float((G != 0).float().mean()) > 0.2, f"{near(mo, m):.1e}, the rounding's own noise. {float((G != 0).float().mean()):.0%} of the weights have one")
-big = G.abs() > 2e-6
-check("the table's step", near(moved[big], step[big]) < 0.03 and int(big.sum()) > 10000, f"{near(moved[big], step[big]):.1e} for the {int(big.sum())} largest gradients")
+compare(S, net)
+start = files.gated(net)   # products of two lanes: the start of such a run, whose small layers are drawn at random
+pairs = Step(start, N, gated=True)
+pairs.choose(rec)
+compare(pairs, start, 3, "gated, ")
+del pairs
 
 # the forms of smalls.py begin where the network stands, and what they share with it has the same gradient
 wn, kn = S.shares(few, w)
@@ -115,18 +127,18 @@ check("a family left out", float((a - b).abs().max()) < 1e-3 and float((a - S.va
 del P, T, a, b, got, by_hand
 
 batch = sample.batch(N)
-S = Step(net, N)
-S.choose(batch)
-S.schedule(lr=1e-5, steps=100000)
 one = torch.ones(N, device="cuda")
-for i in range(264):   # from step 200 on the rows that a batch does not use wait
-    S.timer.on = i >= 224
-    with S.timer("a step"):
-        l = S.train(batch, one)
-    if i in (0, 30, 263):
-        print(f"step {i}: loss {float(l):.6f}")
-t = S.timer.report()
-print("milliseconds on a training batch: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
+for name, S in (("a training batch", Step(net, N)), ("it with gated products", Step(start, N, gated=True))):
+    S.choose(batch)
+    S.schedule(lr=1e-5, steps=100000)
+    for i in range(264):   # from step 200 on the rows that a batch does not use wait
+        S.timer.on = i >= 224
+        with S.timer("a step"):
+            l = S.train(batch, one)
+        if i in (0, 30, 263):
+            print(f"step {i}: loss {float(l):.6f}")
+    t = S.timer.report()
+    print(f"milliseconds on {name}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
 for form in FORMS:
     S = Step(net, N, small=form)
     S.choose(batch)

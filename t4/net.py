@@ -190,6 +190,34 @@ def rounded(net):
     return new
 
 
+def fresh(net, inputs, seed):
+    """Draws everything behind the first layer anew, for a second layer that reads so many numbers"""
+    gen = torch.Generator().manual_seed(seed)
+    even = lambda *shape: (torch.rand(shape, generator=gen) * 2 - 1) / math.sqrt(shape[-1])   # noqa: E731
+    net.W2, net.b2 = even(BUCKETS, L2, inputs), torch.full((BUCKETS, L2), 0.4)
+    net.W3, net.b3 = even(BUCKETS, L3, L2), torch.full((BUCKETS, L3), 0.3)
+    net.Wo, net.bo, net.kept = even(BUCKETS, L3), torch.zeros(BUCKETS), {}
+    net.Wd, net.bd, net.pd = torch.zeros(BUCKETS, inputs), torch.zeros(BUCKETS), torch.zeros(BUCKETS)
+    return net
+
+
+def gated(net, seed=1):
+    """A network whose second layer reads products of a value and a gate, for a training run to begin with. The first layer is the given one's: its 256 lanes with relation rows become the values
+    of the first sixteen tiles of 32, the others their gates and the rest in order. No lane of it was made to be multiplied with another, so everything behind it is drawn anew. No file for it yet"""
+    new, tile, at = copy.copy(net), torch.arange(L1) // 32, torch.arange(L1) % 32
+    order = torch.where(tile < 16, torch.where(at < 16, 0, LANES) + 16 * tile + at % 16, torch.arange(L1))
+    new.board, new.bias = net.board[:, order], net.bias[order]
+    return fresh(new, L1, seed)
+
+
+def drawn(net, seed=1, products=False):
+    """A network that knows nothing yet: the board table drawn at random, the relation table and the first layer's bias at nought. The given one lends its vocabularies. products: the form of gated()"""
+    new = copy.copy(net)
+    new.board = torch.randn(BOARD_ROWS, L1, generator=torch.Generator().manual_seed(seed)) * 0.2
+    new.bias, new.rel = torch.zeros(L1), torch.zeros(net.rel.shape)
+    return fresh(new, L1 if products else 2 * L1, seed + 1)
+
+
 def count(*n):
     return struct.pack(f"<{len(n)}i", *n)
 

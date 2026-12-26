@@ -32,6 +32,7 @@ import torch.nn.functional as F
 
 import heldout
 import net as N
+from board import values
 from rows import Rows
 
 DRAW = 1e-3   # the draw head's share of the loss
@@ -74,6 +75,14 @@ def one_rounding(product, factor, bias):
     return (product.float().double() * factor.double() + bias.double()).float()
 
 
+def gated_products(x):
+    """The second layer's inputs of a network with gates, [n, 512] numbers from -64 to 64 in whole steps, rounded down, from the lanes [n, 1024]: of each 32 the first 16, cut off at -1 and 1, times
+    the other 16, cut off at 0 and 1"""
+    v, g = x.view(-1, 32, 2, 16).unbind(2)
+    p = (v.clamp(-1, 1) * g.clamp(0, 1) * 64).reshape(len(x), -1)
+    return through(p, p.detach().floor())
+
+
 def bag(table, rows, count):
     """The first count [m] rows of rows [m, S] of a table added up for each of the m views"""
     count = count.long()
@@ -110,6 +119,8 @@ class Reference:
             self.whole[name], self.scales[name] = q.to(device).float(), s.to(device)
             self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(127))).to(device)
         self.rows = rows or Rows(net.pawn, net.baln, device)
+        self.gated = net.W2.shape[-1] == N.L1
+        self.shared = values(16, device) if self.gated else torch.arange(N.LANES, device=device)
 
     def lanes(self, rec, rounding="float"):
         board, rel, cnt, _ = self.rows(rec)
@@ -117,7 +128,7 @@ class Reference:
         x = bag(table, board, men) if rounding != "bf16" else bf16(bag(bf16(table), board, men))
         r = bag(self.rel, rel, cnt).clamp(-511 / 128, 511 / 128)
         x = x + self.bias
-        x[:, :N.LANES] += r
+        x[:, self.shared] += r
         return x
 
     def eight(self, name, P):
@@ -129,20 +140,20 @@ class Reference:
         P, n = P or self.P, len(rec)
         white, bucket = (rec[:, 26] & 1).bool(), ((rec[:, 27].long() - 1) >> 2).repeat(2)
         half = torch.cat((~white, white)).long()   # 0 for the side to move's view
-        h = steps(x)
+        h, most, each = (gated_products(x), 64, N.L1 // 2) if self.gated else (steps(x), 127, N.L1)
         if rounding == "engine":
             h, W2, Wd = h.double(), self.eight("W2", P), P["Wd"].double() / 127
         elif rounding == "bf16":
             h, W2, Wd = bf16(h / 127), bf16(P["W2"]), P["Wd"]
         else:
-            h, W2, Wd = h / 127, P["W2"], P["Wd"]
+            h, W2, Wd = h / most, P["W2"], P["Wd"]
         W = torch.cat((W2, Wd[:, None]), 1)   # [8, 9, 2048]
         out = h.new_zeros(2 * n, W.shape[1])
         for b in range(N.BUCKETS):
             for s in (0, 1):
                 m = ((bucket == b) & (half == s)).nonzero().view(-1)
                 if len(m):
-                    out = out.index_put((m,), h[m] @ W[b, :, s * N.L1:(s + 1) * N.L1].T)
+                    out = out.index_put((m,), h[m] @ W[b, :, s * each:(s + 1) * each].T)
         return out
 
     def tail(self, zs, rec, rounding="float", P=None):
