@@ -198,9 +198,9 @@ class Step:
         return float((self.board.roots()[o.view_slot.long()].view(-1, TILES, 4, 8)[:, :, 3] > 0).float().mean())   # in steps of 1/255. A gate counts from 1/256 on
 
     # ---- training
-    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS):
+    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS, muon=False):
         self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm, self.betas, self.eps = lr, steps, tail, relation, done, warm, tuple(betas), eps
-        self.opt = self.tail.optimizer(lr, tail, decay, self.betas, eps)
+        self.opt = self.tail.optimizer(lr, tail, decay, self.betas, eps, muon)
         if self.quick:
             q = self.quick
             self.opt.add_param_group(dict(params=[q.W3, q.Wo], lr=lr * tail, weight_decay=decay))

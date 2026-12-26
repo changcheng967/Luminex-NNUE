@@ -21,6 +21,33 @@ def whole(w):
     return torch.round(w * s.unsqueeze(-1)).clamp(-127, 127), s, (s * 127.0).reciprocal()
 
 
+class Muon(torch.optim.AdamW):
+    """AdamW for all but the weights `turned`, stacks of matrices. Those follow their momentum with its singular values made nearly equal, so the small directions of a gradient move them as far as the
+    large ones do. Muon (Jordan and others 2024) with the scale of Liu and others 2025, whose five rounds by Newton and Schulz these are"""
+
+    def __init__(self, groups, turned, **how):
+        super().__init__(groups, **how)
+        self.turned = turned
+
+    @torch.no_grad()
+    def step(self):
+        for group in self.param_groups:
+            for p in group["params"]:
+                if not any(p is t for t in self.turned):
+                    continue
+                m = self.state[p].setdefault("turned", torch.zeros_like(p)).mul_(0.95).add_(p.grad)
+                x = 0.95 * m + p.grad   # Nesterov's look ahead
+                x = x if x.shape[-2] <= x.shape[-1] else x.mT
+                x = x / x.square().sum((-2, -1), keepdim=True).sqrt().clamp(min=1e-30)
+                for _ in range(5):
+                    s = x @ x.mT
+                    x = 3.4445 * x - 4.7750 * (s @ x) + 2.0315 * (s @ (s @ x))
+                x = x if x.shape == p.shape else x.mT
+                p.mul_(1.0 - group["lr"] * group["weight_decay"]).sub_(x, alpha=0.2 * max(p.shape[-2:]) ** 0.5 * group["lr"])
+                p.grad = None
+        super().step()
+
+
 class Tail:
     """W2 [8, 8, 2048], b2, W3 [8, 32, 8], b3, Wo [8, 32], bo, the draw head (draw [8, 2048], draw_b, draw_p [8]) and the first layer's bias [1024], all fp32.
     engine: the kernel computes with whole() of the weights as the engine does, and then the zs that run() gets must be sums with whole(W2)'s numbers too. The optimizer moves the
@@ -69,11 +96,12 @@ class Tail:
         g = dict(W3=units[:, :L2].transpose(1, 2), b3=units[:, L2], Wo=units[:, L2 + 1], bo=single[:, 0], b2=single[:, 1:1 + L2], draw_b=single[:, 1 + L2], draw_p=single[:, 2 + L2])
         return gz, value, loss, loss2, {k: v.contiguous() for k, v in g.items()}
 
-    def optimizer(self, lr, tail=1.0, decay=1e-2, betas=(0.9, 0.999), eps=2e-7):
-        """AdamW with amsgrad in the groups of this trainer's older versions: decay on the small layers' weights alone, the biases at the full rate."""
+    def optimizer(self, lr, tail=1.0, decay=1e-2, betas=(0.9, 0.999), eps=2e-7, muon=False):
+        """AdamW with amsgrad in the groups of this trainer's older versions: decay on the small layers' weights alone, the biases at the full rate. muon: W2 and W3 go by Muon"""
         groups = [dict(params=[self.bias], lr=lr, weight_decay=0.0), dict(params=[self.W2, self.W3, self.Wo], lr=lr * tail, weight_decay=decay),
                   dict(params=[self.b2, self.b3, self.bo], lr=lr, weight_decay=0.0), dict(params=[self.draw, self.draw_b, self.draw_p], lr=lr * tail, weight_decay=0.0)]
-        return torch.optim.AdamW(groups, lr=lr, betas=betas, eps=eps, amsgrad=True, fused=True)
+        how = dict(lr=lr, betas=betas, eps=eps, amsgrad=True, fused=True)
+        return Muon(groups, (self.W2, self.W3), **how) if muon else torch.optim.AdamW(groups, **how)
 
     def begin_as(self, other, rest):
         """The small layers of a quick look, which gets the sums of some lanes alone, begin as the whole network's, with the mean of what is missing in the second layer's bias. rest [8, 8]"""

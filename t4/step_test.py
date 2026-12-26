@@ -142,6 +142,16 @@ cut = torch.where(value > label, wn * 3, wn)
 got, by_hand = T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn), S.tail.run(few.view(torch.int64), o.view_slot, S.board.zs, cut, kn)
 check("an uneven loss", near(got[0], by_hand[0]) < 1e-5 and near(got[2], by_hand[2]) < 1e-6 and 0.2 < float((cut != wn).float().mean()) < 0.8, f"{float((cut != wn).float().mean()):.0%} of the values are too high")
 
+T = Step(net, 1024)   # Muon: one step from rest moves both matrices of every readout as far in all directions, by 0.2 of the rate for a weight in the mean, and leaves the others to AdamW
+T.schedule(1e-3, 100, decay=0.0, muon=True)
+old = {k: getattr(T.tail, k).clone() for k in ("W2", "W3", "Wo")}
+T.train(few, w)
+moved = {k: (old[k] - getattr(T.tail, k)) / 1e-3 for k in old}
+turn = [torch.linalg.svdvals(moved[k].double()) / (0.2 * max(moved[k].shape[-2:]) ** 0.5) for k in ("W2", "W3")]
+check("Muon", all(float(s.median()) > 0.6 and float(s.max()) < 1.4 for s in turn) and 0 < float(moved["Wo"].abs().max()) < 1.1, "singular values " + ", ".join(
+    f"{float(s.min()):.2f} to {float(s.max()):.2f}, half over {float(s.median()):.2f}" for s in turn) + f", the output layer moved by {float(moved['Wo'].abs().max()):.2f} at the most")   # a neuron without a gradient has none
+del T
+
 T = Step(net, 1024, level=(200, 0.4)).tail   # an even position weighs two fifths
 cut = wn * (0.4 + 0.6 * value.abs() / 200).clamp(max=1)
 got, by_hand = T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn), S.tail.run(few.view(torch.int64), o.view_slot, S.board.zs, cut, kn)
