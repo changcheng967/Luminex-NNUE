@@ -194,24 +194,30 @@ def chances(text=GAMES3):
     return first.astype(np.uint8), more.astype(np.uint8), chance, (2.0 ** 32 / chance.astype(np.float64)).astype(np.float32)
 
 
+def built(name):
+    """A C++ file beside this one as a library, built when that is not there or older"""
+    src, so = os.path.join(HERE, name), os.path.join(HERE, f"lib{name.removesuffix('.cpp')}.so")
+    parts = [src, os.path.join(HERE, "feed.cpp")]
+    if not os.path.exists(so) or os.path.getmtime(so) < max(map(os.path.getmtime, parts)):
+        tmp, cxx = f"{so}.{os.getpid()}", os.environ.get("CXX", "g++")
+        need = "It needs a compiler and curl's headers: apt-get install -y g++ libcurl4-openssl-dev ca-certificates"
+        if shutil.which(cxx) is None:
+            raise RuntimeError(f"no {cxx} to build {name} with. {need}")
+        r = subprocess.run([cxx, "-O3", "-march=native", "-std=c++20", "-shared", "-fPIC", "-pthread", src, "-o", tmp, "-lcurl"], capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError(f"{cxx} on {name}: {r.stderr.strip()[-3000:]}\n{need}")
+        os.replace(tmp, so)
+    return ctypes.CDLL(so)
+
+
 _LIB = None
 
 
 def library():
-    """feed.cpp as a library, built beside it when it is not there or older"""
+    """feed.cpp as a library"""
     global _LIB
     if _LIB is None:
-        src, so = os.path.join(HERE, "feed.cpp"), os.path.join(HERE, "libfeed.so")
-        if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
-            tmp, cxx = f"{so}.{os.getpid()}", os.environ.get("CXX", "g++")
-            need = "It needs a compiler and curl's headers: apt-get install -y g++ libcurl4-openssl-dev ca-certificates"
-            if shutil.which(cxx) is None:
-                raise RuntimeError(f"no {cxx} to build feed.cpp with. {need}")
-            r = subprocess.run([cxx, "-O3", "-march=native", "-std=c++20", "-shared", "-fPIC", "-pthread", src, "-o", tmp, "-lcurl"], capture_output=True, text=True)
-            if r.returncode:
-                raise RuntimeError(f"{cxx} on feed.cpp: {r.stderr.strip()[-3000:]}\n{need}")
-            os.replace(tmp, so)
-        lib = ctypes.CDLL(so)
+        lib = built("feed.cpp")
         p, n, i, d = ctypes.c_void_p, ctypes.c_int64, ctypes.c_int, ctypes.c_double
         for name, res, args in (("feed_error", ctypes.c_char_p, []), ("feed_chances", p, [p, p, p, p, i]), ("feed_chances_free", None, [p]),
                                 ("feed_open", p, [ctypes.c_char_p, p, p, ctypes.c_uint64, i, i, ctypes.c_uint64, ctypes.c_char_p]), ("feed_fill", n, [p, i, p, n, d]),
