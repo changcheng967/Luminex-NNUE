@@ -1,0 +1,29 @@
+{
+  "like": "K0",
+  "name": "S1",
+  "what": "K0 with four times the weight on searched positions with 12 men and fewer, where the network lags most and which share no table of the board with the others",
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.1052,
+      "weight": 0.04,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.135,
+      "weight": 0.045,
+      "ring": 20000000,
+      "draws": 4
+    }
+  }
+}

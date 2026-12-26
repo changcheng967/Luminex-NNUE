@@ -2,7 +2,7 @@
 
     sets = load(folder)                      {"DISJOINT": records, "TREE": records}, uint8 [n, 32] on the card
     r = loss(sets["DISJOINT"], predict)      a dict of numbers, predict(rec) gives the values [m] in centipawns for the side to move
-    print(text("DISJOINT step 0", r))        the same two lines that the former trainer printed
+    print(text("DISJOINT step 0", r))        the same two lines that the former trainer printed, and the loss by the number of men behind the first
 
 DISJOINT holds positions of games that no network has trained on, TREE positions from inside Stockfish's search. No network may ever train on either.
 
@@ -73,6 +73,8 @@ def measure(rec, p):
     near = t.abs() < 800
     r = {"loss": float(cubes[quiet].double().mean()), "mae": float(off.mean()), "n": len(p),
          "corr": float(torch.corrcoef(torch.stack((p[near], t[near])).double())[0, 1])}
+    phase = (rec[:, 27] < 26).int() + (rec[:, 27] < 13).int()   # the three tables of the first layer
+    r["men"] = [float(cubes[quiet & (phase == k)].double().mean()) for k in range(3)]
     for k, name in enumerate("qci"):
         if bool((kind == k).any()):
             r[name] = float(off[kind == k].mean())
@@ -105,7 +107,8 @@ def loss(rec, predict, part=8192):
 def text(tag, r):
     kinds = " ".join(f"{k}={r[k]:.1f}" for k in "qci" if k in r)
     up = " ".join(f"{k} {r[k][0]:+.0f}/{r[k][1]:+.0f}" for k in ("piece", "rook", "queen") if k in r)
-    return (f"[{tag}] loss={r['loss']:.6f} MAE={r['mae']:.1f}cp ({kinds}) corr(|t|<800)={r['corr']:.3f} | quiet material up, pred/label: {up or '-'} | {r['n']:,} positions\n"
+    return (f"[{tag}] loss={r['loss']:.6f} MAE={r['mae']:.1f}cp ({kinds}) corr(|t|<800)={r['corr']:.3f} | quiet material up, pred/label: {up or '-'} | {r['n']:,} positions | "
+            f"with 26 men and more {r['men'][0]:.6f}, 13 to 25 {r['men'][1]:.6f}, 12 and fewer {r['men'][2]:.6f}\n"
             f"[GATE {tag}] loss={r['loss']:.9f}")
 
 
