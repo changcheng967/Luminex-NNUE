@@ -62,7 +62,7 @@ struct Seen {   // positions that have given a row, so that none comes twice
 struct Own {
     Seen seen;
     u64 dice;
-    u32 chance[4];   // of 2 to the 32: a rare kind, the middle, all others, and that a position also gives one with a quiet move made
+    u32 chance[5];   // of 2 to the 32: that a rare kind is chosen, the middle, any other, then that it gives a row with a quiet move made, and that it gives one itself
     i64 games = 0, broken = 0, positions = 0;
 };
 
@@ -91,7 +91,8 @@ void look_at(Own& o, Rows& out, const Board& b)
     const int kind = kinds_of(b);
     if (roll(o.dice) >= o.chance[kind & ~MIDDLE ? 0 : kind ? 1 : 2] || !calm(b))
         return;
-    give(o, out, b, kind);
+    if (roll(o.dice) <= o.chance[4])
+        give(o, out, b, kind);
     if (roll(o.dice) >= o.chance[3])
         return;
     std::vector<Game> quiet;
@@ -223,7 +224,7 @@ void* own_open(u64 seed, const u32* chance)
 {
     auto* o = new Own;
     o->dice = mix(seed);
-    std::copy_n(chance, 4, o->chance);
+    std::copy_n(chance, 5, o->chance);
     return o;
 }
 

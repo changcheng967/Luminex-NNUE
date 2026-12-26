@@ -2,6 +2,7 @@
 
     python t4/score.py NAME [--minutes M] [--rows N]            one quiet move off Leela's games
     python t4/score.py NAME --own [--card K OF | --held] [--minutes M]   out of the engine's own test games
+    python t4/score.py NAME --step [--card K OF | --held] [--minutes M]  one quiet move off those games
     python t4/score.py NAME --tree [--card K OF | --held] [--minutes M]  met by our engine's own search
 
 FROM LEELA'S GAMES. A job takes stretches of 16 MB from random places of her games of all years. offpath.cpp picks one position of 64 there, makes a quiet move by chance and keeps what is
@@ -10,7 +11,9 @@ not. The held-out part of January 2026 is never read, see feed.py.
 
 FROM OUR OWN GAMES, which our server has in public, one file for each test. own.cpp takes the positions of the kinds in which our network errs more than Stockfish's (kings on opposite wings, a
 king without pawns before him, a pawn far ahead, locked pawns, all with more than twelve men), a part of the other middlegames and few of the rest, and one quiet move off a third of them. A
-unit of work is a test's file or a part of a large one, and a job takes the first ones that the store does not have. Of several cards each has units of its own.
+unit of work is a test's file or a part of a large one, and a job takes the first ones that the store does not have. Of several cards each has units of its own. --step makes a quiet move by chance
+in six of ten positions of many more games, whatever their kind, and keeps what is quiet behind it and nothing else: our own form of the positions off Leela's games. What such positions teach grows with
+their number and not with how often each is shown (run F2).
 
 FROM OUR OWN SEARCHES. A network is asked about positions that no game would reach, so a part of what it learns has to come from inside a search. Up to now that part came out of Stockfish's
 searches. Here our own engine, built from its public source, searches positions of our own games with main's network and names one of so many positions that it asks the network about.
@@ -50,12 +53,17 @@ PART = 20 << 20   # bytes of a test's file in a unit
 TESTS = {1055: 36997120, 1014: 125501440, 943: 9195520, 878: 23572480, 742: 24268800, 595: 64860160, 592: 65474560, 594: 28764160, 575: 66007040, 574: 15861760, 573: 19015680,
          569: 41728000, 555: 28272640, 546: 28139520, 543: 27965440, 516: 38809600, 510: 60262400, 490: 28456960}
 HELD = {1060: 3665920}   # no run trains on this test's positions, they go into a package of their own and say what a run has learned of the kind
-CHANCES = (1.0, 0.35, 0.06, 0.33)   # that a position gives a row: a rare kind, another one with 13 to 23 men, any other, and that it also gives one with a quiet move made
+CHANCES = (1.0, 0.35, 0.06, 0.33, 1.0)   # that a position is chosen: a rare kind, another one with 13 to 23 men, any other, then that it gives a row with a quiet move made, and that it gives one itself
+STEPS = (0.6, 0.6, 0.6, 1.0, 0.0)
 SKIP = 6                            # plies behind the opening that many games share
 
-# tests out of whose games our engine's searches begin, in turn one that opened with two moves by chance and one with openings that people play, and the bytes of their files
-ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864320, 592: 65474560, 156: 30330880, 575: 66007040, 291: 23367680, 510: 60262400, 191: 16875520, 516: 38809600,
-         152: 20357120, 569: 41728000, 202: 13332480, 435: 38215680, 83: 39413760, 1014: 125501440, 65: 38563840, 594: 28764160}
+# tests out of whose games our engine's searches begin and quiet moves are made, in turn one that opened with two moves by chance and one with openings that people play, and the bytes of their files
+ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864320, 592: 65474560, 156: 30330880, 575: 66007040, 291: 23367680, 510: 60262400, 191: 16875520,
+         516: 38809600, 152: 20357120, 569: 41728000, 202: 13332480, 435: 38215680, 83: 39413760, 1014: 125501440, 65: 38563840, 594: 28764160, 45: 36239360, 555: 28272640, 54: 36761600,
+         546: 28139520, 41: 18370560, 543: 27965440, 297: 17090560, 490: 28456960, 67: 14448640, 477: 29777920, 347: 14100480, 474: 29306880, 335: 13240320, 470: 28149760, 157: 12738560,
+         455: 28344320, 286: 12410880, 448: 27719680, 85: 11612160, 742: 24268800, 294: 11520000, 441: 23316480, 128: 10885120, 422: 20039680, 293: 10752000, 715: 19701760, 47: 9328640,
+         476: 19240960, 573: 19015680, 544: 16568320, 484: 16199680, 574: 15861760, 478: 15749120, 437: 14120960, 423: 13905920, 425: 13895680, 413: 12840960, 489: 12646400,
+         551: 12328960, 589: 11878400}
 ENGINE = "211c743414bc9bd20a2152ff9267c1a64dc6b1bf"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
 NODES, EACH, PLAYERS = 60_000, 200, 3                 # a search's nodes, how many positions stand behind one that it names, engines at once
 ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
@@ -144,7 +152,8 @@ def pgns(test, k=0, parts=1):
 class Own:
     """Rows of our own games. Between two units comes None"""
 
-    def __init__(self, name, seed, card=(0, 1), tests=TESTS, part=PART):
+    def __init__(self, name, seed, card=(0, 1), tests=TESTS, part=PART, chances=CHANCES):
+        self.chances = chances
         done = {s for s, _ in store.steps(name)}
         every = [(1000 * t + k, t, k, n) for t, size in tests.items() for n in (-(-size // part),) for k in range(n)][card[0]::card[1]]
         self.units = [u for u in every if u[0] not in done]
@@ -157,7 +166,7 @@ class Own:
 
     def work(self):
         for number, test, k, parts in self.units:
-            h = self.open(number, CHANCES)
+            h = self.open(number, self.chances)
             about = np.zeros(3, np.int64)
             for text in pgns(test, k, parts):
                 room = len(text) // 12 + 1000   # a move and what the engine said of it take more
@@ -228,7 +237,7 @@ class Tree(Own):
 
         with ThreadPoolExecutor(PLAYERS) as pool:
             for number, test, k, parts in self.units:
-                h, about, roots, t0 = self.open(number, (*ROOT, 0, 0)), np.zeros(2, np.int64), [], time.time()
+                h, about, roots, t0 = self.open(number, (*ROOT, 0, 0, 0)), np.zeros(2, np.int64), [], time.time()
                 for text in pgns(test, k, parts):
                     room = ctypes.create_string_buffer(len(text))
                     size = library().own_roots(h, text, len(text), SKIP, room, len(text))
@@ -292,6 +301,7 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("name")
     a.add_argument("--own", action="store_true")
+    a.add_argument("--step", action="store_true")
     a.add_argument("--tree", action="store_true")
     a.add_argument("--card", type=int, nargs=2, default=(0, 1))
     a.add_argument("--held", action="store_true")
@@ -299,8 +309,9 @@ def main():
     a.add_argument("--rows", type=int, default=10 ** 12)
     a = a.parse_args()
     until, job = store.began() + 60 * a.minutes, int(os.environ.get("CI_JOB_ID", 0))
-    ours = a.own or a.tree
-    source = Tree(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree else Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job)
+    ours = a.own or a.step or a.tree
+    source = (Tree(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree else Own(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, STEPS) if a.step else
+              Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job))
     if ours and not source.units:
         return
     judge = leela.Judge(leela.fetch(tempfile.gettempdir()), batch=BATCH)
