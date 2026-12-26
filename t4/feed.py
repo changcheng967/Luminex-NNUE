@@ -62,7 +62,7 @@ KINDS = ("games", "sfm", "sfe", "rm", "rr", "ex", "any")
 SOURCES = ("games", "searched", "random", "extra")
 SOURCE = {"games": "games", "sfm": "searched", "sfe": "searched", "rm": "random", "rr": "random", "ex": "extra", "any": "games"}
 WEIGHT = {"sfm": 0.02, "sfe": 0.01, "rm": 0.045}                              # shares of the weight before captures and checks fall out, the games have the rest
-CHUNK = {"games": 105_000, "sfm": 16_300, "sfe": 14_500, "rm": 30_800, "rr": 15_000, "ex": 30_800, "any": 6_500}         # about how many records a chunk gives
+CHUNK = {"games": 105_000, "sfm": 16_300, "sfe": 14_500, "rm": 30_800, "rr": 15_000, "ex": 30_800, "any": 13_000}         # about how many records a chunk gives
 
 WINDOW = {"games": 9.0e9, "searched": 6.0e9, "random": 5.4e9, "extra": 0.0}                  # bytes on the disk. All files after a random move fit
 RATE = {"games": 8e6, "searched": 3e6, "random": 0.0, "extra": 0.0}                          # bytes a second once the window has been filled

@@ -1025,7 +1025,7 @@ struct Outlet {   // one kind of record that the trainer asks for
 };
 
 constexpr int SOURCES = 4, OUTLETS = 7;
-constexpr u32 MOVED = 1u << 25;   // one of 128 positions of the games that stay also gives a group of those behind moves of its own
+constexpr u32 MOVED = 1u << 26;   // one of 64 positions of the games that stay also gives a group of those behind moves of its own
 
 struct Settings {
     double window, start, rate, apart, split;
