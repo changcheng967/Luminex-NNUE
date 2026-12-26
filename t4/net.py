@@ -33,6 +33,8 @@ import urllib.request
 import numpy as np
 import torch
 
+from board import relation_lanes
+
 # the network that the engine ships: pin_url and pin_sha256 in the engine's .github/scripts/ci.sh
 URL = "https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024w_02q_i8.nnue"
 SHA256 = "f1a2ec1d80676988938382e289589e70d247cff8c63b046e90ce33b4b5f73cec"
@@ -201,21 +203,22 @@ def fresh(net, inputs, seed):
     return net
 
 
-def gated(net, seed=1):
-    """A network whose second layer reads products of a value and a gate, for a training run to begin with. The first layer is the given one's: its 256 lanes with relation rows become the values
-    of the first sixteen tiles of 32, the others their gates and the rest in order. No lane of it was made to be multiplied with another, so everything behind it is drawn anew. No file for it yet"""
-    new, tile, at = copy.copy(net), torch.arange(L1) // 32, torch.arange(L1) % 32
-    order = torch.where(tile < 16, torch.where(at < 16, 0, LANES) + 16 * tile + at % 16, torch.arange(L1))
-    new.board, new.bias = net.board[:, order], net.bias[order]
-    return fresh(new, L1, seed)
+def gated(net, gates, seed=1):
+    """A network whose second layer reads products of values and gates, in one of the forms of board.GATES, for a training run to begin with. The first layer is the given one's, its 256 lanes with
+    relation rows at the places of such lanes and the rest in order. No lane of it was made to be multiplied with another, so everything behind it is drawn anew. No file for it yet"""
+    new, order = copy.copy(net), torch.full((L1,), -1)
+    order[relation_lanes(gates, "cpu")] = torch.arange(LANES)
+    order[order < 0] = torch.arange(LANES, L1)
+    new.board, new.bias, new.gates = net.board[:, order], net.bias[order], gates
+    return fresh(new, L1 if gates == "pairs" else 2 * L1, seed)
 
 
-def drawn(net, seed=1, products=False):
-    """A network that knows nothing yet: the board table drawn at random, the relation table and the first layer's bias at nought. The given one lends its vocabularies. products: the form of gated()"""
+def drawn(net, gates=None, seed=1):
+    """A network that knows nothing yet: the board table drawn at random, the relation table and the first layer's bias at nought. The given one lends its vocabularies. gates: the form"""
     new = copy.copy(net)
     new.board = torch.randn(BOARD_ROWS, L1, generator=torch.Generator().manual_seed(seed)) * 0.2
-    new.bias, new.rel = torch.zeros(L1), torch.zeros(net.rel.shape)
-    return fresh(new, L1 if products else 2 * L1, seed + 1)
+    new.bias, new.rel, new.gates = torch.zeros(L1), torch.zeros(net.rel.shape), gates
+    return fresh(new, L1 if gates == "pairs" else 2 * L1, seed + 1)
 
 
 def count(*n):

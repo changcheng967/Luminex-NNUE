@@ -32,7 +32,7 @@ import torch.nn.functional as F
 
 import heldout
 import net as N
-from board import values
+from board import relation_lanes
 from rows import Rows
 
 DRAW = 1e-3   # the draw head's share of the loss
@@ -75,11 +75,20 @@ def one_rounding(product, factor, bias):
     return (product.float().double() * factor.double() + bias.double()).float()
 
 
-def gated_products(x):
-    """The second layer's inputs of a network with gates, [n, 512] numbers from -64 to 64 in whole steps, rounded down, from the lanes [n, 1024]: of each 32 the first 16, cut off at -1 and 1, times
+def pairs(x):
+    """The second layer's inputs of a network with a gate for each value, [n, 512] numbers from -64 to 64 in whole steps, rounded down, from the lanes [n, 1024]: of each 32 the first 16, cut off at -1 and 1, times
     the other 16, cut off at 0 and 1"""
     v, g = x.view(-1, 32, 2, 16).unbind(2)
     p = (v.clamp(-1, 1) * g.clamp(0, 1) * 64).reshape(len(x), -1)
+    return through(p, p.detach().floor())
+
+
+def fours(x):
+    """Those of a network with a gate for three values, [n, 1024] numbers from 0 to 128 in whole steps, rounded down, from the lanes [n, 1024]: of each 32 the last 8 are the gates, cut off at 0 and
+    1. The others, cut off at -1 and 1, give (1 + value) / 2 times their gate, and the gates stand for themselves"""
+    v, g = x.view(-1, 32, 4, 8).clamp(-1, 1).split((3, 1), 2)
+    g = g.clamp(0, 1)
+    p = (torch.cat(((1 + v) / 2 * g, g), 2) * 128).reshape(len(x), -1)
     return through(p, p.detach().floor())
 
 
@@ -119,8 +128,8 @@ class Reference:
             self.whole[name], self.scales[name] = q.to(device).float(), s.to(device)
             self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(127))).to(device)
         self.rows = rows or Rows(net.pawn, net.baln, device)
-        self.gated = net.W2.shape[-1] == N.L1
-        self.shared = values(16, device) if self.gated else torch.arange(N.LANES, device=device)
+        self.gates = getattr(net, "gates", None)
+        self.shared = relation_lanes(self.gates, device)
 
     def lanes(self, rec, rounding="float"):
         board, rel, cnt, _ = self.rows(rec)
@@ -140,7 +149,8 @@ class Reference:
         P, n = P or self.P, len(rec)
         white, bucket = (rec[:, 26] & 1).bool(), ((rec[:, 27].long() - 1) >> 2).repeat(2)
         half = torch.cat((~white, white)).long()   # 0 for the side to move's view
-        h, most, each = (gated_products(x), 64, N.L1 // 2) if self.gated else (steps(x), 127, N.L1)
+        h, most = (pairs(x), 64) if self.gates == "pairs" else (fours(x), 128) if self.gates else (steps(x), 127)
+        each = h.shape[1]
         if rounding == "engine":
             h, W2, Wd = h.double(), self.eight("W2", P), P["Wd"].double() / 127
         elif rounding == "bf16":

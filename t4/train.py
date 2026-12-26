@@ -27,7 +27,7 @@ fill: the part of every ring that has to be full before the first step. choose: 
 held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves.
 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the small
-layers for experiments, `decided` a loss that cares less for decided positions, `gated` true products of two lanes for the second layer, see step.py. `drawn` true lets the run begin from
+layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h. `drawn` true lets the run begin from
 nothing, all weights at random, and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the beginning. `more` lists sets in feed.MORE from which the source `ex`
 comes, `older` is how many GB of feed.OLDER join the games, other ones in every job. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin
 from: {"run": NAME, "now": true} as `start` takes its newest saved state."""
@@ -59,7 +59,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "gated", "drawn", "warm", "more", "older", "flat")
+MAY = ("without", "small", "decided", "gates", "drawn", "warm", "more", "older", "flat")
 
 
 class Broken(Exception):
@@ -129,8 +129,8 @@ def base(run, folder):
     s = run["start"]
     net = files.scale(files.read(files.fetch(folder, s["url"], s["sha256"])), 1 / s["over"])
     if first.get("drawn"):
-        return files.drawn(net, first["seed"], first.get("gated"))
-    return files.gated(net, first["seed"]) if first.get("gated") else net
+        return files.drawn(net, first.get("gates"), first["seed"])
+    return files.gated(net, first["gates"], first["seed"]) if first.get("gates") else net
 
 
 def card():
@@ -171,8 +171,7 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"),
-                 gated=bool(run.get("gated")))
+        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"))
         S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done, warm=run.get("warm", 0), betas=run["betas"],
                    eps=run["eps"])
         S.choose(self.sets["TREE"][:run["positions"]])
@@ -277,6 +276,8 @@ class Job:
             r = heldout.measure(rec, self.S.values(rec))
             print(heldout.text(f"{tag} step {self.S.done}", r), flush=True)
             self.last[tag] = r["loss"]
+            if self.run.get("gates") == "fours":
+                print(f"[{tag} step {self.S.done}] {self.S.opened(rec):.1%} of the gates are open", flush=True)
         if self.feed and self.S.done:
             print(self.feed, flush=True)
             say("the card: " + card())
@@ -325,7 +326,7 @@ class Job:
         """The engine's file of the weights as they are, its held-out losses by the engine's own arithmetic, and the same file with values of the shipped network's size, ready to play. That one
         and the losses go into the store. Gives the losses as trained and the file's"""
         S, path, trained, engine, apart = self.S, self.path(f"{self.name}.nnue"), {}, {}, {}
-        if self.run.get("small") or self.run.get("gated"):   # the engine cannot read these yet
+        if self.run.get("small") or self.run.get("gates"):   # the engine cannot read these yet
             trained = {tag: heldout.measure(rec, S.values(rec)) for tag, rec in self.sets.items()}
             text = "\n".join([f"{self.name}, {S.done:,} steps", *(heldout.text(f"{tag} as trained", r) for tag, r in trained.items())])
             print(text, flush=True)

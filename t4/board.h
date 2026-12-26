@@ -40,12 +40,19 @@ typedef unsigned char u8;
 #ifndef TABLES
 #define TABLES 1 // 0: the table stands still, and backward() gives the gradients of the second layer and of the bias alone
 #endif
-// 0: the second layer reads the square of each lane, cut off at 0 and 1. 1: it reads products of two lanes, half as many numbers. Lane i of a tile's first half, a value, is cut off at -1 and 1,
-// and lane 16 + i, its gate, at 0 and 1. The relation table's lanes are all values then: those of its tile r go to the first halves of the tiles 2r and 2r + 1. A gated linear unit
-// (Dauphin and others 2016), here with cut-offs in place of a sigmoid, so that a processor has it with one multiplication for sixteen
+// What the second layer reads. 0: the square of each lane, cut off at 0 and 1.
+// 1: products of two lanes, half as many numbers. Lane i of a tile's first half, a value, is cut off at -1 and 1, and lane 16 + i, its gate, at 0 and 1. The relation table's lanes are all values
+// then: those of its tile r go to the first halves of the tiles 2r and 2r + 1. A gated linear unit (Dauphin and others 2016), here with cut-offs in place of a sigmoid, so that a processor has
+// it with one multiplication for sixteen.
+// 2: a gate for four numbers. Lanes i, 8 + i and 16 + i of a tile are values, cut off at -1 and 1, and lane 24 + i is the gate g of all three, cut off at 0 and 1. The numbers are g (1 + v) / 2 for each
+// of them and g itself, all from 0 to 1. Four neighbouring bytes are what a processor multiplies at once for a neuron, so a closed gate spares it that work. The relation table's lanes are the first
+// values: those of its tile r go to the first quarters of the tiles 4r to 4r + 3
 #ifndef GATED
 #define GATED 0
 #endif
+DEV bool has_relations(int t, int s) { return GATED == 2 ? s == 0 : GATED ? t < 2 * RT && s < 2 : t < RT; }   // whether the quarter s of a tile has lanes of the relation table
+DEV int relation_tile(int t) { return GATED == 2 ? t >> 2 : GATED ? t >> 1 : t; }                                // which tile of it that is,
+DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t & 1) * 2 + s : s; }             // and which quarter
 #define TILES 32
 #define ROWS 768
 #define BLOCKS 96
@@ -119,9 +126,20 @@ DEV u32 products(u32 v, u32 g) {   // two values times their gates in whole step
     return add2(((u32)b << 16) + (u32)a + 0x66006600u, 0xE600E600u);
 }
 
+DEV u32 parts(u32 v, u32 g) {   // with GATED 2: two numbers (1 + v) / 2 times their gates in whole steps of 1/128, rounded down as the engine does it, as half floats
+    const u32 a = (v & 0xFFFFu) * (g & 0xFFFFu) >> 17, b = (v >> 16) * (g >> 16) >> 17;
+    return add2((b << 16) + a + 0x64006400u, 0xE400E400u);
+}
+
 DEV u32 of_partner(u32 x, int apart) {   // the register of the lane that many places away in the warp
     u32 r;
     asm volatile("shfl.sync.bfly.b32 %0, %1, %2, 31, 0xffffffff;" : "=r"(r) : "r"(x), "r"(apart));
+    return r;
+}
+DEV float of_partner(float x, int apart) { return __uint_as_float(of_partner(__float_as_uint(x), apart)); }
+DEV u32 of_lane(u32 x, int lane) {
+    u32 r;
+    asm volatile("shfl.sync.idx.b32 %0, %1, %2, 31, 0xffffffff;" : "=r"(r) : "r"(x), "r"(lane));
     return r;
 }
 
@@ -147,7 +165,7 @@ extern __shared__ uint4 shared4[];
 //   and without the dense ones, dense [96][DENSE] and sets [96]: a block's dense rows and how many times eight they are, mask [SLOTS][4]: which of them a view has, see sort_out(),
 //   xr [8][SLOTS][16]: its relation rows' sums, w2f [16][32][32][8]: the second layer's weights as the tensor cores want them,
 //   cc [32][SLOTS / 16][8][16] words out: the roots' bytes, a word holds two lanes of view q in its lower half and those of view q + 8 in the upper one,
-//   zs [SLOTS][16] out: a view's share of the second layer's sums, times 127 already taken out.
+//   zs [SLOTS][16] out: a view's share of the second layer's sums, the steps of its numbers already taken out.
 extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* most,
                                                               const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs) {
     int unit = blockIdx.x;
@@ -191,8 +209,8 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                 if (j + 2 < n) { add_rows(a0, tile, o0.z); add_rows(a1, tile, o1.z); }
                 if (j + 3 < n) { add_rows(a0, tile, o0.w); add_rows(a1, tile, o1.w); }
             }
-            if (GATED ? t < 2 * RT && s < 2 : t < RT) {
-                const int r = GATED ? t >> 1 : t, at = GATED ? (t & 1) * 2 + s : s;
+            if (has_relations(t, s)) {
+                const int r = relation_tile(t), at = relation_quarter(t, s);
                 add4(a0, xr[((size_t)r * SLOTS + v0) * 4 + at]);
                 add4(a1, xr[((size_t)r * SLOTS + v1) * 4 + at]);
             }
@@ -213,25 +231,33 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
             u32 h0[4], h1[4], w0[4], w1[4];
             uint4 c;
             if (GATED) {
-                const bool gate = s & 2;   // these threads hold the gates of the values that the thread two places before holds
+                const bool gate = GATED == 1 ? s & 2 : s == 3;   // 1: these threads hold the gates of the values that the thread two places before holds
                 u32 m0[4], m1[4];
                 c.x = placed(a0.x, a1.x, d[0], gate, m0[0], m1[0]);
                 c.y = placed(a0.y, a1.y, d[1], gate, m0[1], m1[1]);
                 c.z = placed(a0.z, a1.z, d[2], gate, m0[2], m1[2]);
                 c.w = placed(a0.w, a1.w, d[3], gate, m0[3], m1[3]);
 #pragma unroll
-                for (int j = 0; j < 2; ++j) {   // the one keeps the first two of four words and gets their partners, the other the last two
+                for (int j = 0; GATED == 1 && j < 2; ++j) {   // the one keeps the first two of four words and gets their partners, the other the last two
                     const u32 k0 = m0[gate ? j + 2 : j], k1 = m1[gate ? j + 2 : j], g0 = of_partner(m0[gate ? j : j + 2], 2), g1 = of_partner(m1[gate ? j : j + 2], 2);
                     h0[j] = products(gate ? g0 : k0, gate ? k0 : g0);
                     h1[j] = products(gate ? g1 : k1, gate ? k1 : g1);
                 }
-                const uint4 f = w2f[(size_t)(gkind[g] * TILES + t) * 32 + lane];
-                w0[0] = f.x; w0[1] = f.y; w1[0] = f.z; w1[1] = f.w;
+#pragma unroll
+                for (int j = 0; GATED == 2 && j < 4; ++j) {   // the last of four threads has the gates of the other three, and its own numbers are the gates themselves
+                    h0[j] = parts(gate ? 0x10001000u : m0[j], of_lane(m0[j], lane | 3));
+                    h1[j] = parts(gate ? 0x10001000u : m1[j], of_lane(m1[j], lane | 3));
+                }
             } else {
                 c.x = activate(a0.x, a1.x, d[0], h0[0], h1[0]);
                 c.y = activate(a0.y, a1.y, d[1], h0[1], h1[1]);
                 c.z = activate(a0.z, a1.z, d[2], h0[2], h1[2]);
                 c.w = activate(a0.w, a1.w, d[3], h0[3], h1[3]);
+            }
+            if (GATED == 1) {
+                const uint4 f = w2f[(size_t)(gkind[g] * TILES + t) * 32 + lane];
+                w0[0] = f.x; w0[1] = f.y; w1[0] = f.z; w1[1] = f.w;
+            } else {
                 const uint4* f = w2f + ((size_t)(gkind[g] * TILES + t) * 32 + lane) * 2;
                 const uint4 f0 = f[0], f1 = f[1];
                 w0[0] = f0.x; w0[1] = f0.y; w0[2] = f0.z; w0[3] = f0.w;
@@ -239,7 +265,7 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
             }
             cc[(((size_t)t * (SLOTS / 16) + g) * 8 + q) * 4 + s] = c;
 #pragma unroll
-            for (int j = 0; j < (GATED ? 2 : 4); ++j) {
+            for (int j = 0; j < (GATED == 1 ? 2 : 4); ++j) {
                 mma8(z[k][0], z[k][1], z[k][2], z[k][3], h0[j], h1[j], w0[j]);
                 mma8(z[k][4], z[k][5], z[k][6], z[k][7], h0[j], h1[j], w1[j]);
             }
@@ -251,7 +277,7 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
         int g = first + k * FW;
         if (g >= end) continue;
         size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
-        const float u = GATED ? 1.f / 64.f : 1.f / 127.f;
+        const float u = GATED == 2 ? 1.f / 128.f : GATED ? 1.f / 64.f : 1.f / 127.f;
         zs[v0 * 8 + s] = make_float2(z[k][0] * u, z[k][1] * u);
         zs[v1 * 8 + s] = make_float2(z[k][2] * u, z[k][3] * u);
         zs[v0 * 8 + 4 + s] = make_float2(z[k][4] * u, z[k][5] * u);
@@ -370,7 +396,7 @@ extern __shared__ Room room[];
 
 DEV void put_w2(float* o, float* d, int q, int s) {   // one warp's share of a kind's gradient. d: eight sums for each half of the tile, two lanes by the outputs 2s and 2s + 1 and then by 8 + 2s
 #pragma unroll
-    for (int j = 0; j < (GATED ? 1 : 2); ++j)
+    for (int j = 0; j < (GATED == 1 ? 1 : 2); ++j)
 #pragma unroll
         for (int m = 0; m < 2; ++m) {
             float *p = o + ((j * 8 + q) * 2 + m) * OUTS, *e = d + j * 8 + m * 2;
@@ -417,13 +443,13 @@ DEV void rounded(float a, float b, float c, float e, u32& r, u32& one, u32& othe
     n1 = add2((v3 << 16) + v2 + 0x1E006400u, 0xE600E600u);
 }
 
+DEV u32 plain(u32 x) { return add2((x & 0x00FF00FFu) | 0x64006400u, 0xE400E400u); }              // bytes 0 and 2 as half floats: one lane of both views
 DEV u32 inside(u32 byte) { return mul2(sub2_unit(byte, 0u), sub2_unit(0x5BF85BF8u, byte)); }   // half floats: 1.0 between the limits, 0.0 at 0 and at 255
 
-// The same as two_lanes() with GATED: two values and their two gates of two views. x, y: their bytes. A product's gradient times the gate is the value's, and times the value the gate's, as long
+// The same as two_lanes() with GATED 1: two values and their two gates of two views. x, y: their bytes. A product's gradient times the gate is the value's, and times the value the gate's, as long
 // as they are not at a limit. a and b are the views' words of the values, ga and gb those of the gates
 DEV void two_pairs(u32 x, u32 y, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1, u32& ga, u32& gb, u32& m0, u32& m1) {
-    const u32 x0 = add2((x & 0x00FF00FFu) | 0x64006400u, 0xE400E400u), x1 = add2(((x >> 8) & 0x00FF00FFu) | 0x64006400u, 0xE400E400u);   // bytes as half floats, lane 2w of both views and lane 2w + 1
-    const u32 g0 = add2((y & 0x00FF00FFu) | 0x64006400u, 0xE400E400u), g1 = add2(((y >> 8) & 0x00FF00FFu) | 0x64006400u, 0xE400E400u);
+    const u32 x0 = plain(x), x1 = plain(x >> 8), g0 = plain(y), g1 = plain(y >> 8);   // lane 2w of both views and lane 2w + 1
     const u32 v0 = add2(add2(x0, x0), 0xDBF8DBF8u), v1 = add2(add2(x1, x1), 0xDBF8DBF8u);   // the values from -255 to 255
     const u32 s0 = mul2(g0, inside(x0)), s1 = mul2(g1, inside(x1)), q0 = mul2(v0, inside(g0)), q1 = mul2(v1, inside(g1));
     float e0 = 0.f, e1 = 0.f, e2 = 0.f, e3 = 0.f;
@@ -434,6 +460,31 @@ DEV void two_pairs(u32 x, u32 y, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1,
     const u32 h0 = mul2(v0, g0), h1 = mul2(v1, g1);
     mma8(d[0], d[1], d[2], d[3], h0, h1, t0);
     mma8(d[4], d[5], d[6], d[7], h0, h1, t1);
+}
+
+// The same with GATED 2, for both halves of a tile. x: a thread's two values out of the first half. y: its two lanes out of the second one, values as well for the first 16 threads of a warp and for the
+// others the gates of these three times two. f, m: the second layer's weights of the first and of the second half. With p the gradient at a number, a value learns p g / 2, and a gate the sum of
+// p (1 + v) / 2 over its values and of its own p
+DEV void fours(bool gates, u32 x, u32 y, const uint4& f, const uint4& m, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a0, u32& b0, u32& n0, u32& n1, u32& a1, u32& b1, u32& n2, u32& n3) {
+    const u32 its = of_partner(y, 16), g = gates ? y : its;
+    const u32 x0 = plain(x), x1 = plain(x >> 8), g0 = plain(g), g1 = plain(g >> 8);
+    const u32 y0 = gates ? 0x5BF85BF8u : plain(y), y1 = gates ? 0x5BF85BF8u : plain(y >> 8);   // a gate's own number is it times 255 / 255
+    float p0 = 0.f, p1 = 0.f, p2 = 0.f, p3 = 0.f, o0 = 0.f, o1 = 0.f, o2 = 0.f, o3 = 0.f;
+    mma8(p0, p1, p2, p3, f.x, f.y, z0);
+    mma8(p0, p1, p2, p3, f.z, f.w, z1);
+    mma8(o0, o1, o2, o3, m.x, m.y, z0);
+    mma8(o0, o1, o2, o3, m.z, m.w, z1);
+    float e0 = p0 * lower(x0) + o0 * lower(y0), e1 = p1 * upper(x0) + o1 * upper(y0), e2 = p2 * lower(x1) + o2 * lower(y1), e3 = p3 * upper(x1) + o3 * upper(y1);
+    e0 += of_partner(e0, 16); e1 += of_partner(e1, 16); e2 += of_partner(e2, 16); e3 += of_partner(e3, 16);
+    const u32 s0 = mul2(g0, inside(x0)), s1 = mul2(g1, inside(x1));
+    const u32 q0 = gates ? inside(g0) : mul2(g0, inside(y0)), q1 = gates ? inside(g1) : mul2(g1, inside(y1));
+    rounded(0.5f * p0 * lower(s0), 0.5f * p1 * upper(s0), 0.5f * p2 * lower(s1), 0.5f * p3 * upper(s1), r, a0, b0, n0, n1);
+    rounded((gates ? e0 : 0.5f * o0) * lower(q0), (gates ? e1 : 0.5f * o1) * upper(q0), (gates ? e2 : 0.5f * o2) * lower(q1), (gates ? e3 : 0.5f * o3) * upper(q1), r, a1, b1, n2, n3);
+    const u32 h0 = mul2(x0, g0), h1 = mul2(x1, g1), k0 = mul2(y0, g0), k1 = mul2(y1, g1);
+    mma8(d[0], d[1], d[2], d[3], h0, h1, t0);
+    mma8(d[4], d[5], d[6], d[7], h0, h1, t1);
+    mma8(d[8], d[9], d[10], d[11], k0, k1, t0);
+    mma8(d[12], d[13], d[14], d[15], k0, k1, t1);
 }
 
 DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's two words into two rows, whose places are the halves of o. The words lie in different halves of a row
@@ -507,7 +558,9 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
                 const u32 x0 = c[h * 64], x1 = c[h * 64 + 8], z0 = z[h * 32], z1 = z[h * 32 + 4];
                 const u32 t0 = zt[h * 64] | (u32)zt[h * 64 + 128] << 16, t1 = zt[h * 64 + 8] | (u32)zt[h * 64 + 136] << 16;
                 u32 a0, a1, e0, e1, n0, n1, n2, n3;
-                if (GATED) {
+                if (GATED == 2) {
+                    fours(q >= 4, x0, x1, f0, f1, z0, z1, t0, t1, d, r, a0, e0, n0, n1, a1, e1, n2, n3);
+                } else if (GATED) {
                     two_pairs(x0, x1, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, a1, e1, n2, n3);
                 } else {
                     two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1);
@@ -523,9 +576,8 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
                 }
                 kings0 += a0 + e0;
                 kings1 += a1 + e1;
-                if (GATED ? t < 2 * GT : t < GT) {
-                    u32* w = gx + ((size_t)(GATED ? t >> 1 : t) * SLOTS + (size_t)g * 16 + h * 4 + s) * 16 + q;
-                    if (GATED && (t & 1)) w += 8;
+                if (GATED == 2 ? t < 4 * GT && q < 4 : GATED ? t < 2 * GT : t < GT) {
+                    u32* w = gx + ((size_t)relation_tile(t) * SLOTS + (size_t)g * 16 + h * 4 + s) * 16 + q + (GATED ? relation_quarter(t, 0) * 4 : 0);
                     w[0] = a0;
                     w[128] = e0;
                     if (!GATED) {

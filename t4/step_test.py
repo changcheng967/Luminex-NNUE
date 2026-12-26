@@ -93,11 +93,14 @@ for tag, part in sets.items():
     r = heldout.measure(part, S.values(part))
     print(heldout.text(tag, r), flush=True)
 compare(S, net)
-start = files.gated(net)   # products of two lanes: the start of such a run, whose small layers are drawn at random
-pairs = Step(start, N, gated=True)
-pairs.choose(rec)
-compare(pairs, start, 3, "gated, ")
-del pairs
+for form in ("pairs", "fours"):   # the second layer reads products with gates. Such a run's start, whose small layers are drawn at random
+    start = files.gated(net, form)
+    T = Step(start, N)
+    T.choose(rec)
+    compare(T, start, 3, form + ", ")
+    if form == "fours":
+        print(f"{T.opened(few):.1%} of the gates are open")
+del T
 
 # the forms of smalls.py begin where the network stands, and what they share with it has the same gradient
 wn, kn = S.shares(few, w)
@@ -128,7 +131,8 @@ del P, T, a, b, got, by_hand
 
 batch = sample.batch(N)
 one = torch.ones(N, device="cuda")
-for name, S in (("a training batch", Step(net, N)), ("it with gated products", Step(start, N, gated=True))):
+for form in (None, "pairs", "fours"):
+    S = Step(files.gated(net, form) if form else net, N)
     S.choose(batch)
     S.schedule(lr=1e-5, steps=100000)
     for i in range(264):   # from step 200 on the rows that a batch does not use wait
@@ -138,7 +142,7 @@ for name, S in (("a training batch", Step(net, N)), ("it with gated products", S
         if i in (0, 30, 263):
             print(f"step {i}: loss {float(l):.6f}")
     t = S.timer.report()
-    print(f"milliseconds on {name}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
+    print(f"milliseconds on a training batch{f' with gates in {form}' if form else ''}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
 for form in FORMS:
     S = Step(net, N, small=form)
     S.choose(batch)

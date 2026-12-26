@@ -47,16 +47,24 @@ class Order:
         self.slots = slots
 
 
-def values(tiles, dev):
-    """The lanes of so many tiles that are values with gated products, not gates: the first half of each tile"""
-    return (torch.arange(tiles, device=dev).view(-1, 1) * 32 + torch.arange(16, device=dev)).view(-1)
+GATES = {None: 0, "pairs": 1, "fours": 2}   # a network's `gates`, what its second layer reads, and GATED in board.h
 
 
-def _tensor_core_index(dev, gated):
+def firsts(lanes, tiles, dev):
+    """The first so many lanes of each of so many tiles"""
+    return (torch.arange(tiles, device=dev).view(-1, 1) * 32 + torch.arange(lanes, device=dev)).view(-1)
+
+
+def relation_lanes(gates, dev="cuda"):
+    """The 256 lanes to which the relation table's rows go. With gates all of them are values"""
+    return firsts(8, 32, dev) if gates == "fours" else firsts(16, 16, dev) if gates == "pairs" else torch.arange(256, device=dev)
+
+
+def _tensor_core_index(dev, pairs):
     """Where the tensor cores want the second layer's weights: places in [lanes, 16 outputs] of the two halves of a word, for forward() and for backward()"""
     grid = lambda *n: torch.meshgrid(*[torch.arange(k, device=dev) for k in n], indexing="ij")   # noqa: E731
-    t, q, s, j, z, h = grid(TILES, 8, 4, 2, 2 if gated else 4, 2)   # tile, the thread's q and s, eight outputs of sixteen, two lanes of eight, half word: products of views by lanes and lanes by outputs
-    lane = 8 * (s % 2) + 4 * (s // 2) + 2 * z + h if gated else s * 8 + 2 * z + h
+    t, q, s, j, z, h = grid(TILES, 8, 4, 2, 2 if pairs else 4, 2)   # tile, the thread's q and s, eight outputs of sixteen, two lanes of eight, half word: products of views by lanes and lanes by outputs
+    lane = 8 * (s % 2) + 4 * (s // 2) + 2 * z + h if pairs else s * 8 + 2 * z + h
     f = (t * 32 + lane) * 16 + j * 8 + q
     t, q, s, k, j, m, h = grid(TILES, 8, 4, 2, 2, 2, 2)   # half of the tile, eight outputs of sixteen, which one of two lanes: products of lanes by outputs and outputs by views
     b = (t * 32 + 2 * (8 * k + q) + m) * 16 + j * 8 + 2 * s + h
@@ -65,15 +73,15 @@ def _tensor_core_index(dev, gated):
 
 class Board:
     """The board table in 16-bit parts and the kernels of board.h. hi and lo hold a weight as board.h says, mo, ve and mx the optimizer's moments.
-    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gated: the second layer reads products of two lanes, see GATED in board.h."""
+    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gates: what the second layer reads, see GATED in board.h."""
 
-    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gated=False):
-        self.N, self.dev, self.fw, self.bw, self.gated = positions, dev, fw, bw, gated
-        self.read = values(TILES, dev) if gated else torch.arange(LANES, device=dev)   # the lanes at whose places the second layer's inputs stand
-        self.shared = values(16, dev) if gated else torch.arange(256, device=dev)      # the lanes that the relation table's 256 add to
+    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None):
+        self.N, self.dev, self.fw, self.bw, self.gates = positions, dev, fw, bw, gates
+        self.read = firsts(16, TILES, dev) if gates == "pairs" else torch.arange(LANES, device=dev)   # the lanes at whose places the second layer's inputs stand
+        self.shared = relation_lanes(gates, dev)
         self.slots = slots_for(positions)
         self.chunks = self.slots // 16 // CHUNK + BLOCKS
-        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=int(gated)), "board.h", options)
+        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates]), "board.h", options)
         self.k_sort, self.k_catch = self.mod.kernel("sort_out"), self.mod.kernel("catch_up")
         self.kf = self.mod.kernel("forward", (ROWS * 16 + DENSE * 16) * 4, "shared")
         self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")
@@ -90,7 +98,7 @@ class Board:
         self.zs = torch.empty((self.slots, 16), dtype=torch.float32, device=dev)
         self.xr, self.gx = i32(8, self.slots, 16), i32(out, self.slots, 16)
         self.tiles = torch.arange(TILES, dtype=torch.int32, device=dev)
-        self.xf, self.xb = _tensor_core_index(dev, gated)
+        self.xf, self.xb = _tensor_core_index(dev, gates == "pairs")
 
     # weights: fp32 [blocks * rows, lanes] and back
     @staticmethod
@@ -112,7 +120,7 @@ class Board:
         return torch.stack((a * 65536 + c, b * 65536 + d), -1).flatten(-2)
 
     def second_layer(self, W2, draw):
-        """W2 [8, 8, 2048] and the draw head [8, 2048], half as many inputs with gated, as forward()'s tensor cores want them, in half precision"""
+        """W2 [8, 8, 2048] and the draw head [8, 2048], half as many inputs with pairs, as forward()'s tensor cores want them, in half precision"""
         w, n = torch.zeros((16, LANES, 16), dtype=torch.float32, device=self.dev), len(self.read)
         for half in (0, 1):
             w[half * 8:half * 8 + 8, self.read, :8] = W2[:, :, half * n:(half + 1) * n].transpose(1, 2)
@@ -157,11 +165,11 @@ class Board:
         C = C.view(8, OUTS, OUTS)
         w = self.w2[:, :, :OUTS]
         rms = (torch.einsum("kla,kab,klb->l", w, C.repeat(2, 1, 1), w) / (2 * gz.shape[0])).clamp(min=0).sqrt()
-        if self.gated:
-            rms = rms.view(TILES, 2, 16)[:, :1].expand(-1, 2, -1).reshape(-1)   # a gate has its value's
+        if self.gates:   # a gate and its values have one unit
+            rms = rms.view(TILES, 2, 16)[:, :1].expand(-1, 2, -1).reshape(-1) if self.gates == "pairs" else rms.view(TILES, 4, 8).square().mean(1, keepdim=True).sqrt().expand(-1, 4, -1).reshape(-1)
         self.gain = (torch.maximum(rms, rms.mean() * 1e-3) * 0.12).clamp(min=1e-30).contiguous()
         self.S = 2.0 ** -11 / (C.diagonal(dim1=1, dim2=2).sum() / (OUTS * gz.shape[0])).sqrt().clamp(min=1e-30)   # brings gz where half precision has room on both sides
-        self.inv = (1.0 if self.gated else 2.0) / 255.0 / 1024.0 / (self.gain * self.S)   # a square's slope is twice its root, a product's is the other factor
+        self.inv = (1.0 if self.gates else 2.0) / 255.0 / 1024.0 / (self.gain * self.S)   # a square's slope is twice its root, a product's is the other factor
 
     def backward(self, o, lists, gz, slots_of, rate, b1, b2, eps, root, seed, done=0, lazy=False):
         """One step of the board table from gz = dL/dz [n, 9], after forward() and once scales() has run. slots_of int [2, n]: where a position's two views lie. Gives the
