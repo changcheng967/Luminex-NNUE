@@ -1,6 +1,8 @@
-"""own.cpp against python-chess on the games of one test: whether every game is read to its end, and whether the rows are legal, quiet enough and of the kinds that they say.
+"""own.cpp against python-chess on the games of one test: whether every game is read to its end, and whether the rows are legal, quiet enough and of the kinds that they say. Then the same
+positions once more by way of a FEN, as our engine names those that its search meets.
 
     python t4/own_test.py [TEST [ROWS]]"""
+import ctypes
 import io
 import sys
 import time
@@ -54,11 +56,14 @@ h = lib.own_open(3, one.ctypes.data)
 t = time.time()
 n = lib.own_rows(h, text, len(text), 0, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room, about.ctypes.data)
 t = time.time() - t
-games, plies, f = 0, 0, io.StringIO(text.decode())
-while time.time() and (g := chess.pgn.read_game(f)) is not None and games < 150:
+games, plies, named, f = 0, 0, [], io.StringIO(text.decode())
+while (g := chess.pgn.read_game(f)) is not None and games < 150:
     games += 1
-    plies += sum(1 for _ in g.mainline_moves())
-    last = games
+    b = g.board()
+    for m in g.mainline_moves():
+        b.push(m)
+        plies += 1
+        named.append(b.fen(en_passant="fen"))   # with the square behind every pawn that has made a double step
 check(about[1] == 0, f"{about[0]:,} games, {about[1]} broken, {about[2]:,} positions, {n:,} rows in {t:.2f} s")
 if games < 150:
     check(games == about[0] and plies == about[2], f"python-chess finds {games} games with {plies:,} plies")
@@ -77,5 +82,31 @@ check(not wrong, f"{len(some):,} rows are legal and of the kinds that they say, 
 check(len(seen) == len(some), "none comes twice")
 k = (rows[:n, 28].astype(int) << 8 | rows[:n, 29]) - 8100
 print("  share of the rows: opposite wings {:.3f}, bare king {:.3f}, far pawn {:.3f}, locked {:.3f}, 13 to 23 men {:.3f}, any rare kind {:.3f}".format(*[(k & x > 0).mean() for x in (1, 2, 4, 8, 16, 15)]))
+
+
+def met(h, lines):
+    """The rows that own_met() makes of lines of FEN, by the men on the board, each with its moves and its clock"""
+    text, room, seen = "".join(x + "\n" for x in lines).encode(), len(lines), np.zeros(2, np.int64)
+    r, m, z = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.int16), np.empty(room, np.int16)
+    k = lib.own_met(h, text, len(text), r.ctypes.data, m.ctypes.data, z.ctypes.data, room, seen.ctypes.data)
+    check(seen[0] == len(lines) and not seen[1] and ((r[:k, 29].astype(int) + 256 * r[:k, 28] - 8100) >> 6 == 1).all(), f"{len(lines):,} lines, {seen[1]} unreadable, give {k:,} rows")
+    return {bytes(x[:24]): (bytes(y), bytes(x[30:32])) for x, y in zip(r[:k], m[:k])}
+
+
+def same(got):
+    """Whether these rows are among those of the games. A position that comes twice has the clock of its first time, and that is another one where a quiet move off a game had led there before"""
+    return len(got) > 1000 and all(x in walked and walked[x][0] == y[0] for x, y in got.items()) and sum(walked[x][1] == y[1] for x, y in got.items()) > 0.98 * len(got)
+
+
+walked = {bytes(x[:24]): (bytes(y), bytes(x[30:32])) for x, y in zip(rows[:n], moves[:n])}
+other = lib.own_open(4, one.ctypes.data)
+got = met(other, named)
+check(same(got), f"python-chess's FENs of {games} games give the rows that the games gave")
+lib.own_close(other)
+other, fens = lib.own_open(5, one.ctypes.data), ctypes.create_string_buffer(len(text))
+size = lib.own_roots(other, text, len(text), 0, fens, len(text))
+got = met(other, fens.raw[:size].decode().splitlines())
+check(same(got), "and so do the positions that own_roots() names")
+lib.own_close(other)
 print("OWN GAMES PASS" if not bad else f"OWN GAMES FAIL: {bad}")
 sys.exit(bool(bad))

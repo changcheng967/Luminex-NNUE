@@ -2,6 +2,7 @@
 
     python t4/score.py NAME [--minutes M] [--rows N]            one quiet move off Leela's games
     python t4/score.py NAME --own [--card K OF | --held] [--minutes M]   out of the engine's own test games
+    python t4/score.py NAME --tree [--card K OF | --held] [--minutes M]  met by our engine's own search
 
 FROM LEELA'S GAMES. A job takes stretches of 16 MB from random places of her games of all years. offpath.cpp picks one position of 64 there, makes a quiet move by chance and keeps what is
 quiet behind it. leela.py gives each its value and the best answer. What a game's own label said is not used, so the older games are as good as the newer ones here, although their labels are
@@ -11,21 +12,28 @@ FROM OUR OWN GAMES, which our server has in public, one file for each test. own.
 king without pawns before him, a pawn far ahead, locked pawns, all with more than twelve men), a part of the other middlegames and few of the rest, and one quiet move off a third of them. A
 unit of work is a test's file or a part of a large one, and a job takes the first ones that the store does not have. Of several cards each has units of its own.
 
+FROM OUR OWN SEARCHES. A network is asked about positions that no game would reach, so a part of what it learns has to come from inside a search. Up to now that part came out of Stockfish's
+searches. Here our own engine, built from its public source, searches positions of our own games with main's network and names one of so many positions that it asks the network about.
+
 The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9998, Leela's value as the score and the move that she likes most.
-Rows out of our own games have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
+Rows out of our own games and searches have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
 A job on Leela's games writes one about every forty minutes, one on our own a file for each unit, so little is lost with it."""
 import argparse
 import bz2
 import ctypes
+import glob
+import io
 import os
 import queue
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -45,6 +53,13 @@ HELD = {1060: 3665920}   # no run trains on this test's positions, they go into 
 CHANCES = (1.0, 0.35, 0.06, 0.33)   # that a position gives a row: a rare kind, another one with 13 to 23 men, any other, and that it also gives one with a quiet move made
 SKIP = 6                            # plies behind the opening that many games share
 
+# tests out of whose games our engine's searches begin, in turn one that opened with two moves by chance and one with openings that people play, and the bytes of their files
+ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864320, 592: 65474560, 156: 30330880, 575: 66007040, 291: 23367680, 510: 60262400, 191: 16875520, 516: 38809600,
+         152: 20357120, 569: 41728000, 202: 13332480, 435: 38215680, 83: 39413760, 1014: 125501440, 65: 38563840, 594: 28764160}
+ENGINE = "211c743414bc9bd20a2152ff9267c1a64dc6b1bf"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
+NODES, EACH, PLAYERS = 60_000, 200, 3                 # a search's nodes, how many positions stand behind one that it names, engines at once
+ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
+
 _LIB = None
 
 
@@ -56,6 +71,8 @@ def library():
         lib.off_rows.restype, lib.off_rows.argtypes = n, [p, u, u, ctypes.c_uint32, p, p, p, n]
         lib.own_open.restype, lib.own_open.argtypes, lib.own_close.restype, lib.own_close.argtypes = p, [u, p], None, [p]
         lib.own_rows.restype, lib.own_rows.argtypes = n, [p, p, u, ctypes.c_int, p, p, p, n, p]
+        lib.own_roots.restype, lib.own_roots.argtypes = n, [p, p, u, ctypes.c_int, p, n]
+        lib.own_met.restype, lib.own_met.argtypes = n, [p, p, u, p, p, p, n, p]
         lib.feed_pull.restype, lib.feed_pull.argtypes = n, [ctypes.c_char_p, u, u, p, n, p]
         lib.feed_error.restype = ctypes.c_char_p
         _LIB = lib
@@ -127,17 +144,20 @@ def pgns(test, k=0, parts=1):
 class Own:
     """Rows of our own games. Between two units comes None"""
 
-    def __init__(self, name, seed, card=(0, 1), tests=TESTS):
+    def __init__(self, name, seed, card=(0, 1), tests=TESTS, part=PART):
         done = {s for s, _ in store.steps(name)}
-        every = [(1000 * t + k, t, k, n) for t, size in tests.items() for n in (-(-size // PART),) for k in range(n)][card[0]::card[1]]
+        every = [(1000 * t + k, t, k, n) for t, size in tests.items() for n in (-(-size // part),) for k in range(n)][card[0]::card[1]]
         self.units = [u for u in every if u[0] not in done]
         self.seed, self.ready, self.over = seed, queue.Queue(8), False
         print(f"[score] {len(self.units)} units of {len(every)} are left", flush=True)
         threading.Thread(target=self.work, daemon=True).start()
 
+    def open(self, number, chances):
+        return library().own_open(self.seed + number, np.minimum(np.array(chances) * 2.0 ** 32, 2.0 ** 32 - 1).astype(np.uint32).ctypes.data)
+
     def work(self):
         for number, test, k, parts in self.units:
-            h = library().own_open(self.seed + number, np.minimum(np.array(CHANCES) * 2.0 ** 32, 2.0 ** 32 - 1).astype(np.uint32).ctypes.data)
+            h = self.open(number, CHANCES)
             about = np.zeros(3, np.int64)
             for text in pgns(test, k, parts):
                 room = len(text) // 12 + 1000   # a move and what the engine said of it take more
@@ -148,6 +168,83 @@ class Own:
             library().own_close(h)
             print(f"[score] test {test}, part {k + 1} of {parts}: {about[0]:,} games, {about[1]} broken, {about[2]:,} positions", flush=True)
             self.ready.put(number)
+        self.ready.put(None)
+
+
+def engine():
+    """Our engine as a program and main's network, out of their public places"""
+    import net
+    folder = os.path.join(tempfile.gettempdir(), "engine")
+    path, network = os.path.join(folder, "luminex"), net.fetch(folder)
+    if os.path.exists(path):
+        return path, network
+    with urllib.request.urlopen(f"https://codeload.github.com/changcheng967/Luminex/tar.gz/{ENGINE}", timeout=120) as r, tarfile.open(fileobj=io.BytesIO(r.read())) as t:
+        t.extractall(folder, filter="data")
+    t0, flags = time.time(), ["-O3", "-DNDEBUG", "-march=native", "-std=c++23", "-fno-exceptions", "-fno-rtti", "-fno-strict-aliasing", f'-DLUMINEX_DEFAULT_NET="{os.path.basename(network)}"']
+    sources = glob.glob(os.path.join(folder, "*", "src", "*.cpp"))
+    with ThreadPoolExecutor(4) as pool:
+        for r in pool.map(lambda x: subprocess.run(["g++", *flags, "-c", x, "-o", x + ".o"], capture_output=True, text=True), sources):
+            if r.returncode:
+                raise RuntimeError(r.stderr[-3000:])
+    subprocess.run(["g++", *(x + ".o" for x in sources), "-o", path + ".new", "-pthread"], check=True)
+    os.replace(path + ".new", path)
+    print(f"[score] the engine is built in {time.time() - t0:.0f} s", flush=True)
+    return path, network
+
+
+class Player:
+    """One engine that searches a position after the other"""
+
+    def __init__(self, path, network):
+        self.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.ask(f"setoption name Hash value 16\nsetoption name NNUEFile value {network}\nsetoption name TreeRows value {EACH}\nisready", "readyok")
+
+    def ask(self, text, last):
+        """The positions that it names before a line that begins with `last`"""
+        self.p.stdin.write(text + "\n")
+        self.p.stdin.flush()
+        met = []
+        for line in self.p.stdout:
+            if line.startswith("row "):
+                met.append(line[4:])
+            elif line.startswith(last):
+                return met
+        raise RuntimeError("the engine has ended")
+
+    def search(self, fen):
+        return self.ask(f"position fen {fen}\ngo nodes {NODES}", "bestmove")
+
+
+class Tree(Own):
+    """Rows of positions that our own searches have met. Between two units comes None"""
+
+    def work(self):
+        place, program = threading.local(), engine()
+
+        def search(fen):
+            if not hasattr(place, "player"):
+                place.player = Player(*program)
+            return place.player.search(fen)
+
+        with ThreadPoolExecutor(PLAYERS) as pool:
+            for number, test, k, parts in self.units:
+                h, about, roots, t0 = self.open(number, (*ROOT, 0, 0)), np.zeros(2, np.int64), [], time.time()
+                for text in pgns(test, k, parts):
+                    room = ctypes.create_string_buffer(len(text))
+                    size = library().own_roots(h, text, len(text), SKIP, room, len(text))
+                    roots += room.raw[:size].decode().splitlines()
+                wait, given = [], 0
+                for i, met in enumerate(pool.map(search, roots), 1):
+                    wait += met
+                    if len(wait) > 20000 or i == len(roots):
+                        text = "".join(wait).encode()
+                        rows, moves, before = np.empty((len(wait), 34), np.uint8), np.empty((len(wait), library().off_most()), np.int16), np.empty(len(wait), np.int16)
+                        n = library().own_met(h, text, len(text), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, len(wait), about.ctypes.data)
+                        self.ready.put((rows[:n], moves[:n], before[:n]))
+                        wait, given = [], given + n
+                library().own_close(h)
+                print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of them calm and new, {time.time() - t0:.0f} s", flush=True)
+                self.ready.put(number)
         self.ready.put(None)
 
 
@@ -195,14 +292,16 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("name")
     a.add_argument("--own", action="store_true")
+    a.add_argument("--tree", action="store_true")
     a.add_argument("--card", type=int, nargs=2, default=(0, 1))
     a.add_argument("--held", action="store_true")
     a.add_argument("--minutes", type=float, default=168)
     a.add_argument("--rows", type=int, default=10 ** 12)
     a = a.parse_args()
     until, job = store.began() + 60 * a.minutes, int(os.environ.get("CI_JOB_ID", 0))
-    source = Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job)
-    if a.own and not source.units:
+    ours = a.own or a.tree
+    source = Tree(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree else Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job)
+    if ours and not source.units:
         return
     judge = leela.Judge(leela.fetch(tempfile.gettempdir()), batch=BATCH)
     folder = tempfile.mkdtemp()
@@ -230,16 +329,16 @@ def main():
             out.close()
             store.put(a.name, got, "rows.binpack", out.path)
             out = File(folder)
-        if not a.own and time.time() - out.begun > SAVE:
+        if not ours and time.time() - out.begun > SAVE:
             part += 1
             out.close()
             store.put(a.name, 100 * job + part, "rows.binpack", out.path)
             out = File(folder)
         if done // 1_000_000 != (done - n) // 1_000_000 or done >= a.rows:
-            print(f"[score] {done:,} rows, {(done - done0) / max(1e-9, time.time() - t0):,.0f} a second" + ("" if a.own else f", a move costs {change / done:.4f} of expected score in the mean"), flush=True)
+            print(f"[score] {done:,} rows, {(done - done0) / max(1e-9, time.time() - t0):,.0f} a second" + ("" if ours else f", a move costs {change / done:.4f} of expected score in the mean"), flush=True)
     source.over = True
     out.close()
-    if out.rows and not a.own:   # a unit that is not over begins anew in another job
+    if out.rows and not ours:   # a unit that is not over begins anew in another job
         store.put(a.name, 100 * job + part + 1, "rows.binpack", out.path)
     print(f"[score] OVER: {done:,} rows", flush=True)
     sys.stdout.flush()

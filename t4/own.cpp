@@ -1,12 +1,13 @@
 // Positions out of our own test games, as rows that wait for Leela's value: games between versions of the engine from openings that people play, which Leela's own games hardly touch. The kinds
-// in which our network is farther from Leela than Stockfish's (20,800 positions of a match, December 2026) come with a higher chance than the rest.
+// in which our network is farther from Leela than Stockfish's (20,800 positions of a match, December 2026) come with a higher chance than the rest. And positions that our engine's search
+// meets when it begins in such a game, own_roots() and own_met().
 //
 // Build: g++ -O3 -march=native -std=c++20 -shared -fPIC -pthread own.cpp -o libown.so -lcurl
 #include "search.cpp"
 
 namespace {
 
-enum : int { WINGS = 1, BARE = 2, FAR = 4, LOCKED = 8, MIDDLE = 16, STEPPED = 32 };   // STEPPED: one quiet move off the game
+enum : int { WINGS = 1, BARE = 2, FAR = 4, LOCKED = 8, MIDDLE = 16, STEPPED = 32, MET = 64 };   // STEPPED: one quiet move off the game, MET: in a search of our engine
 constexpr unsigned FIRST = 8100;   // the ply of a row is this and its kinds
 
 // A file and its neighbours
@@ -148,25 +149,9 @@ bool play(const Board& b, std::string w, Board& next)
     return found == 1;
 }
 
-}   // namespace
-
-extern "C" {
-
-void* own_open(u64 seed, const u32* chance)
+// Calls look(board, said) for the positions of a PGN file's games that lie more than `skip` plies behind the opening. said: pawns by the last comment, 99 for a mate
+template <class Look> void read_games(Own& o, const char* text, u64 bytes, int skip, Look&& look)
 {
-    auto* o = new Own;
-    o->dice = mix(seed);
-    std::copy_n(chance, 4, o->chance);
-    return o;
-}
-
-void own_close(void* h) { delete static_cast<Own*>(h); }
-
-// The games of a PGN file. skip: plies behind the opening that are left out. about: games, those with a word that is no move, positions. Gives the number of rows
-i64 own_rows(void* h, const char* text, u64 bytes, int skip, u8* row, std::int16_t* move, std::int16_t* before, i64 room, i64* about)
-{
-    Own& o = *static_cast<Own*>(h);
-    Rows out{row, move, before, 0, room};
     const char *p = text, *const end = text + bytes;
     const auto line_end = [&](const char* q) { const void* e = std::memchr(q, '\n', size_t(end - q)); return e ? static_cast<const char*>(e) : end; };
     std::string fen, last;
@@ -192,6 +177,7 @@ i64 own_rows(void* h, const char* text, u64 bytes, int skip, u8* row, std::int16
         }
         fen.clear();
         ++o.games;
+        float said = 0;
         for (int ply = 0; p < end && *p != '[';) {
             if (*p == ' ' || *p == '\n' || *p == '\r') {
                 if (*p == '\n' && p + 1 < end && p[1] == '\n')
@@ -199,6 +185,8 @@ i64 own_rows(void* h, const char* text, u64 bytes, int skip, u8* row, std::int16
                 ++p;
             } else if (*p == '{') {
                 const void* q = std::memchr(p, '}', size_t(end - p));
+                if (q)
+                    said = p[2] == 'M' ? 99.f : std::strtof(p + 1, nullptr);
                 p = q ? static_cast<const char*>(q) + 1 : end;
             } else {
                 const char* q = p;
@@ -218,16 +206,84 @@ i64 own_rows(void* h, const char* text, u64 bytes, int skip, u8* row, std::int16
                 }
                 b = n;
                 if (++ply > skip)
-                    look_at(o, out, b);
+                    look(b, said);
             }
         }
         o.broken += !good;
     }
+    if (!last.empty())
+        set_error("no move: " + last);
+}
+
+}   // namespace
+
+extern "C" {
+
+void* own_open(u64 seed, const u32* chance)
+{
+    auto* o = new Own;
+    o->dice = mix(seed);
+    std::copy_n(chance, 4, o->chance);
+    return o;
+}
+
+void own_close(void* h) { delete static_cast<Own*>(h); }
+
+// The games of a PGN file. skip: plies behind the opening that are left out. about: games, those with a word that is no move, positions. Gives the number of rows
+i64 own_rows(void* h, const char* text, u64 bytes, int skip, u8* row, std::int16_t* move, std::int16_t* before, i64 room, i64* about)
+{
+    Own& o = *static_cast<Own*>(h);
+    Rows out{row, move, before, 0, room};
+    read_games(o, text, bytes, skip, [&](const Board& b, float) { look_at(o, out, b); });
     about[0] = o.games;
     about[1] = o.broken;
     about[2] = o.positions;
-    if (!last.empty())
-        set_error("no move: " + last);
+    return out.n;
+}
+
+// Positions of those games where no side is five pawns ahead, as lines of FEN: with 13 men and more by the first of the chances, with fewer by the second. Gives the bytes written
+i64 own_roots(void* h, const char* text, u64 bytes, int skip, char* fens, i64 room)
+{
+    Own& o = *static_cast<Own*>(h);
+    i64 n = 0;
+    read_games(o, text, bytes, skip, [&](const Board& b, float said) {
+        if (std::abs(said) > 5 || roll(o.dice) >= o.chance[count(b.all) < 13])
+            return;
+        const std::string s = fen_of(b) + '\n';
+        if (n + i64(s.size()) <= room) {
+            std::memcpy(fens + n, s.data(), s.size());
+            n += i64(s.size());
+        }
+    });
+    return n;
+}
+
+// Rows out of lines of FEN, positions that a search of our engine has met. about: lines, those that are none. Gives the number of rows
+i64 own_met(void* h, const char* text, u64 bytes, u8* row, std::int16_t* move, std::int16_t* before, i64 room, i64* about)
+{
+    Own& o = *static_cast<Own*>(h);
+    Rows out{row, move, before, 0, room};
+    for (const char *p = text, *const end = text + bytes; p < end;) {
+        const char* const e = std::find(p, end, '\n');
+        const std::string fen(p, e);
+        p = e + (e < end);
+        ++about[0];
+        Board b;
+        try {
+            b = read_fen(fen);
+        } catch (const std::exception&) {
+            ++about[1];
+            continue;
+        }
+        if (b.step) {   // a FEN may name the square behind a pawn where nobody can take it
+            const Game g = game_of(b);
+            const u64 pawn = b.white ? b.step >> 8 : b.step << 8, beside = ((pawn & ~FILE_A) >> 1 | (pawn & ~FILE_H) << 1) & g.us;
+            b.step = beside ? passant(b.planes, g.us, g.them, b.step, pawn, beside) : 0;
+            b.key = key_of(b);
+        }
+        if (calm(b))
+            give(o, out, b, kinds_of(b) | MET);
+    }
     return out.n;
 }
 

@@ -93,7 +93,7 @@ OLDER = {   # Leela's games of older years. Their labels were made without the r
                                   ("test80-2023-07-jul-2tb7p.min-v2.v6", 16521032727), ("test80-2023-08-aug-2tb7p.v6.min", 7294509271), ("test80-2023-09-sep-2tb7p.min-v2.v6", 8627821314),
                                   ("test80-2023-10-oct-2tb7p.min-v2.v6", 7981817319), ("test80-2023-11-nov-2tb7p.min-v2.v6", 7214046403), ("test80-2023-12-dec-2tb7p.min-v2.v6", 7987875858)),
     "vondele/from_kaggle_1_relabel": tuple((f"leela96-filt-v2.min.split_{k}", size) for k, size in enumerate((19550050458, 19548579082, 19549769139, 19549070571, 19548894060)))}
-STORED = {"off": "random", "own": "extra"}   # packages in the project's own store that score.py makes, and the source that they join
+STORED = {"off": "random", "own": "extra", "tree": "extra"}   # packages in the project's own store that score.py makes, and the source that they join
 RANDOM = (615448796, 614437942, 615293076, 615135384, 639619588, 639658450, 639959418, 663480334)
 SEARCHED = [int(x) for x in """
 4206226852 4213514622 4218994274 4211848082 4175653984 4173622096 4216034178 4233816860 4219857772 4181462456 4582804784 4241728228 4200919256
