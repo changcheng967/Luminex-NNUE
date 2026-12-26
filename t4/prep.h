@@ -5,7 +5,7 @@ extern "C" __global__ void view_cells(const u64* rec, short* key, int n) {
     if (i >= n) return;
     const u64* r = rec + (u64)i * 4;
     Board b = board_of(r);
-    int men = count64(b.occ), white_to_move = (int)(r[3] >> 16) & 1, low = (men - 1) & 3;
-    key[i] = (short)(view_key(b, men, white_to_move, 0) * 4 + low);
-    key[n + i] = (short)(view_key(b, men, white_to_move, 1) * 4 + low);
+    int men = count64(b.occ), flags = (int)(r[3] >> 16) & 255, white_to_move = flags & 1, low = (men - 1) & 3, readout = readout_of(men, flags);
+    key[i] = (short)(view_key(b, men, white_to_move, 0, readout) * 4 + low);
+    key[n + i] = (short)(view_key(b, men, white_to_move, 1, readout) * 4 + low);
 }

@@ -105,6 +105,16 @@ for tag, part in sets.items():
     r = heldout.measure(part, S.values(part))
     print(heldout.text(tag, r), flush=True)
 compare(S, net)
+some, kept = few[few[:, 27] < 29], {k: v.clone() for k, v in S.tail.state().items()}   # a position that is marked for the readout above reads as in the network whose readouts have moved down by one
+marked = some.clone()
+marked[:, 26] |= 128
+above, own = S.values(marked), S.values(some)
+S.tail.load({k: v if k == "bias" else v.roll(-1, 0) for k, v in kept.items()})
+S.refresh()
+moved = S.values(some)
+S.tail.load(kept)
+S.refresh()
+check("the readout next door", float((above - moved).abs().max()) < 0.1 and float((above - own).abs().mean()) > 1, f"{float((above - moved).abs().max()):.1e} centipawns apart, {float((above - own).abs().mean()):.0f} from its own")
 for nest in ((0, 256, 0.3), (256, 512, 0.3), (0, 256, 0.1, 0.05)):   # the lanes of the relation rows, and others, and a floor
     T = Step(net, N, nest=nest)
     T.choose(rec)

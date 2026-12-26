@@ -51,11 +51,11 @@ def both_tables(hi, lo, rhi, rlo):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
-        self.N, self.dev, self.timer, self.engine = positions, dev, Timer(), engine
+        self.N, self.dev, self.timer, self.engine, self.seam = positions, dev, Timer(), engine, seam
         self.timer.on = False
         rows = Rows(net.pawn, net.baln, dev)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
@@ -198,6 +198,17 @@ class Step:
         return float((self.board.roots()[o.view_slot.long()].view(-1, TILES, 4, 8)[:, :, 3] > 0).float().mean())   # in steps of 1/255. A gate counts from 1/256 on
 
     # ---- training
+    def over_the_seams(self, rec):
+        """This share of the positions right at a seam, where one man less or more means another readout, goes to that neighbour, and half of it one man farther away. So two readouts have learned the
+        same where the engine changes from one to the other. It asks no more than one of them"""
+        men, lot = rec[:, 27].long(), torch.rand(rec.shape[0], device=self.dev)
+        place = (men - 1) & 3
+        down = (men > 4) & (lot < self.seam * ((place == 0) + 0.5 * (place == 1)))
+        up = (men < 29) & (lot < self.seam * ((place == 3) + 0.5 * (place == 2)))
+        rec = rec.clone()
+        rec[:, 26] |= down.byte() << 6 | up.byte() << 7
+        return rec
+
     def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS, muon=False):
         self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm, self.betas, self.eps = lr, steps, tail, relation, done, warm, tuple(betas), eps
         self.opt = self.tail.optimizer(lr, tail, decay, self.betas, eps, muon)
@@ -214,6 +225,7 @@ class Step:
 
     def train(self, rec, weight, seed=0):
         T, f, t = self.timer, self.factor(), self.done + 1
+        rec = self.over_the_seams(rec) if self.seam else rec
         r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight)
         n = rec.shape[0]
         rate, root, how = self.lr * f / (1.0 - self.betas[0] ** t), (1.0 - self.betas[1] ** t) ** -0.5, (*self.betas, self.eps)

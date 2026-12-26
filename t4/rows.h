@@ -105,13 +105,16 @@ struct List {   // the rows of one view: the first cap of them are kept, all are
 
 // ---- the board table
 
+// The readout for a number of men, four of them to each. A run that softens the seams sets a bit in a record's flags, 6 for the readout below its own and 7 for the one above, see step.py
+HD int readout_of(int men, int flags) { return ((men - 1) >> 2) + (flags >> 7 & 1) - (flags >> 6 & 1); }
+
 // A view's kind: its block of the board table (32 places of its king, and 32 more for 13 to 25 men, 64 more for 12 and fewer) times 16, plus 8
 // for the side that is not to move, plus the output bucket.
-HD int view_key(const Board& b, int men, int white_to_move, int black) {
+HD int view_key(const Board& b, int men, int white_to_move, int black, int readout) {
     int k = king_of(b, black) ^ (black ? 56 : 0);
     if ((k & 7) < 4) k ^= 7;
     int block = 31 - ((k >> 3) * 4 + (k & 7) - 4) + (men >= 26 ? 0 : men >= 13 ? 32 : 64);
-    return block * 16 + (white_to_move == black) * 8 + ((men - 1) >> 2);
+    return block * 16 + (white_to_move == black) * 8 + readout;
 }
 
 // A view's men as twelve boards in the view's orientation: a type's own men, then the other side's. Board t, square s is row t * 64 + s of the block.
@@ -299,7 +302,7 @@ extern "C" __global__ void position_rows(const u64* rec, const u64* shapes, cons
     cnt[i] = white.n;
     cnt[n + i] = black.n;
     for (int p = 0; p < 2; ++p) {
-        int v = p * n + i, k = view_key(b, men, white_to_move, p), m = 0;
+        int v = p * n + i, k = view_key(b, men, white_to_move, p, (men - 1) >> 2), m = 0;
         int* out = board + (u64)v * 32;
         u64 planes[12];
         view_planes(b, p, planes);

@@ -87,7 +87,7 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
     __syncthreads();
     for (int p = blockIdx.x * T + tid; p < n; p += gridDim.x * T) {
         const u64* x = rec + (u64)p * 4;
-        int men = __popcll(x[0]), b = (men - 1) >> 2, white = (int)(x[3] >> 16) & 1, flags = (int)(x[3] >> 16) & 255;
+        int flags = (int)(x[3] >> 16) & 255, white = flags & 1, b = ((__popcll(x[0]) - 1) >> 2) + (flags >> 7 & 1) - (flags >> 6 & 1);   // readout_of() in rows.h
         int own = view_slot[white ? p : n + p], other = view_slot[white ? n + p : p];
         const float *v = room + b * ROW, *single = room + BUCKETS * ROW + b, *zo = zs + (u64)own * 16, *zt = zs + (u64)other * 16;
         float *g = d + b * TAUGHT, *mine = few + b * 32 + lane;
