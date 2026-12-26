@@ -1,11 +1,9 @@
-# what the first card works through, one run a line. The shapes for the next architecture from nothing, all against Z0 (Z2 ended 5,355 steps early, it spares nothing). U1 and U2 against K0: positions behind
-# quiet moves, with a bound for a label. G1 against G0: the values of Leela's own search as labels. T3 against K0: a form of the small layers
+# what the first card works through, one run a line. The shapes for the next architecture from nothing, all against Z0 (Z2 ended 5,355 steps early, it spares nothing). G1 against G0: the values of
+# Leela's own search as labels. T3 against K0: a form of the small layers. Then Leela scores positions, see ci/lane1.sh
 Q2
 Z0
 Z1
 Z3
 T1
-U2
-U1
 G1
 T3

@@ -19,6 +19,8 @@ struct Rows {
     i64 n, room;
 };
 
+FN u32 roll(u64& dice) { return u32((dice = dice * 0x5851F42D4C957F2D + 0x14057B7EF767814F) >> 32); }   // Knuth's generator for MMIX, the upper half is used
+
 // Whether White's or Black's king could be taken. in_check() leaves out the other king
 FN bool hit(u64 all, u64 t0, u64 t1, u64 t2, u64 black, bool white)
 {

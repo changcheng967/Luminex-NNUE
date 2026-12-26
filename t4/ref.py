@@ -102,17 +102,14 @@ def bag(table, rows, count):
 def weights(rec, w=None):
     """[n] and [n]: what each record weighs in the value's loss (nothing unless its best move is quiet) and in the draw head's (whether the result is known)"""
     quiet, known = ((rec[:, 26] >> 1) & 3) == 0, (rec[:, 26] >> 3) & 1
-    return quiet.float() if w is None else quiet * w.float().abs(), known.float()
+    return quiet.float() if w is None else quiet * w.float(), known.float()
 
 
-def terms(p, draw, rec, w=None):
-    """[n] and [n]: each record's cubed error of the value and cross entropy of the draw head. A weight below nought says that the label is a lower bound alone"""
+def terms(p, draw, rec):
+    """[n] and [n]: each record's cubed error of the value and cross entropy of the draw head"""
     t, _ = heldout.labels(rec)
     drawn = ((rec[:, 26] >> 4) & 3) == 1
-    e = torch.sigmoid(p / heldout.SCALE) - torch.sigmoid(t / heldout.SCALE)
-    if w is not None:
-        e = torch.where(w < 0, e.clamp(max=0), e)
-    return (e.abs() ** 3, F.binary_cross_entropy_with_logits(draw, drawn.to(draw.dtype), reduction="none"))
+    return ((torch.sigmoid(p / heldout.SCALE) - torch.sigmoid(t / heldout.SCALE)).abs() ** 3, F.binary_cross_entropy_with_logits(draw, drawn.to(draw.dtype), reduction="none"))
 
 
 class Reference:
@@ -188,7 +185,7 @@ class Reference:
         return p, z[:, N.L2].to(p.dtype) + P["bd"][b] + P["pd"][b] * p.detach().abs() / 400
 
     def loss(self, p, draw, rec, w=None):
-        (weight, known), (cube, cross) = weights(rec, w), terms(p, draw, rec, w)
+        (weight, known), (cube, cross) = weights(rec, w), terms(p, draw, rec)
         return (weight * cube).sum() / weight.sum() + DRAW * (known * cross).sum() / known.sum().clamp(min=1)
 
     def grads(self, rec, w=None, rounding="float", part=4096):
@@ -203,7 +200,7 @@ class Reference:
             x = self.lanes(r, rounding).requires_grad_()
             zs = self.shares(x, r, rounding, P)
             zs.retain_grad()
-            cube, cross = terms(*self.tail(zs, r, rounding, P), r, None if w is None else w[a:a + part])
+            cube, cross = terms(*self.tail(zs, r, rounding, P), r)
             loss = (weight[a:a + part] * cube).sum() / whole + DRAW * (known[a:a + part] * cross).sum() / results
             loss.backward()
             value += float(loss)

@@ -9,7 +9,7 @@ A step reads 131,072 positions. It takes 35 milliseconds, so the card works thro
 | File | What it does |
 |---|---|
 | `train.py` | one job of a run: it goes on from the last saved state, trains until its time is up and saves. Its first lines explain every setting |
-| `runs/` | one file for each run, and two lists of runs, one for each card |
+| `runs/` | one file for each run, and a list of runs for each card |
 | `feed.cpp`, `feed.py`, `rings.py` | read training positions from Hugging Face while the run goes on, choose what still teaches, and keep them on the card |
 | `rows.h`, `lists.h`, `lists.py` | find the rows of every position's inputs |
 | `board.h`, `board.py` | the table of pieces and squares by the place of the own king, the first layer and the second |
@@ -21,6 +21,18 @@ A step reads 131,072 positions. It takes 35 milliseconds, so the card works thro
 | `net.py` | reads and writes the engine's network file |
 | `state.py`, `store.py` | save a run and take it up again |
 | `ci/` | the scripts that the jobs run |
+
+Leela's network BT4 runs here too, for positions that no public set holds:
+
+| File | What it does |
+|---|---|
+| `leela.py` | her network in PyTorch, checked against the values of lc0. It gives the value of a position at one look and the move that she likes most |
+| `score.py` | puts new positions through it and stores them as rows that the trainer reads |
+| `offpath.cpp` | makes positions one quiet move off her games |
+| `own.cpp` | takes positions out of the engine's own test games, those first in which our network errs most |
+| `search.cpp`, `search.py` | a search with her network over all positions of many games at once |
+
+The rows are public on Hugging Face as [luminex-training-data](https://huggingface.co/datasets/changcheng967/luminex-training-data).
 
 ## How to run it
 
@@ -38,5 +50,7 @@ The first line trains a network in 50,000 steps, about 35 minutes. The second tr
 ## Whose work is in it
 
 The code is ours. The network's shape rests on NNUE by Yu Nasu and on ideas of Stockfish, Triumviratus, Pawnocchio and others, which the engine's `docs/NNUE.md` names one by one. Weights move by AdamW (Loshchilov and Hutter) with the largest second moment kept (Reddi, Kale and Kumar).
+
+The search follows the rules of lc0, and the input and the layers of BT4 are written after its source.
 
 The positions come from games and searches of Leela Chess Zero and Stockfish, and every value is that of Leela's network BT4. xushawn, linrock, vondele and the Leela community have published them under the Open Database License, the sets are named in `feed.py`.
