@@ -169,8 +169,8 @@ class Judge:
 
         net = message(b, 0, len(b))
         w, form = inside(net, 10), {k: v[0] for k, v in inside(net, 4, 2).items()}
-        new = form.get(10) == 2   # with a layer for the whole board
-        if form.get(1) != 1 or form.get(3) not in (6, 7) or form.get(4) != 3 or form.get(5) != 2 or form.get(10) not in (1, 2) or 27 not in w or 1 in w:
+        new = 37 in w   # with a layer for the whole board. Not every file says so in its form
+        if form.get(1) != 1 or form.get(3) not in (6, 7) or form.get(4) != 3 or form.get(5) != 2 or form.get(10, 0) not in (0, 2 if new else 1) or 27 not in w or 1 in w:
             raise ValueError(f"not a network of a known form: {form}, with the fields {sorted(w)}")
         usual = ACT[0][form.get(7, 0)]
         self.act, self.act_small, self.act_wide = usual, ACT[1].get(form.get(8, 0), usual), ACT[1].get(form.get(9, 0), usual)
