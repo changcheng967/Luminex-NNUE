@@ -547,7 +547,9 @@ def look(kind, rec, share, quiet):
     up = np.abs(edge) == 9
     won = float(((label * np.sign(edge))[up] >= 800).mean()) if up.any() else 1.0
     check(f"{kind}: a queen up is a win", up.sum() < 100 or won > 0.9, f"{won:.1%} of {up.sum():,}")
-    other = np.random.default_rng(1).permutation(len(rec))
+    if kind == "any":   # neighbours in a group come from the same position, groups are strangers to each other
+        whole, squares = whole[::feed.GROUP], squares[::feed.GROUP]
+    other = np.random.default_rng(1).permutation(len(squares))
     beside, far = ((squares[1:] != squares[:-1]).sum(1) <= 6).mean(), ((squares != squares[other]).sum(1) <= 6).mean()
     near = max(float(((squares[k:] != squares[:-k]).sum(1) <= 6).mean()) for k in range(1, 5))
     w = np.frombuffer(whole[:, :24].tobytes(), np.uint64).reshape(-1, 3)
