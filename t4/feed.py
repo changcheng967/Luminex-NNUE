@@ -47,6 +47,7 @@ fails is repeated after 1, 2, 4 seconds and so on. A file that cannot be had is 
 The data are the Leela Chess Zero project's and its community's, relabelled by xushawn, under the Open Database License."""
 import atexit
 import ctypes
+import json
 import os
 import shutil
 import ssl  # noqa: F401  Python's own OpenSSL has to be in the process before curl brings the system's
@@ -54,6 +55,8 @@ import subprocess
 import tempfile
 
 import numpy as np
+
+import store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITE = "https://huggingface.co"
@@ -93,6 +96,7 @@ OLDER = {   # Leela's games of older years. Their labels were made without the r
                                   ("test80-2023-07-jul-2tb7p.min-v2.v6", 16521032727), ("test80-2023-08-aug-2tb7p.v6.min", 7294509271), ("test80-2023-09-sep-2tb7p.min-v2.v6", 8627821314),
                                   ("test80-2023-10-oct-2tb7p.min-v2.v6", 7981817319), ("test80-2023-11-nov-2tb7p.min-v2.v6", 7214046403), ("test80-2023-12-dec-2tb7p.min-v2.v6", 7987875858)),
     "vondele/from_kaggle_1_relabel": tuple((f"leela96-filt-v2.min.split_{k}", size) for k, size in enumerate((19550050458, 19548579082, 19549769139, 19549070571, 19548894060)))}
+STORED = {"off": "random", "own": "extra"}   # packages in the project's own store that score.py makes, and the source that they join
 RANDOM = (615448796, 614437942, 615293076, 615135384, 639619588, 639658450, 639959418, 663480334)
 SEARCHED = [int(x) for x in """
 4206226852 4213514622 4218994274 4211848082 4175653984 4173622096 4216034178 4233816860 4219857772 4181462456 4582804784 4241728228 4200919256
@@ -142,8 +146,8 @@ GAMES3 = """
 
 
 def files(site=SITE, more=(), older=0, seed=0, t91=None):
-    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE. older: bytes of the
-    files in OLDER that join the games, or a little more, others for another seed. t91: "bt4" or "search" for the games of test91 alone, without January, under those labels"""
+    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE or STORED. older: bytes of
+    the files in OLDER that join the games, or a little more, others for another seed. t91: "bt4" or "search" for the games of test91 alone, without January, under those labels"""
     out = []
 
     def add(source, name, dataset, path, size, end=None, sha256=""):
@@ -172,7 +176,10 @@ def files(site=SITE, more=(), older=0, seed=0, t91=None):
         add("games", f"older_{name}", dataset, f"{name}.relabel-BT4-tf13tune.binpack", size)
         older -= size
     for name in more:
-        for k, (dataset, path, size) in enumerate(MORE[name]):
+        for step, number in store.steps(name) if name in STORED else ():
+            f = json.loads(store.ask("GET", f"/packages/{number}/package_files"))[0]
+            out.append((STORED[name], f"{name}_{step}", f"{store.API}/projects/{store.PROJECT}/packages/generic/{name}/0.0.{step}/{f['file_name']}", f["size"], f["size"], ""))
+        for k, (dataset, path, size) in enumerate(MORE.get(name, ())):
             add("extra", f"{name}_{k}", f"xushawn/{dataset}", path, size)
     return out
 
