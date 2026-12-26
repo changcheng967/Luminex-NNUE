@@ -18,6 +18,7 @@ import torch
 
 from board import BLOCKS, LANES, ROWS, TILES, Board, Order
 from cuda import Module, Timer
+from feed import GROUP
 from lists import Lists
 from net import rounded
 from pairs import ROWS as NREL
@@ -141,7 +142,9 @@ class Step:
         known = ((flag >> 3) & 1).float()
         return w / w.abs().sum().clamp(min=1e-20), known * DRAW / known.sum().clamp(min=1.0)
 
-    def forward(self, rec, weight):
+    def forward(self, rec, weight, groups=None):
+        """groups: records of a batch, a slice, in which GROUP neighbours come from moves of one and the same position. Only the one that the network rates highest for the side that has moved
+        counts then, for that is the one that a search takes"""
         T, L = self.timer, self.lists
         with T("lists"):
             r, o = self.lay_out(rec)
@@ -156,6 +159,12 @@ class Step:
         with T("tail"):
             wn, kn = self.shares(rec, weight)
             out = self.tail.run(r, o.view_slot, self.board.zs, wn, kn)
+            if groups:
+                rated = out[1][groups].view(-1, GROUP)   # for the side that is to move now
+                counts = torch.ones_like(weight)
+                counts[groups] = torch.zeros_like(rated).scatter_(1, rated.argmin(1, keepdim=True), 1.0).view(-1)
+                wn, kn = self.shares(rec, weight * counts)
+                out = self.tail.run(r, o.view_slot, self.board.zs, wn, kn)
         return r, o, out
 
     def values(self, rec):
@@ -186,9 +195,9 @@ class Step:
         f = 0.5 * (1.0 + math.cos(math.pi * min(1.0, self.done / max(1, self.steps))))
         return f * min(1.0, (self.done + 1) / self.warm) if self.warm else f
 
-    def train(self, rec, weight, seed=0):
+    def train(self, rec, weight, seed=0, groups=None):
         T, f, t = self.timer, self.factor(), self.done + 1
-        r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight)
+        r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight, groups)
         n = rec.shape[0]
         rate, root, how = self.lr * f / (1.0 - self.betas[0] ** t), (1.0 - self.betas[1] ** t) ** -0.5, (*self.betas, self.eps)
         if self.fresh or t % 8 == 0:   # the lanes' units change slowly, and any of about their size will do

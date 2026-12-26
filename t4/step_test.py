@@ -132,6 +132,14 @@ gz2, _, m1, m2, _ = S.forward(few, bound)[2]
 free = float((m1[::3] == 0).float().mean())
 check("labels that are bounds", near(gz2, g["z"]) < 1e-2 and abs(float(m1.sum() + m2.sum()) / want - 1) < 1e-4 and 0.2 < free < 0.95, f"{near(gz2, g['z']):.1e}, {free:.0%} of the bounds hold")
 
+part = slice(4000, 12000)   # groups of eight of which only the one counts that is worst for the side to move
+_, v, *_ = S.forward(few, bound)[2]
+one_of = w.clone()
+one_of[part] = 0
+one_of[4000 + torch.arange(1000, device="cuda") * 8 + v[part].view(-1, 8).argmin(1)] = w[4000 + torch.arange(1000, device="cuda") * 8 + v[part].view(-1, 8).argmin(1)]
+a, b = S.forward(few, w, part)[2], S.forward(few, one_of)[2]
+check("one of a group", torch.equal(a[0], b[0]) and torch.equal(a[2], b[2]) and int((a[2][part] > 0).sum()) <= 1000, f"{int((a[2][part] > 0).sum())} of 8,000 count")
+
 P = files.read(files.fetch("/tmp/net"))   # a network without a family of rows is the one whose rows are nought
 P.rel[slice(*FAMILIES["pairs"])] = 0
 P = files.scale(P, 1 / 0.9685)

@@ -14,7 +14,8 @@ as one to skip:
     rm      positions one random move off Leela's games
     rr      the positions behind the best answer to that move, from the side that made the mistake
     ex      positions of the sets in MORE that a run asks for
-    any     positions behind any quiet move of a game's position. Such a move betters nothing, so what the position was worth before it is a bound, and the weight -1.0 says that the label is one
+    any     positions behind quiet moves of a game's position, eight neighbours behind the same one. No move betters a position, so what it was worth before is a bound for what comes, and the
+            weight -1.0 says that the label is one
 The five before the last have the weight 1.0 there, where binpack2lcr.cpp writes a hash that nobody needs any more, and bits 3 to 5 of byte 26 stay
 clear, because nobody knows the result of a game that was not played. All other bytes are what binpack2lcr.cpp writes.
 
@@ -56,16 +57,17 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITE = "https://huggingface.co"
+GROUP = 8   # records of the last kind that belong together
 KINDS = ("games", "sfm", "sfe", "rm", "rr", "ex", "any")
 SOURCES = ("games", "searched", "random", "extra")
 SOURCE = {"games": "games", "sfm": "searched", "sfe": "searched", "rm": "random", "rr": "random", "ex": "extra", "any": "games"}
 WEIGHT = {"sfm": 0.02, "sfe": 0.01, "rm": 0.045}                              # shares of the weight before captures and checks fall out, the games have the rest
-CHUNK = {"games": 105_000, "sfm": 16_300, "sfe": 14_500, "rm": 30_800, "rr": 15_000, "ex": 30_800, "any": 9_000}         # about how many records a chunk gives
+CHUNK = {"games": 105_000, "sfm": 16_300, "sfe": 14_500, "rm": 30_800, "rr": 15_000, "ex": 30_800, "any": 6_500}         # about how many records a chunk gives
 
 WINDOW = {"games": 9.0e9, "searched": 6.0e9, "random": 5.4e9, "extra": 0.0}                  # bytes on the disk. All files after a random move fit
 RATE = {"games": 8e6, "searched": 3e6, "random": 0.0, "extra": 0.0}                          # bytes a second once the window has been filled
 MEMORY = {"games": 3.0e9, "searched": 1.5e9, "random": 1.0e9, "extra": 0.5e9}                  # the same without a disk
-RING = {"games": 100e6, "sfm": 20e6, "sfe": 20e6, "rm": 20e6, "rr": 10e6, "ex": 10e6, "any": 8e6}                  # records on the card, see THE WINDOW
+RING = {"games": 100e6, "sfm": 20e6, "sfe": 20e6, "rm": 20e6, "rr": 10e6, "ex": 10e6, "any": 6e6}                  # records on the card, see THE WINDOW
 
 # bytes of the files, December 2026. A file that has another size by now is left out, with a message
 T91 = {"2025-11": 3906715062, "2025-12": 7666258506, "2026-01": 5051528565, "2026-02": 2439059849, "2026-03": 1316671715, "2026-04": 1119953825,

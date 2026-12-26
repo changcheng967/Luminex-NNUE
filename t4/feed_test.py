@@ -361,30 +361,34 @@ def goes(board, a, b):
     return all(s not in board for s in range(a + step, b, step))
 
 
-def worse(data, odds, many=3000):
-    """The positions behind any quiet move of a game's positions, each against the one that it comes from, square by square"""
+def behind(data, odds, many=3000):
+    """The positions behind quiet moves of a game's positions, each against the one that it comes from, square by square"""
     at, n = chunks(data)[0]
     c, st = np.zeros(4, np.int64), np.array([7], np.uint64)
     k = LIB.feed_decode(data[at:].ctypes.data, n, odds, st.ctypes.data, 6, 0, OUT[0].ctypes.data, OUT[1].ctypes.data, ROOM, c.ctypes.data)
-    before, behind = OUT[0][:k].copy(), OUT[1][:c[3]].copy()
+    before, after = OUT[0][:k].copy(), OUT[1][:c[3]].copy()
     men = lambda r: {s: ((int(r[8 + j // 2]) >> 4 * (j % 2) & 15) % 6, (int(r[8 + j // 2]) >> 4 * (j % 2) & 15) > 5)   # noqa: E731
                      for j, s in enumerate(np.flatnonzero(np.unpackbits(r[:8], bitorder="little")).tolist())}
-    i, wrong, moved = 0, [], [0] * 6
-    for r in behind[:many]:
+    i, wrong, moved, same = -1, 0, [0] * 6, 0
+    for j, r in enumerate(after[:many]):
         b = men(r)
-        while True:   # the one before it is the next that differs by one man's place alone
-            a = men(before[i])
-            i += 1
+        while True:   # a group's own position is the next that differs from its first one by one man's place alone
+            if j % feed.GROUP == 0:
+                i += 1
+                a = men(before[i])
             gone, come = a.keys() - b.keys(), b.keys() - a.keys()
-            if len(gone) == len(come) == 1 and all(a[s] == b[s] for s in a.keys() & b.keys()):
+            if j % feed.GROUP or (len(gone) == len(come) == 1 and all(a[s] == b[s] for s in a.keys() & b.keys())):
                 break
-        (f,), (t,), black = gone, come, not before[i - 1][26] & 1
+        if len(gone) != 1 or len(come) != 1 or any(a[s] != b[s] for s in a.keys() & b.keys()):
+            wrong += 1
+            continue
+        (f,), (t,), black = gone, come, not before[i][26] & 1
         good = a[f] == b[t] and a[f][1] == black and goes(a, f, t) and not seers(b, next(s for s, m in b.items() if m == (5, black)), not black) and settled(b, not black)
-        if not good or r[26] != black or r[27] != before[i - 1][27] or labels(r[None])[0] != -labels(before[i - 1][None])[0] or weights(r[None])[0] != -1:
-            wrong.append(i)
+        wrong += not good or r[26] != black or r[27] != before[i][27] or labels(r[None])[0] != -labels(before[i][None])[0] or weights(r[None])[0] != -1
         moved[a[f][0]] += 1
-    check("behind any quiet move", not wrong and len(behind) > many and min(moved) > 0, f"{len(behind):,} of {k:,} have such a position, {len(wrong)} of the first {many:,} are wrong, "
-          "moves of pawns, knights, bishops, rooks, queens, kings: " + ", ".join(f"{m / many:.1%}" for m in moved))
+        same += j % feed.GROUP > 0 and np.array_equal(r, after[j - 1])
+    check("behind quiet moves", not wrong and len(after) % feed.GROUP == 0 and len(after) > many and min(moved) > 0, f"{len(after) // feed.GROUP:,} of {k:,} have such a group, {wrong} of the first "
+          f"{many:,} positions are wrong, {same / many:.1%} are the one before them again, moves of pawns, knights, bishops, rooks, queens, kings: " + ", ".join(f"{m / many:.1%}" for m in moved))
 
 
 def answers(data, odds):
@@ -680,7 +684,7 @@ def main():
         quiet = {"games": 0.8315}   # of the old runs, if part 3 cannot run
         data = None
         steps = [("2 chunks from the net", lambda: samples()), ("3 the same records as the old tool", lambda: equality(data, tool, folder, odds) if tool else quiet),
-                 ("", lambda: answers(data["random"], one)), ("", lambda: worse(data["games"], odds["games"])),
+                 ("", lambda: answers(data["random"], one)), ("", lambda: behind(data["games"], odds["games"])),
                  ("4 speed of the decoder", lambda: speed(data, tool, folder, odds)), ("5 the held-out sets", lambda: held_out(odds["games"])), ("6 Hugging Face and the disk", site),
                  ("", net_speed), ("", lambda: disk_speed(folder)), ("7 as a trainer uses it", lambda: as_a_trainer(folder, quiet["games"]))]
         for name, step in steps:

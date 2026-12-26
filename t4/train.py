@@ -21,10 +21,11 @@ the relation table at `relation` times the rate, no decay on the tables, moments
 source's share of the weight over its share of the rows, a game's record also 1 over the chance that it had to stay (it carries that) times the mean chance. Captures and
 checks weigh nothing and are left out by the feeder.
 
-What a run file says beside the recipe: `start` is a network file, `over` being the size of its values over those that it had in training, or {"run": NAME}, the end of another run out
-of the store. As long as that one is not over, this one does nothing. ring: places on the card for a source's records, draws: how often one is drawn before another takes its place,
-fill: the part of every ring that has to be full before the first step. choose: steps between two looks for the most used relation rows. look: steps between two readings of the
-held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves.
+What a run file says beside the recipe: `start` is a network file, `over` being the size of its values over those that it had in training, or {"run": NAME}, the end of another run out of the
+store. As long as that one is not over, this one does nothing. ring: places on the card for a source's records, draws: how often one is drawn before another takes its place, one, for the
+source `any`: true lets of eight positions behind the same one only that one count which the network rates highest for the side that has moved. fill: the part of every ring that has to be
+full before the first step. choose: steps between two looks for the most used relation rows. look: steps between two readings of the held-out sets, worst: how many times the start's loss
+they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves.
 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the
 small layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h. `drawn` lets the run begin from
@@ -49,7 +50,7 @@ import torch
 import heldout
 import net as files
 import store
-from feed import KINDS, SOURCES, Feed
+from feed import GROUP, KINDS, SOURCES, Feed
 from feed import files as feed_files
 from ref import Reference
 from rings import Dry, Rings
@@ -57,6 +58,7 @@ from state import held, load_state, network, read, save, state
 from step import Step
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+UNITS = {"any": GROUP}   # records that belong together
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
@@ -113,7 +115,7 @@ def awaited(name):
 
 def shares(run):
     """Each source's records in a batch and its part of the weight. The games have what the others leave"""
-    others = {kind: (round(s["rows"] * run["positions"]), s["weight"]) for kind, s in run["sources"].items() if kind != "games"}
+    others = {kind: (round(s["rows"] * run["positions"] / UNITS.get(kind, 1)) * UNITS.get(kind, 1), s["weight"]) for kind, s in run["sources"].items() if kind != "games"}
     return {"games": (run["positions"] - sum(k for k, _ in others.values()), 1.0 - sum(w for _, w in others.values())), **others}
 
 
@@ -163,7 +165,7 @@ class Job:
         def work():
             try:
                 feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91")))
-                self.rings = Rings(feed.fill, {kind: (k, ring[kind], run["sources"][kind]["draws"]) for kind, (k, _) in self.shares.items()}, seed)
+                self.rings = Rings(feed.fill, {kind: (k, ring[kind], run["sources"][kind]["draws"]) for kind, (k, _) in self.shares.items()}, seed, units=UNITS)
                 self.feed = feed
             except Exception as e:
                 self.dead = e
@@ -215,6 +217,14 @@ class Job:
         say("[rows] " + ", ".join(f"{kind} {k:,} rows ({k / n:.1%}) with {part:.1%} of the weight, {each:.3f} each" for kind, k, part, each in rows) + f", times the record's own. {self.feed.share('games'):.4f} of the games stay")
         return torch.cat([torch.full((k,), each, dtype=torch.float32, device=self.S.dev) for _, k, _, each in rows])
 
+    def groups(self):
+        """Where in a batch the positions behind moves of one and the same position stand, if only the one that the network likes best for the side that has moved shall count"""
+        if not self.run["sources"].get("any", {}).get("one"):
+            return None
+        kinds = list(self.shares)
+        at = sum(self.shares[kind][0] for kind in kinds[:kinds.index("any")])
+        return slice(at, at + self.shares["any"][0])
+
     # ---- the loop
     def train(self):
         self.feeding.join()
@@ -222,7 +232,7 @@ class Job:
             raise RuntimeError(f"the feeder does not start: {self.dead}") from self.dead
         S, run, rings = self.S, self.run, self.rings
         rings.fill_up(run["fill"], say=say)
-        each = self.weigh()
+        each, groups = self.weigh(), self.groups()
         if self.minutes:
             self.until = time.time() + 60 * self.minutes
         say(f"the first step after {time.time() - START:.0f} s, the last one before {time.strftime('%H:%M:%S', time.gmtime(self.until))}. {rings.news()}")
@@ -238,7 +248,7 @@ class Job:
             if S.done == begun or S.done - chosen >= run["choose"]:
                 S.choose(rec)
                 chosen = S.done
-            self.sum += S.train(rec, rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each, run["seed"])
+            self.sum += S.train(rec, rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each, run["seed"], groups)
             if S.done % TELL == 0:
                 self.tell()
             if S.done % run["look"] == 0 and S.done < self.steps:

@@ -32,10 +32,10 @@ class Dry(RuntimeError):
 
 
 class Ring:
-    def __init__(self, kind, k, records, draws, fill, seed, dev="cuda", piece=PIECE):
+    def __init__(self, kind, k, records, draws, fill, seed, dev="cuda", piece=PIECE, unit=1):
         self.kind, self.k, self.rows, self.draws, self.fill, self.dev = kind, k, max(4, records // k), draws, fill, dev
         self.data = torch.empty((self.rows * k, 4), dtype=torch.int64, device=dev)
-        self.shift = torch.randint(1 << 40, (k,), device=dev, generator=torch.Generator(device=dev).manual_seed(seed))
+        self.shift = torch.randint(1 << 40, (k // unit,), device=dev, generator=torch.Generator(device=dev).manual_seed(seed)).repeat_interleave(unit)
         self.col = torch.arange(k, device=dev)
         self.full = self.next = 0                  # rows that hold records, the row that is written next
         self.round = self.at = self.drawn = 0      # rows that this round draws from, its batches so far, all batches
@@ -116,10 +116,11 @@ class Ring:
 
 
 class Rings:
-    def __init__(self, fill, sources, seed, dev="cuda", piece=PIECE):
-        """fill(kind, address, records) puts fresh records into memory and returns when they are there, without holding Python up. sources: kind to (k, records, draws)"""
+    def __init__(self, fill, sources, seed, dev="cuda", piece=PIECE, units=None):
+        """fill(kind, address, records) puts fresh records into memory and returns when they are there, without holding Python up. sources: kind to (k, records, draws). units: for a kind whose
+        neighbours belong together how many of them, k being a multiple of that"""
         self.dev, self.n = dev, sum(k for k, _, _ in sources.values())
-        self.rings = [Ring(kind, *s, fill, seed + i, dev, piece) for i, (kind, s) in enumerate(sources.items())]
+        self.rings = [Ring(kind, *s, fill, seed + i, dev, piece, (units or {}).get(kind, 1)) for i, (kind, s) in enumerate(sources.items())]
 
     def take_in(self):
         for r in self.rings:
