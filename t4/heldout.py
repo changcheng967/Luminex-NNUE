@@ -62,6 +62,23 @@ def edge(rec):
     return torch.where((rec[:, 26] & 1) == 1, white, -white)
 
 
+def knowledge(p, t, men):
+    """The loss with the best straight line through the values of each of the eight readouts. A few hundred steps on another mix of positions shift every readout's size and offset and with them the
+    loss by several percent, although the network knows no more than before. This number leaves both out. From quiet positions alone"""
+    x, y, g = p / SCALE, torch.sigmoid(t / SCALE), (men.long() - 1) >> 2
+    many = torch.bincount(g, minlength=8).clamp(min=1)
+    a, b, best = x.new_ones(8), x.new_zeros(8), x.new_full((8,), float("inf"))
+    for wide in (0.4, 0.15, 0.05, 0.02):   # a grid around the best line so far, finer every time
+        a0, b0 = a.clone(), b.clone()
+        for i in range(-4, 5):
+            for j in range(-4, 5):
+                a1, b1 = a0 + wide * i / 4, b0 + wide * j / 4
+                now = torch.zeros(8, device=x.device).index_add_(0, g, (torch.sigmoid(a1[g] * x + b1[g]) - y).abs() ** 3) / many
+                better = now < best
+                a, b, best = torch.where(better, a1, a), torch.where(better, b1, b), torch.where(better, now, best)
+    return float((best * many).sum() / len(x))
+
+
 @torch.no_grad()
 def measure(rec, p):
     """The numbers of one set from its values p [n]"""
@@ -75,6 +92,7 @@ def measure(rec, p):
          "corr": float(torch.corrcoef(torch.stack((p[near], t[near])).double())[0, 1])}
     phase = (rec[:, 27] < 26).int() + (rec[:, 27] < 13).int()   # the three tables of the first layer
     r["men"] = [float(cubes[quiet & (phase == k)].double().mean()) for k in range(3)]
+    r["known"] = knowledge(p[quiet], t[quiet], rec[:, 27][quiet])
     for k, name in enumerate("qci"):
         if bool((kind == k).any()):
             r[name] = float(off[kind == k].mean())
@@ -108,7 +126,8 @@ def text(tag, r):
     kinds = " ".join(f"{k}={r[k]:.1f}" for k in "qci" if k in r)
     up = " ".join(f"{k} {r[k][0]:+.0f}/{r[k][1]:+.0f}" for k in ("piece", "rook", "queen") if k in r)
     return (f"[{tag}] loss={r['loss']:.6f} MAE={r['mae']:.1f}cp ({kinds}) corr(|t|<800)={r['corr']:.3f} | quiet material up, pred/label: {up or '-'} | {r['n']:,} positions | "
-            f"with 26 men and more {r['men'][0]:.6f}, 13 to 25 {r['men'][1]:.6f}, 12 and fewer {r['men'][2]:.6f}\n"
+            f"with 26 men and more {r['men'][0]:.6f}, 13 to 25 {r['men'][1]:.6f}, 12 and fewer {r['men'][2]:.6f} | "
+            f"with the best line for each readout {r['known']:.9f}\n"
             f"[GATE {tag}] loss={r['loss']:.9f}")
 
 
