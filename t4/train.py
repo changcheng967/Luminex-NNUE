@@ -31,7 +31,7 @@ small layers for experiments, `decided` a loss that cares less for decided posit
 look of their own, from and to, the share of its loss and perhaps a floor, see step.py. `drawn` lets the run begin from
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
 beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
-alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "at": STEP} a certain one, which store.forget() has to be told to keep."""
 import argparse
 import glob
@@ -63,7 +63,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91")
+MAY = ("without", "small", "decided", "uneven", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random")
 
 
 def usual(rec, value, quick):
@@ -179,7 +179,7 @@ class Job:
 
         def work():
             try:
-                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91")))
+                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91"), random=run.get("random")))
                 self.rings = Rings(feed.fill, {kind: (k, ring[kind], run["sources"][kind]["draws"]) for kind, (k, _) in self.shares.items()}, seed)
                 self.feed = feed
             except Exception as e:

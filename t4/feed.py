@@ -142,9 +142,10 @@ GAMES3 = """
 """
 
 
-def files(site=SITE, more=(), older=0, seed=0, t91=None):
+def files(site=SITE, more=(), older=0, seed=0, t91=None, random=None):
     """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE or STORED. older: bytes of
-    the files in OLDER that join the games, or a little more, others for another seed. t91: "bt4" or "search" for the games of test91 alone, without January, under those labels"""
+    the files in OLDER that join the games, or a little more, others for another seed. t91: "bt4" or "search" for the games of test91 alone, without January, under those labels. random: so many
+    of the files in RANDOM alone"""
     out = []
 
     def add(source, name, dataset, path, size, end=None, sha256=""):
@@ -163,7 +164,7 @@ def files(site=SITE, more=(), older=0, seed=0, t91=None):
         add("games", f"t80_{ym}", "xushawn/test80-bt4-relabel", f"test80-{month}-2tb7p.min-v2.v6.relabel-BT4-tf13tune-histfix.binpack", size)
     for k, size in enumerate(SEARCHED, 1):   # from 1 on, file 000 is not to be read
         add("searched", f"searched_{k:03d}", "xushawn/sf-searchtree-bt4", f"sf-searchtree-n200k.{k:03d}.relabel-BT4-tf13tune.binpack", size)
-    for k, size in enumerate(RANDOM):
+    for k, size in enumerate(RANDOM[:random]):
         add("random", f"random_{k:03d}", "xushawn/t80-randmove", f"t80-randmove.{k:03d}.relabel-BT4-tf13tune.binpack", size)
     old = [(dataset, *f) for dataset, many in OLDER.items() for f in many]
     for i in np.random.default_rng(seed).permutation(len(old)):
