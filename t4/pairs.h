@@ -29,7 +29,9 @@ typedef unsigned short u16;
 #define AW 32        // warps in a block of add_uses()
 #endif
 #define USES 96      // places for a view's rows
-#define EACH 256     // groups that a block of sums() or add_uses() takes, 4,096 views
+#ifndef SMS
+#define SMS 40       // blocks a tile, one for each multiprocessor, so that all of them work on the same tile
+#endif
 #define TILES 8
 #define PLACES (NREL + 1)
 
@@ -40,8 +42,8 @@ DEV int high(u32 v) { return (int)(v - (u32)low(v)) >> 16; }
 DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
 DEV u32 joined(u32 low, u32 high, u32 by) { return __funnelshift_rc(low, high, by); }   // the 64 bits high:low moved down
 
-// A view's list has three parts: hot rows as byte offsets in the tile (place << 6), then places below 65,536, then places less 65,536. The first two are filled up to an
-// even number with an entry 0. counts holds the parts' ends, eight bits each.
+// A view's list has three parts: hot rows as byte offsets in the tile (place << 6), then places below 65,536, then places less 65,536. The first two are filled up to a
+// multiple of four with entries 0. counts holds the parts' ends, eight bits each.
 struct Ends { int hot, middle, all; };
 DEV Ends ends_of(u32 c) { Ends e = {(int)(c & 255u), (int)(c >> 8 & 255u), (int)(c >> 16 & 255u)}; return e; }
 
@@ -56,95 +58,87 @@ DEV void add_far(uint4& a, const uint4* tab, u32 o) {   // two others by their p
     a.x += x.x + y.x; a.y += x.y + y.y; a.z += x.z + y.z; a.w += x.w + y.w;
 }
 
-DEV void one_view(uint4& a, const char* tile, const uint4* tab, const u32* l, const Ends& e) {   // the sum of a view's rows, four words of it
-    const uint4* l4 = (const uint4*)l;
-    int j = 0;
-    const int h = e.hot >> 1, m = e.middle >> 1;   // words
-    uint4 o = l4[0];
-    for (; j < m; j += 4) {
-        if (j) o = l4[j >> 2];
-        const u32 w[4] = {o.x, o.y, o.z, o.w};
-#pragma unroll
-        for (int k = 0; k < 4; ++k) {
-            if (j + k < h) add_near(a, tile, w[k]);
-            else if (j + k < m) add_far(a, tab, w[k]);
-        }
+DEV void one_view(uint4& a, const char* tile, const uint4* tab, const u16* l, const Ends& e) {   // the sum of a view's rows, four words of it
+    for (int j = 0; j < e.hot; j += 4) {
+        const uint2 o = *(const uint2*)(l + j);
+        add_near(a, tile, o.x);
+        add_near(a, tile, o.y);
     }
-    const u16* rest = (const u16*)l;
-    for (int k = e.middle; k < e.all; ++k) {
-        const uint4 x = tab[(size_t)(rest[k] + 65536u) * 4];
+    for (int j = e.hot; j < e.middle; j += 4) {
+        const uint2 o = *(const uint2*)(l + j);
+        add_far(a, tab, o.x);
+        add_far(a, tab, o.y);
+    }
+    for (int j = e.middle; j < e.all; ++j) {
+        const uint4 x = tab[(size_t)(l[j] + 65536u) * 4];
         a.x += x.x; a.y += x.y; a.z += x.z; a.w += x.w;
     }
 }
 
-// All views' sums. hi [8][PLACES][16] words, groups: how many groups there are, uses [SLOTS][48] words, counts [SLOTS]. Out: xr [8][SLOTS][16] words. Blocks go tile by tile.
-extern "C" __global__ __launch_bounds__(SW * 32) void sums(const uint4* hi, const int* groups, const u32* uses, const u32* counts, uint4* xr) {
+// All views' sums. hi [8][PLACES][16] words, groups: how many groups there are, uses [SLOTS][96] of 16 bits, counts [SLOTS]. Out: xr [8][SLOTS][16] words. Blocks go tile by tile.
+extern "C" __global__ __launch_bounds__(SW * 32) void sums(const uint4* hi, const int* groups, const u16* uses, const u32* counts, uint4* xr) {
     const int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, q = lane >> 2, s = lane & 3, n = groups[96];
-    if ((int)blockIdx.x * EACH >= n) return;
     const uint4* tab = hi + (size_t)t * (PLACES * 4);
     for (int i = tid; i < HOT * 4; i += SW * 32) shared4[i] = tab[i];
     __syncthreads();
     const char* tile = (const char*)(shared4 + s);
     tab += s;
-    for (int k = tid >> 5; k < EACH; k += SW) {
-        const int g = blockIdx.x * EACH + k;
-        if (g >= n) break;
+    for (int g = (int)blockIdx.x * n / SMS + (tid >> 5), to = ((int)blockIdx.x + 1) * n / SMS; g < to; g += SW) {
         const size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
         uint4 a0 = make_uint4(0u, 0u, 0u, 0u), a1 = a0;
-        one_view(a0, tile, tab, uses + v0 * (USES / 2), ends_of(counts[v0]));
-        one_view(a1, tile, tab, uses + v1 * (USES / 2), ends_of(counts[v1]));
+        one_view(a0, tile, tab, uses + v0 * USES, ends_of(counts[v0]));
+        one_view(a1, tile, tab, uses + v1 * USES, ends_of(counts[v1]));
         xr[((size_t)t * SLOTS + v0) * 4 + s] = a0;
         xr[((size_t)t * SLOTS + v1) * 4 + s] = a1;
     }
 }
 
+DEV void near_two(char* sum, u32 o, u32 p, u32 first, u32 second) {
+    const u32 x = (o & 0xFFFFu) | p, y = (o >> 16) | p;
+    atomicAdd((u32*)(sum + x), first);
+    atomicAdd((u32*)(sum + (x ^ 32u)), second);
+    atomicAdd((u32*)(sum + y), first);
+    atomicAdd((u32*)(sum + (y ^ 32u)), second);
+}
+DEV void far_one(u32* tab, u32 place, u32 a, u32 b) {
+    u32* const r = tab + (size_t)place * 16;
+    if (place) {   // an entry that only fills up the list is nobody's
+        atomicAdd(r, a);
+        atomicAdd(r + 8, b);
+    }
+}
+
 // The rows' gradients. gx [8][SLOTS][16]: the views' ones in words. far [8][PLACES][16] words: added to, for the places from HOT on, zero before. near [8][HOT][32]: 32-bit sums of the hot rows,
-// added to, zero before. A thread has eight views of its warp's 32, two at a time, and adds a word to each half of a row. Neighbours begin with different halves, and
+// added to, zero before. A thread has four views of its warp's sixteen, one after the other, and adds a word to each half of a row. Neighbours begin with different halves, and
 // their lists with rows of different parity, so the 32 adds of a warp fall on 32 banks of shared memory.
-extern "C" __global__ __launch_bounds__(AW * 32) void add_uses(const u32* gx, const int* groups, const u32* uses, const u32* counts, u32* far, int* near) {
-    const int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3, n = groups[96];
-    if ((int)blockIdx.x * EACH >= n) return;
+extern "C" __global__ __launch_bounds__(AW * 32) void add_uses(const u32* gx, const int* groups, const u16* uses, const u32* counts, u32* far, int* near) {
+    const int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, q = lane >> 2, s = lane & 3, n = groups[96];
     for (int i = tid; i < HOT * 4; i += AW * 32) shared4[i] = make_uint4(0u, 0u, 0u, 0u);
     __syncthreads();
     char* const sum = (char*)shared4;
     const u32 p = (u32)((s & 1) * 8 + q) * 4u;
-    u32* const ftile = far + (size_t)t * (PLACES * 16) + q;
-    for (int k = warp; k < EACH; k += AW) {
-        const int g = blockIdx.x * EACH + k;
-        if (g >= n) break;
+    u32* const tab = far + (size_t)t * (PLACES * 16) + q;
+    for (int g = (int)blockIdx.x * n / SMS + (tid >> 5), to = ((int)blockIdx.x + 1) * n / SMS; g < to; g += AW) {
         const u32* w = gx + ((size_t)t * SLOTS + (size_t)g * 16 + s) * 16 + q;
-#pragma unroll
         for (int h = 0; h < 4; ++h) {   // four neighbouring views at a time
             const size_t v = (size_t)g * 16 + h * 4 + s;
             const u32 a = w[h * 64], b = w[h * 64 + 8];
             const Ends e = ends_of(counts[v]);
             const u32 first = s & 1 ? b : a, second = s & 1 ? a : b;
-            const uint4* l = (const uint4*)(uses + v * (USES / 2));
-            for (int j = 0; j < e.middle; j += 8) {
-                const uint4 o4 = l[j >> 3];
-                const u32 o[4] = {o4.x, o4.y, o4.z, o4.w};
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    const u32 x = o[i] & 0xFFFFu, y = o[i] >> 16;
-                    if (j + 2 * i < e.hot) {
-                        atomicAdd((u32*)(sum + (x | p)), first);
-                        atomicAdd((u32*)(sum + ((x | p) ^ 32u)), second);
-                        atomicAdd((u32*)(sum + (y | p)), first);
-                        atomicAdd((u32*)(sum + ((y | p) ^ 32u)), second);
-                    } else if (j + 2 * i < e.middle) {
-                        atomicAdd(ftile + (size_t)x * 16, a);
-                        atomicAdd(ftile + (size_t)x * 16 + 8, b);
-                        atomicAdd(ftile + (size_t)y * 16, a);
-                        atomicAdd(ftile + (size_t)y * 16 + 8, b);
-                    }
-                }
+            const u16* l = uses + v * USES;
+            for (int j = 0; j < e.hot; j += 4) {
+                const uint2 o = *(const uint2*)(l + j);
+                near_two(sum, o.x, p, first, second);
+                near_two(sum, o.y, p, first, second);
             }
-            const u16* rest = (const u16*)l;
-            for (int i = e.middle; i < e.all; ++i) {
-                u32* const r = ftile + (size_t)(rest[i] + 65536u) * 16;
-                atomicAdd(r, a);
-                atomicAdd(r + 8, b);
+            for (int j = e.hot; j < e.middle; j += 4) {
+                const uint2 o = *(const uint2*)(l + j);
+                far_one(tab, o.x & 0xFFFFu, a, b);
+                far_one(tab, o.x >> 16, a, b);
+                far_one(tab, o.y & 0xFFFFu, a, b);
+                far_one(tab, o.y >> 16, a, b);
             }
+            for (int j = e.middle; j < e.all; ++j) far_one(tab, l[j] + 65536u, a, b);
         }
     }
     __syncthreads();

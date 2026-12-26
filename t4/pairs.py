@@ -14,26 +14,30 @@ import torch
 from cuda import Module, Timer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROWS, TILES, HOT, USES, EACH = 121724, 8, 1016, 96, 256
+ROWS, TILES, HOT, USES, SMS = 121724, 8, 1016, 96, 40
 PARTS = ("hi", "lo", "mo", "ve", "mx")
 
 
-def compact(rel, cnt, place):
+def compact(rel, cnt, place, beyond=None):
     """The lists that pairs.h reads, from rows' numbers rel int [slots, k] of which the first cnt [slots] count, in plain PyTorch (the trainer's own kernel writes them at once):
-    uses int16 [slots, 96], counts int32 [slots]"""
+    uses int16 [slots, 96], counts int32 [slots]. beyond: rows with this place and later ones are left out, for timings"""
     dev, S = rel.device, rel.shape[0]
     on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
     p = torch.where(on, place[rel.clamp(max=ROWS - 1).long()], 0)
+    if beyond is not None:
+        on = on & (p < beyond)
+        p = torch.where(on, p, 0)
     hot, middle, far = on & (p < HOT), on & (p >= HOT) & (p < 65536), on & (p >= 65536)
     slot = torch.arange(S, device=dev).view(-1, 1)
     late = ((p ^ slot ^ (slot >> 1)) & 1) == 1   # hot rows of the other parity come second
     key = torch.where(hot, late.int(), torch.where(middle, 3, torch.where(far, 5, 6)))
     a, b, c = hot.sum(1), middle.sum(1), far.sum(1)
-    key = torch.cat((key, torch.where(a % 2 == 1, 2, 6).view(-1, 1), torch.where(b % 2 == 1, 4, 6).view(-1, 1)), 1)
+    fill = torch.arange(3, device=dev).view(1, -1)   # up to three entries fill each of the first two parts up to a multiple of four
+    key = torch.cat((key, torch.where(fill < (-a % 4).view(-1, 1), 2, 6), torch.where(fill < (-b % 4).view(-1, 1), 4, 6)), 1)
     entry = torch.where(hot, p * 64, torch.where(far, p - 65536, p))
-    entry = torch.cat((entry, entry.new_zeros(S, 2)), 1)
+    entry = torch.cat((entry, entry.new_zeros(S, 6)), 1)
     entry = torch.gather(entry, 1, torch.sort(key, dim=1, stable=True).indices)[:, :USES]
-    a, b = a + a % 2, b + b % 2
+    a, b = a + -a % 4, b + -b % 4
     counts = a | (a + b) << 8 | (a + b + c).clamp(max=USES) << 16
     return torch.where(entry > 32767, entry - 65536, entry).to(torch.int16).contiguous(), counts.int().contiguous()
 
@@ -45,7 +49,7 @@ class Pairs:
             timer = Timer()
             timer.on = False
         self.timer = timer
-        self.mod = Module(source or open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, SW=sw, AW=aw, **more), "pairs.h")
+        self.mod = Module(source or open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, SMS=SMS, SW=sw, AW=aw, **more), "pairs.h")
         self.k_sums, self.k_add, self.k_step = self.mod.kernel("sums", HOT * 64, "shared"), self.mod.kernel("add_uses", HOT * 64, "shared"), self.mod.kernel("step_rows", carveout="cache")
         zero = lambda *s: torch.zeros(s, dtype=torch.int32, device=dev)   # noqa: E731
         self.hi, self.lo, self.mo, self.ve, self.mx, self.far = (zero(TILES, ROWS + 1, 16) for _ in range(6))
@@ -100,7 +104,7 @@ class Pairs:
 
     # ---- a step
     def _grid(self):
-        return ((self.slots // 16 + EACH - 1) // EACH, TILES)
+        return (SMS, TILES)
 
     def sums(self, o, uses, counts, xr):
         self.k_sums(self.hi, o.bg, uses, counts, xr, grid=self._grid(), block=32 * self.sw)

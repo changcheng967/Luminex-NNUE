@@ -107,10 +107,10 @@ for name, r in batches.items():
     lowest = ((v1.view(torch.int32) >> 13) - 65536).clamp(0, 65535)
     offv = int(((vk < lowest - 1) | (vk > lowest + 2)).sum()) + int((xk != torch.maximum(x0, vk)).sum())
     way = m1 * rate / (wide(xk).sqrt() * root + eps) * 2.0 ** 27
-    off = (P.weights() - (w - way).clamp(-(127 << 20), 127 << 20)).abs()
+    off = (P.weights().double() - (w.double() - way.double()).clamp(-(127 << 20), 127 << 20)).abs()
     offw = int((off > 2 + way.abs() * 1e-4).sum())
     n = ROWS * 256
-    check(f"{name}, the optimizer's step", offw == 0 and offm + offv < 1e-5 * n and int(P.far.abs().max()) + int(P.near.abs().max()) == 0,
+    check(f"{name}, the optimizer's step", offw == 0 and offm + offv < 1e-5 * n and not P.far.any() and not P.near.any(),
           f"{offw} weights, {offm} and {offv} moments of {n:,} off, largest difference {float(off.max()):.1f} steps of 2^-27 of ways up to {float(way.abs().max()):.0f}, the sums are {'empty' if not P.far.any() and not P.near.any() else 'NOT empty'} again")
     del G, m1, v1, mk, vk, xk, lowest, way, off, want, got, mb, v0, x0
     P.load(w)
@@ -129,24 +129,7 @@ for name, r in batches.items():
             P.k_step(P.hi, P.lo, P.mo, P.ve, P.mx, P.far, P.near, gain, 1e-12, b1, b2, eps, root, i, grid=640, block=256)
     print(f"TIME {name}: " + ", ".join(f"{k} {v:.2f}" for k, v in T.report().items()) + " ms", flush=True)
 
-FAR = ("                    } else if (j + 2 * i < e.middle) {\n                        atomicAdd(ftile", "                    } else if (tid < 0) {\n                        atomicAdd(ftile")
-NEAR = ("                    if (j + 2 * i < e.hot) {", "                    if (j + 2 * i < e.hot && tid < 0) {")
-REST = ("            for (int i = e.middle; i < e.all; ++i) {\n                u32* const r", "            for (int i = e.middle; i < 0; ++i) {\n                u32* const r")
-ZERO = ("            if (x.x | x.y | x.z | x.w) far[i] = make_uint4(0u, 0u, 0u, 0u);\n", "")
-FARR = ("            else if (j + k < m) add_far(a, tab, w[k]);", "")
-RESTR = ("    for (int k = e.middle; k < e.all; ++k) {", "    for (int k = e.middle; k < 0; ++k) {")
-NEARR = ("            if (j + k < h) add_near(a, tile, w[k]);", "            if (j + k < h) a.x += w[k];")
-for what, kernel, shape, cuts in (("16 warps", "add", dict(aw=16), ()), ("24 warps", "add", dict(aw=24), ()), ("without rows outside shared memory", "add", {}, (FAR, REST)), ("without places beyond 65,535", "add", {}, (REST,)),
-                                  ("without hot rows", "add", {}, (NEAR,)), ("without both", "add", {}, (FAR, NEAR, REST)), ("16 warps", "sums", dict(sw=16), ()), ("without rows outside shared memory", "sums", {}, (FARR, RESTR)),
-                                  ("without hot rows", "sums", {}, (NEARR,)), ("without both", "sums", {}, (FARR, NEARR, RESTR))):
-    src = SRC
-    for a, b in cuts:
-        if a not in src:
-            raise SystemExit(f"FAIL: pairs.h has no line {a[:80]!r}")
-        src = src.replace(a, b)
-    q = Pairs(S.board.slots, source=src, **shape)
-    for k in ("hi", "lo", "mo", "ve", "mx", "far", "near", "place"):
-        setattr(q, k, getattr(P, k))
+def timed(q, kernel, uses, counts):
     T = Timer()
     for i in range(24):
         T.on = i >= 4
@@ -155,8 +138,25 @@ for what, kernel, shape, cuts in (("16 warps", "add", dict(aw=16), ()), ("24 war
                 q.add(gx, o, uses, counts)
             else:
                 q.sums(o, uses, counts, xr)
-    print(f"PART {kernel} {what}: {T.report()['x']:.2f} ms", flush=True)
-    P.far.zero_(); P.near.zero_()
+    P.far.zero_()
+    P.near.zero_()
+    return T.report()["x"]
+
+
+def other(src=SRC, **shape):
+    q = Pairs(S.board.slots, source=src, **shape)
+    for k in ("hi", "lo", "mo", "ve", "mx", "far", "near", "place"):
+        setattr(q, k, getattr(P, k))
+    return q
+
+
+for beyond in (HOT, 8192, 16384, 24576, 32768, 49152, 65536, None):   # where does the second level cache stop helping?
+    u, c = compact(S.rel, S.cnt, P.place, beyond)
+    kept = float((counts >> 16).sum()) if beyond is None else float(many[P.place < beyond].sum()) / total
+    print(f"PART rows up to place {beyond}" + (f", {kept:.1%} of the uses" if beyond else ", all") + f": sums {timed(P, 'sums', u, c):.2f} ms, add {timed(P, 'add', u, c):.2f} ms", flush=True)
+for aw in (8, 16, 24):
+    q = other(aw=aw, sw=max(aw, 16))
+    print(f"PART {aw} warps: add {timed(q, 'add', uses, counts):.2f} ms, {max(aw, 16)} warps: sums {timed(q, 'sums', uses, counts):.2f} ms", flush=True)
     del q
 print("memory at most", torch.cuda.max_memory_allocated() // 2 ** 20, "MiB")
 print("ALL CHECKS PASS" if not bad else "FAILED: " + ", ".join(bad), flush=True)
