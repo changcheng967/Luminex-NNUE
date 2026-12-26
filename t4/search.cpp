@@ -353,7 +353,7 @@ void report(Search& S, const Tree& t)
     const Node& r = t.node[size_t(t.root)];
     const auto& moves = S.played[size_t(s.game)];
     const int real = t.ply < int(moves.size()) ? moves[size_t(t.ply)] : -1;
-    char line[600];
+    char line[300];
     const double q = r.n ? r.q / r.n : r.q0, d = r.n ? r.d / r.n : r.d0;
     const auto three = [](double q, double d) { return std::array<double, 3>{(1 + q - d) / 2, d, (1 - q - d) / 2}; };
     const auto v = three(q, d), raw = three(r.q0, r.d0);
@@ -362,26 +362,20 @@ void report(Search& S, const Tree& t)
         by[size_t(k)] = r.edges + k;
     const auto n_of = [&](int e) { return t.edge[size_t(e)].child < 0 ? 0 : t.node[size_t(t.edge[size_t(e)].child)].n; };
     std::stable_sort(by.begin(), by.end(), [&](int a, int b) { return n_of(a) != n_of(b) ? n_of(a) > n_of(b) : t.edge[size_t(a)].p > t.edge[size_t(b)].p; });
-    int below = 0;
-    for (const int e : by)
-        below += n_of(e);
-    std::snprintf(line, sizeof line, "%d\t%d\t%c\t%d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f", s.game, t.ply, r.b.white ? 'w' : 'b', r.n, v[0], v[1], v[2], raw[0], raw[1], raw[2]);
-    S.out += line;
-    const auto tell = [&](int e) {   // move, visits, share, W, D, L for the side that makes it, prior
+    std::snprintf(line, sizeof line, "%d\t%d\t%c\t%d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t", s.game, t.ply, r.b.white ? 'w' : 'b', r.n, v[0], v[1], v[2], raw[0], raw[1], raw[2]);
+    S.out += line + (real < 0 ? "-" : text_of(real)) + "\t";
+    bool some = false;
+    for (const int e : by) {   // the move, its chance by the network alone, its visits, and won less lost for the side that makes it
         const Edge& x = t.edge[size_t(e)];
-        const Node* const c = x.child < 0 ? nullptr : &t.node[size_t(x.child)];
-        const auto w = c && c->n ? three(-c->q / c->n, c->d / c->n) : std::array<double, 3>{NAN, NAN, NAN};
-        std::snprintf(line, sizeof line, "\t%s\t%d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f", text_of(x.move).c_str(), c ? c->n : 0, below ? double(c ? c->n : 0) / below : 0., w[0], w[1], w[2], double(x.p));
+        if (x.child < 0 || !t.node[size_t(x.child)].n)
+            continue;
+        const Node& c = t.node[size_t(x.child)];
+        std::snprintf(line, sizeof line, "%s%s:%.4f:%d:%.4f", some ? " " : "", text_of(x.move).c_str(), double(x.p), c.n, -c.q / c.n);
         S.out += line;
-    };
-    int mine = -1;
-    for (const int e : by)
-        if (t.edge[size_t(e)].move == real)
-            mine = e;
-    const std::string none = "\t-\t0\tnan\tnan\tnan\tnan\tnan";
-    by.empty() ? void(S.out += none) : tell(by[0]);
-    by.size() < 2 ? void(S.out += none) : tell(by[1]);
-    mine < 0 ? void(S.out += none) : tell(mine);
+        some = true;
+    }
+    if (!some)
+        S.out += "-";
     std::string line_of;   // the main line
     for (int k = t.root, far = 0; far < 8 && t.node[size_t(k)].many && t.node[size_t(k)].n > 1; ++far) {
         const Node& n = t.node[size_t(k)];

@@ -2,10 +2,11 @@
 
     python t4/search.py [--visits 400] [--trees 256] [--length 12] [--begin 0] [--minutes 165] [--package ask]
 
-The games come from the store, package `ask`, file games.tsv.gz: a line with the names of the columns, of which `start` (a FEN) and `moves` (as UCI writes them) are read. The answers go into the
-package `answers`, file answers.tsv.gz, with the columns of HEAD: game (its line, from 0 on), ply (0 is the start), side to move, visits, W, D and L for the side to move after the search, the
-same three as the network gives them at one look, then for the best move, the second one and the one that was played: the move, its visits, its share of them, W, D and L for the side
-that makes it, and its chance by the network alone. At last the main line and the position. nan stands where a move got no visit.
+The games come from the store, package `ask`, file games.tsv.gz: a line with the names of the columns, of which `game` (any name), `result`, `start` (a FEN) and `moves` (as UCI writes them) are
+read. Lost games go first. When the card is too slow for all the visits asked for, every position gets fewer, but not under 150. The answers go into the
+package `answers`, file answers.tsv.gz, with the columns of HEAD: game, ply (0 is the start), side to move, visits, W, D and L for the side to move after the search, the
+same three as the network gives them at one look, the move that was played, all moves that got a visit as move:chance:visits:Q, the most visited first (chance by the network alone, Q won less
+lost for the side that makes the move), the main line and the position.
 
 The tree is search.cpp's. Each position is seen with the game's moves before it. Two groups of trees take turns, so the card never waits for the processor."""
 import argparse
@@ -22,8 +23,9 @@ import numpy as np
 import feed
 import store
 
-HEAD = "game ply side visits W D L look_W look_D look_L".split() + [f"{a}{b}" for a in ("best", "second", "played") for b in ("", "_visits", "_share", "_W", "_D", "_L", "_chance")] + ["line", "fen"]
+HEAD = "game ply side visits W D L look_W look_D look_L played moves line fen".split()
 SOFT = 1.359   # the policy's temperature
+KEPT = 0.25    # of the visits about so many come with the move before
 
 _LIB = None
 
@@ -128,6 +130,22 @@ def search(lines, judge, visits, trees, length, begin, until, tell=30):
     return text
 
 
+def pace(judge, seconds=10):
+    """Positions a second that the network does alone"""
+    import torch
+    mask, clock = torch.zeros((judge.batch, 112), dtype=torch.int64, device=judge.dev), torch.zeros(judge.batch, device=judge.dev)
+    for _ in range(3):
+        judge.look(mask, clock)
+    torch.cuda.synchronize()
+    t, n = time.time(), 0
+    while time.time() - t < seconds:
+        for _ in range(4):
+            judge.look(mask, clock)
+        torch.cuda.synchronize()
+        n += 4 * judge.batch
+    return n / (time.time() - t)
+
+
 def main():
     import leela
     a = argparse.ArgumentParser()
@@ -139,9 +157,16 @@ def main():
     number = store.steps(a.package)[0][0]
     with gzip.open(store.get(a.package, number, "games.tsv.gz", os.path.join(folder, "games.tsv.gz")), "rt") as f:
         head, *rows = [x.rstrip("\n").split("\t") for x in f]
-    lines = [r[head.index("start")] + "\t" + r[head.index("moves")] for r in rows]
+    name, result, start, moves = (head.index(x) for x in ("game", "result", "start", "moves"))
+    rows.sort(key=lambda r: float(r[result]))
+    lines = [r[start] + "\t" + r[moves] for r in rows]
     judge = leela.Judge(leela.fetch(tempfile.gettempdir()), batch=a.trees)
-    text = search(lines, judge, a.visits, a.trees, a.length, a.begin, store.began() + 60 * a.minutes)
+    until, wanted = store.began() + 60 * a.minutes, sum(len(r[moves].split()) + 1 - a.begin for r in rows)
+    speed = pace(judge)
+    visits = max(150, min(a.visits, int(.85 * speed * (until - time.time()) / (wanted * (1 - KEPT)))))
+    print(f"[search] {len(rows)} games, {wanted:,} positions, the network alone does {speed:,.0f} a second, so each gets {visits} visits", flush=True)
+    text = search(lines, judge, visits, a.trees, a.length, a.begin, until)
+    text = "".join(f"{rows[int(x.split(chr(9), 1)[0])][name]}\t{x.split(chr(9), 1)[1]}\n" for x in text.splitlines())
     path = os.path.join(folder, "answers.tsv.gz")
     with gzip.open(path, "wt") as f:
         f.write("\t".join(HEAD) + "\n" + text)

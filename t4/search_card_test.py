@@ -70,7 +70,10 @@ for k in range(3000):
     n = lib.search_row(data[8 + 34 * k:].ctypes.data, buf.ctypes.data)
     assert n > 0
     rows.append(buf[:n].tobytes().decode().split("\t"))
-best = {int(x.split("\t")[0]): x.split("\t")[search.HEAD.index("best")] for x in search.search([r[0] + "\t" for r in rows], judge, 1, 256, 1, 0, time.time() + 300).splitlines()}
+best = {}   # with two visits the second one goes to the move that the policy likes most
+for x in search.search([r[0] + "\t" for r in rows], judge, 2, 256, 1, 0, time.time() + 300).splitlines():
+    x = x.split("\t")
+    best[int(x[0])] = x[search.HEAD.index("moves")].split(":")[0]
 same = np.mean([best[k] == r[1] for k, r in enumerate(rows)])
 check(same > .6, f"both networks name the same best move in {same:.3f} of {len(rows):,} rows")
 print("THE SEARCH ON THE CARD PASSES" if not bad else f"THE SEARCH ON THE CARD FAILS: {bad}", flush=True)
