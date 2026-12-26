@@ -288,6 +288,32 @@ i64 own_met(void* h, const char* text, u64 bytes, u8* row, std::int16_t* move, s
     return out.n;
 }
 
+// Rows as lines of FEN, for an engine. Gives the bytes written
+i64 own_lines(const u8* row, i64 n, char* out, i64 room)
+{
+    i64 k = 0;
+    for (; n > 0; --n, row += 34) {
+        const u64 all = be64(row), low = le64(row + 8), high = le64(row + 16);
+        u64 c[4];
+        for (int j = 0; j < 4; ++j)
+            c[j] = _pdep_u64(_pext_u64(low, NIBBLES << j) | _pext_u64(high, NIBBLES << j) << 16, all);
+        const u64 more = c[3] & c[2], pawn = more & ~c[1] & ~c[0], rook_w = more & ~c[1] & c[0], rook_b = more & c[1] & ~c[0], king_b = more & c[1] & c[0];
+        Board b{};
+        b.all = all;
+        b.planes = v4{c[1] | (more & c[0]), (c[2] & ~more) | rook_w | rook_b, (c[3] & ~more) | king_b, (c[0] & ~more) | (more & c[1]) | (pawn & ~(RANK << 24))};
+        b.white = !king_b;
+        b.still = rook_w | rook_b | (rook_w ? 1ull << 4 : 0) | (rook_b ? 1ull << 60 : 0);
+        b.step = b.white ? pawn << 8 : pawn >> 8;   // the square behind the other side's pawn
+        b.clock = int(be16(row + 30));
+        const std::string s = fen_of(b) + '\n';
+        if (k + i64(s.size()) > room)
+            break;
+        std::memcpy(out + k, s.data(), s.size());
+        k += i64(s.size());
+    }
+    return k;
+}
+
 int own_kinds(const char* fen) { return kinds_of(read_fen(fen)); }
 
 }   // extern "C"

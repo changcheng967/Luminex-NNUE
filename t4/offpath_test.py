@@ -51,7 +51,7 @@ def main():
     want = int(sys.argv[1]) if len(sys.argv) > 1 else 3000
     data = score.pull(next(f for f in feed.files() if f[0] == "games"), 11)
     t = time.time()
-    rows, moves, before = score.off(data, 5, 1 / 64)
+    rows, moves, before, _ = score.off(data, 5, 1 / 64)
     t = time.time() - t
     print(f"{len(rows):,} rows from {len(data) / 1e6:.1f} MB in {t:.2f} s")
     bad, some = 0, np.random.default_rng(1).permutation(len(rows))[:want]

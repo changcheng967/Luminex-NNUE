@@ -13,7 +13,8 @@ FROM OUR OWN GAMES, which our server has in public, one file for each test. own.
 king without pawns before him, a pawn far ahead, locked pawns, all with more than twelve men), a part of the other middlegames and few of the rest, and one quiet move off a third of them. A
 unit of work is a test's file or a part of a large one, and a job takes the first ones that the store does not have. Of several cards each has units of its own. --step makes a quiet move by chance
 in six of ten positions of many more games, whatever their kind, and keeps what is quiet behind it and nothing else: our own form of the positions off Leela's games. What such positions teach grows with
-their number and not with how often each is shown (run F2).
+their number and not with how often each is shown (run F2). Our engine finds the best answer to each such move in a short search, and the row carries it with the ply 9999, as xushawn's rows have it: so
+the feeder also gets the position behind the answer, whose label costs nothing.
 
 FROM OUR OWN SEARCHES. A network is asked about positions that no game would reach, so a part of what it learns has to come from inside a search. Up to now that part came out of Stockfish's
 searches. Here our own engine, built from its public source, searches positions of our own games with main's network and names one of so many positions that it asks the network about.
@@ -66,6 +67,7 @@ ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864
          551: 12328960, 589: 11878400}
 ENGINE = "211c743414bc9bd20a2152ff9267c1a64dc6b1bf"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
 NODES, EACH, PLAYERS = 60_000, 200, 3                 # a search's nodes, how many positions stand behind one that it names, engines at once
+ANSWER = 500                                          # nodes to find the best answer to a move made by chance
 ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
 
 _LIB = None
@@ -81,6 +83,7 @@ def library():
         lib.own_rows.restype, lib.own_rows.argtypes = n, [p, p, u, ctypes.c_int, p, p, p, n, p]
         lib.own_roots.restype, lib.own_roots.argtypes = n, [p, p, u, ctypes.c_int, p, n]
         lib.own_met.restype, lib.own_met.argtypes = n, [p, p, u, p, p, p, n, p]
+        lib.own_lines.restype, lib.own_lines.argtypes = n, [p, n, p, n]
         lib.feed_pull.restype, lib.feed_pull.argtypes = n, [ctypes.c_char_p, u, u, p, n, p]
         lib.feed_error.restype = ctypes.c_char_p
         _LIB = lib
@@ -95,7 +98,7 @@ def off(chunks, seed, share):
     n = lib.off_rows(chunks.ctypes.data, len(chunks), seed, int(share * 2 ** 32), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room)
     if n < 0:
         raise RuntimeError("a chunk of games is broken")
-    return rows[:n], moves[:n], before[:n]
+    return rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16)
 
 
 def pull(f, k, room=STRETCH + (4 << 20)):
@@ -149,11 +152,21 @@ def pgns(test, k=0, parts=1):
                 yield bz2.decompress(b) if b[:3] == b"BZh" else b
 
 
+def places(moves, words):
+    """Where the moves that an engine has named stand in the lists of legal ones, -1 for one that is not there. Castling is the king's way for the engine and his way onto the rook in the lists"""
+    way = np.array([[ord(c) for c in w[:4]] for w in words], np.int64)
+    go, to = way[:, 0] - 97 + 8 * (way[:, 1] - 49), way[:, 2] - 97 + 8 * (way[:, 3] - 49)
+    same = ((moves & 0xFFF) == (go | to << 6)[:, None]) & ((moves >> 12 & 3) != 2)
+    castled = (np.abs(to - go) == 2) & (go % 56 == 4)
+    same |= castled[:, None] & (moves == (go | np.where(to > go, to + 1, to - 2) << 6 | 2 << 12)[:, None])
+    return np.where(same.any(1), same.argmax(1), -1).astype(np.int16)
+
+
 class Own:
-    """Rows of our own games. Between two units comes None"""
+    """Rows of our own games, each with the place of the best answer among its moves, or -1 where Leela shall name it. Between two units comes a number"""
 
     def __init__(self, name, seed, card=(0, 1), tests=TESTS, part=PART, chances=CHANCES):
-        self.chances = chances
+        self.chances, self.place = chances, threading.local()
         done = {s for s, _ in store.steps(name)}
         every = [(1000 * t + k, t, k, n) for t, size in tests.items() for n in (-(-size // part),) for k in range(n)][card[0]::card[1]]
         self.units = [u for u in every if u[0] not in done]
@@ -164,7 +177,26 @@ class Own:
     def open(self, number, chances):
         return library().own_open(self.seed + number, np.minimum(np.array(chances) * 2.0 ** 32, 2.0 ** 32 - 1).astype(np.uint32).ctypes.data)
 
+    def player(self):
+        """This thread's own engine"""
+        if not hasattr(self.place, "player"):
+            self.place.player = Player(*self.program)
+        return self.place.player
+
+    def answered(self, pool, rows, moves):
+        """What our engine would answer in each row's position"""
+        room = ctypes.create_string_buffer(100 * len(rows))
+        size = library().own_lines(rows.ctypes.data, len(rows), room, len(room))
+        return places(moves, list(pool.map(lambda fen: self.player().answer(fen), room.raw[:size].decode().splitlines())))
+
     def work(self):
+        answers = self.chances is STEPS
+        self.program = engine() if answers else None
+        with ThreadPoolExecutor(PLAYERS) as pool:
+            self.walk(pool if answers else None)
+        self.ready.put(None)
+
+    def walk(self, pool):
         for number, test, k, parts in self.units:
             h = self.open(number, self.chances)
             about = np.zeros(3, np.int64)
@@ -172,12 +204,12 @@ class Own:
                 room = len(text) // 12 + 1000   # a move and what the engine said of it take more
                 rows, moves, before = np.empty((room, 34), np.uint8), np.empty((room, library().off_most()), np.int16), np.empty(room, np.int16)
                 n = library().own_rows(h, text, len(text), SKIP, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room, about.ctypes.data)
-                if n:
-                    self.ready.put((rows[:n], moves[:n], before[:n]))
+                for i in range(0, n, 8192):
+                    r, m = rows[i:min(i + 8192, n)], moves[i:min(i + 8192, n)]
+                    self.ready.put((r, m, before[i:min(i + 8192, n)], self.answered(pool, r, m) if pool else np.full(len(r), -1, np.int16)))
             library().own_close(h)
             print(f"[score] test {test}, part {k + 1} of {parts}: {about[0]:,} games, {about[1]} broken, {about[2]:,} positions", flush=True)
             self.ready.put(number)
-        self.ready.put(None)
 
 
 def engine():
@@ -206,10 +238,10 @@ class Player:
 
     def __init__(self, path, network):
         self.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.ask(f"setoption name Hash value 16\nsetoption name NNUEFile value {network}\nsetoption name TreeRows value {EACH}\nisready", "readyok")
+        self.ask(f"setoption name Hash value 16\nsetoption name NNUEFile value {network}\nisready", "readyok")
 
     def ask(self, text, last):
-        """The positions that it names before a line that begins with `last`"""
+        """The positions that it names before a line that begins with `last`, and that line"""
         self.p.stdin.write(text + "\n")
         self.p.stdin.flush()
         met = []
@@ -217,24 +249,21 @@ class Player:
             if line.startswith("row "):
                 met.append(line[4:])
             elif line.startswith(last):
-                return met
+                return met, line
         raise RuntimeError("the engine has ended")
 
-    def search(self, fen):
-        return self.ask(f"position fen {fen}\ngo nodes {NODES}", "bestmove")
+    def met(self, fen):
+        return self.ask(f"setoption name TreeRows value {EACH}\nposition fen {fen}\ngo nodes {NODES}", "bestmove")[0]
+
+    def answer(self, fen):
+        return self.ask(f"position fen {fen}\ngo nodes {ANSWER}", "bestmove")[1].split()[1]
 
 
 class Tree(Own):
     """Rows of positions that our own searches have met. Between two units comes None"""
 
     def work(self):
-        place, program = threading.local(), engine()
-
-        def search(fen):
-            if not hasattr(place, "player"):
-                place.player = Player(*program)
-            return place.player.search(fen)
-
+        self.program = engine()
         with ThreadPoolExecutor(PLAYERS) as pool:
             for number, test, k, parts in self.units:
                 h, about, roots, t0 = self.open(number, (*ROOT, 0, 0, 0)), np.zeros(2, np.int64), [], time.time()
@@ -243,13 +272,13 @@ class Tree(Own):
                     size = library().own_roots(h, text, len(text), SKIP, room, len(text))
                     roots += room.raw[:size].decode().splitlines()
                 wait, given = [], 0
-                for i, met in enumerate(pool.map(search, roots), 1):
+                for i, met in enumerate(pool.map(lambda fen: self.player().met(fen), roots), 1):
                     wait += met
                     if len(wait) > 20000 or i == len(roots):
                         text = "".join(wait).encode()
                         rows, moves, before = np.empty((len(wait), 34), np.uint8), np.empty((len(wait), library().off_most()), np.int16), np.empty(len(wait), np.int16)
                         n = library().own_met(h, text, len(text), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, len(wait), about.ctypes.data)
-                        self.ready.put((rows[:n], moves[:n], before[:n]))
+                        self.ready.put((rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16)))
                         wait, given = [], given + n
                 library().own_close(h)
                 print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of them calm and new, {time.time() - t0:.0f} s", flush=True)
@@ -257,12 +286,15 @@ class Tree(Own):
         self.ready.put(None)
 
 
-def finished(rows, moves, q, best):
-    """The rows, on the card, with Leela's value and move in the words of the format"""
+def finished(rows, moves, q, best, answer):
+    """The rows, on the card, with Leela's value and move in the words of the format. answer: the move's place where our engine has looked for it, else -1"""
     import torch
 
     import leela
     cp = leela.centipawns(q).round().clamp(-30000, 30000).int()
+    sought = answer >= 0
+    best = torch.where(sought, answer, best)
+    rows[sought, 28], rows[sought, 29] = 9999 >> 8, 9999 & 255
     word = torch.where(cp < 0, -2 * cp - 1, 2 * cp)
     m = moves.gather(1, best[:, None])[:, 0].int()
     kind = m >> 12
@@ -326,11 +358,11 @@ def main():
         have = sum(len(w[0]) for w in wait)
         n = min(have if over else have // ROUND * ROUND, a.rows - done)   # the network takes whole batches alone, so the rest waits for more
         if n:
-            rows, moves, before = (np.concatenate(x) for x in zip(*wait))
-            wait = [(rows[n:], moves[n:], before[n:])]
-            r, m = (torch.from_numpy(x[:n]).pin_memory().cuda(non_blocking=True) for x in (rows, moves))
+            rows, moves, before, answer = (np.concatenate(x) for x in zip(*wait))
+            wait = [(rows[n:], moves[n:], before[n:], answer[n:])]
+            r, m, a1 = (torch.from_numpy(x[:n]).pin_memory().cuda(non_blocking=True) for x in (rows, moves, answer))
             q, _, best = judge(r, m)
-            out.add(finished(r, m, q, best).cpu().numpy())
+            out.add(finished(r, m, q, best, a1.long()).cpu().numpy())
             if t0 is None:   # the first pass builds the kernels
                 t0, done0 = time.time(), done + n
             done += n

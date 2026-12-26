@@ -83,6 +83,19 @@ check(len(seen) == len(some), "none comes twice")
 k = (rows[:n, 28].astype(int) << 8 | rows[:n, 29]) - 8100
 print("  share of the rows: opposite wings {:.3f}, bare king {:.3f}, far pawn {:.3f}, locked {:.3f}, 13 to 23 men {:.3f}, any rare kind {:.3f}".format(*[(k & x > 0).mean() for x in (1, 2, 4, 8, 16, 15)]))
 
+room = ctypes.create_string_buffer(100 * n)
+size, words, wrong = lib.own_lines(rows.ctypes.data, n, room, len(room)), [], 0
+lines = room.raw[:size].decode().splitlines()
+for i in some:
+    b, c = offpath_test.board(rows[i]), chess.Board(lines[i])
+    wrong += b.epd(en_passant="fen") != c.epd(en_passant="fen") or b.halfmove_clock != c.halfmove_clock
+    words.append(list(b.legal_moves)[int(i) % b.legal_moves.count()])
+check(len(lines) == n and not wrong, f"{n:,} rows as lines of FEN are the same positions")
+at = score.places(moves[some], [m.uci() for m in words])
+codes = moves[some][np.arange(len(some)), at].astype(int)
+want = [m.from_square | (m.to_square if not chess.Board(lines[i]).is_castling(m) else m.to_square + 1 if m.to_square > m.from_square else m.to_square - 2) << 6 for i, m in zip(some, words)]
+check((at >= 0).all() and (codes & 0xFFF == want).all(), f"an engine's word for a move finds its place among the legal ones, {sum(int(c) >> 12 == 2 for c in codes)} times castling")
+
 
 def met(h, lines):
     """The rows that own_met() makes of lines of FEN, by the men on the board, each with its moves and its clock"""
