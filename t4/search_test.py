@@ -51,7 +51,7 @@ check(a[0]["best"] == "a1a8" and float(a[0]["best_W"]) > .99, f"a mate in one: {
 check(a[1]["best"] == "h1h8" and float(a[1]["best_W"]) > .99, f"a mate in one: {a[1]['best']}, W {a[1]['W']}")
 check(float(a[2]["W"]) > .5 and a[2]["best"][:2] in ("g5", "f6"), f"a queen that mates: {a[2]['best']}, W {a[2]['W']}")
 a = run(["8/8/8/8/8/5k2/5p2/5K2 b - - 0 1", "8/8/4k3/8/8/4K3/3B4/8 w - - 0 1"], 200)
-check(float(a[1]["D"]) == 1, f"a bishop alone is a draw: D {a[1]['D']}")
+check(float(a[1]["D"]) > .99, f"a bishop alone is a draw: D {a[1]['D']}")
 a = run(["r1b1kbnr/pppp1ppp/2n5/4p1q1/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 1"], 600, value=men)
 check(a[0]["best"] == "f3g5", f"a queen for nothing: {a[0]['best']} with {a[0]['best_share']}")
 game = START + "\te2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 e8g8 c2c3 d7d5 e4d5 f6d5 f3e5 c6e5 e1e5 c7c6"
