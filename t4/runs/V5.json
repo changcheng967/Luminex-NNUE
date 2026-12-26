@@ -1,7 +1,7 @@
 {
   "like": "V4",
   "name": "V5",
-  "what": "V4 from the state that W3 has reached when V3 is over. Against V3 it says in games whether W3's steps are worth going on with",
+  "what": "V4 from the state that W3 has reached by then. Against V2's network, fitted to the engine like that one, it says in games whether W3's steps are worth going on with",
   "start": {
     "run": "W3",
     "now": true

@@ -1,7 +1,7 @@
 {
   "like": "V2",
   "name": "V4",
-  "what": "The second part of a full run of 5 million steps: 800,000 on one cosine from W3's end, on repaired labels alone, with 2 percent of the weight on positions after a random move",
+  "what": "The second part of a full run of 5 million steps: 800,000 on one cosine from W3's end, on repaired labels alone, with 3 percent of the weight on both sides of a mistake: positions after a random move and those behind the best answer to it, whose label is free",
   "steps": 800000,
   "start": {
     "run": "W3"
@@ -24,9 +24,15 @@
       "draws": 4
     },
     "rm": {
-      "rows": 0.06,
-      "weight": 0.02,
+      "rows": 0.045,
+      "weight": 0.015,
       "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
       "draws": 4
     }
   }
