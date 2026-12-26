@@ -100,13 +100,19 @@ for form in FORMS:
     check(f"small layers, {form}", off < (1e-3 if form == "sides" else 5) and same < (1e-4 if form == "sides" else 0.2) and abs(float(m2.sum() / l2.sum()) - 1) < 1e-5,
           f"values {off:.2e} centipawns from today's form, gradients {same:.1e}")
 
+T = Step(net, 1024, decided=(800, 0.3)).tail   # a loss that cares less for decided positions: the same with their weights cut by hand
+label = few[:, 24:26].contiguous().view(torch.int16).view(-1).float().clamp(-1500, 1500)
+cut = torch.where((torch.minimum(value.abs(), label.abs()) >= 800) & (value * label > 0), wn * 0.3, wn)
+got, by_hand = T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn), S.tail.run(few.view(torch.int64), o.view_slot, S.board.zs, cut, kn)
+check("decided positions", near(got[0], by_hand[0]) < 1e-5 and near(got[2], by_hand[2]) < 1e-6 and 0.05 < float((cut != wn).float().mean()) < 0.9, f"{float((cut != wn).float().mean()):.0%} of them weigh less")
+
 P = files.read(files.fetch("/tmp/net"))   # a network without a family of rows is the one whose rows are nought
 P.rel[slice(*FAMILIES["pairs"])] = 0
 P = files.scale(P, 1 / 0.9685)
 a, b = Step(net, N, without=["pairs"]).values(few), Step(P, N).values(few)
 check("a family left out", float((a - b).abs().max()) < 1e-3 and float((a - S.values(few)).abs().mean()) > 0.5, f"{float((a - b).abs().max()):.1e} centipawns from the network whose rows are nought, "
       f"{float((a - S.values(few)).abs().mean()):.1f} from the whole one")
-del P, a, b
+del P, T, a, b, got, by_hand
 
 batch = sample.batch(N)
 S = Step(net, N)

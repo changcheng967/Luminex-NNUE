@@ -27,7 +27,7 @@ relation rows. look: steps between two readings of the held-out sets, worst: how
 between two saves.
 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the small
-layers for experiments, see step.py. `more` lists sets in feed.MORE that join the positions after a random move, `older` is how many GB of feed.OLDER join the games, other ones in every
+layers for experiments, `decided` a loss that cares less for decided positions, see step.py. `more` lists sets in feed.MORE that join the positions after a random move, `older` is how many GB of feed.OLDER join the games, other ones in every
 job. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from: {"run": NAME, "now": true} as `start` takes its newest saved state."""
 import argparse
 import glob
@@ -57,7 +57,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "go_on", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "more", "older", "flat")
+MAY = ("without", "small", "decided", "more", "older", "flat")
 
 
 class Broken(Exception):
@@ -156,7 +156,7 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"))
+        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"))
         S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done)
         S.choose(self.sets["TREE"][:run["positions"]])
         return S

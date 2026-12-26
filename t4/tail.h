@@ -35,6 +35,11 @@ typedef unsigned int u32;
 #ifndef ENGINE
 #define ENGINE 0
 #endif
+// A position that the network and the label both call won, or both lost, by DECIDED centipawns and more weighs LESS of its weight. Its exact value decides no move. 0: all weigh the same
+#ifndef DECIDED
+#define DECIDED 0
+#define LESS 1.f
+#endif
 #ifndef THREADS
 #define THREADS 512   // of a block, 96 or more
 #endif
@@ -93,9 +98,10 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         if (ENGINE) y = fmaf(y, single[BUCKETS * S_UO], single[BUCKETS * S_BO]);
         float cp = 300.f * y, t = fminf(fmaxf((float)(short)(x[3] & 0xFFFFull), -clip), clip);
         float ps = logistic(cp * (1.f / 400.f)), e = ps - logistic(t * (1.f / 400.f)), ae = fabsf(e);
+        const float w = DECIDED && fminf(fabsf(cp), fabsf(t)) >= DECIDED && cp * t > 0.f ? wn[p] * LESS : wn[p];
         value[p] = cp;
-        loss[p] = ae * ae * ae * wn[p];
-        float dy = 3.f * e * ae * ps * (1.f - ps) * (300.f / 400.f) * wn[p];
+        loss[p] = ae * ae * ae * w;
+        float dy = 3.f * e * ae * ps * (1.f - ps) * (300.f / 400.f) * w;
         // the draw head: a logit from the lanes and from the size of the value, which it does not teach
         float size = fabsf(cp) * (1.f / 400.f), l = zo[8] + zt[8] + single[BUCKETS * S_DB] + single[BUCKETS * S_DP] * size, drawn = ((flags >> 4) & 3) == 1 ? 1.f : 0.f;
         float q = logistic(l), dl = (q - drawn) * kn[p];

@@ -9,7 +9,7 @@ the numbers that net.write() puts into the file. Both tables are rounded once an
 gradients pass it as if it were not there.
 
 Step(net, 131072, without=("pairs",)) leaves families of relation rows out, by their names in rows.FAMILIES: no view has them and their weights are nought. small names a form of the small layers
-that smalls.py knows, for experiments: such a network has no file for the engine yet."""
+that smalls.py knows, for experiments: such a network has no file for the engine yet. decided is Tail's, a loss that cares less for positions that are won or lost anyway."""
 import math
 import os
 
@@ -50,12 +50,12 @@ def both_tables(hi, lo, rhi, rlo):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None):
         self.N, self.dev, self.timer, self.engine = positions, dev, Timer(), engine
         self.timer.on = False
         rows = Rows(net.pawn, net.baln, dev)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board, self.tail = Board(positions, dev, out=0, options=STILL) if engine else Board(positions, dev), Small(small, dev) if small else Tail(dev, steps127, engine)
+        self.board, self.tail = Board(positions, dev, out=0, options=STILL) if engine else Board(positions, dev), Small(small, dev) if small else Tail(dev, steps127, engine, decided)
         S = self.board.slots
         self.rows, self.lists, self.relation = rows, Lists(rows, S), Pairs(S, self.timer, options=STILL if engine else ())
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none

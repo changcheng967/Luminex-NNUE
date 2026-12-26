@@ -23,13 +23,13 @@ def whole(w):
 class Tail:
     """W2 [8, 8, 2048], b2, W3 [8, 32, 8], b3, Wo [8, 32], bo, the draw head (draw [8, 2048], draw_b, draw_p [8]) and the first layer's bias [1024], all fp32.
     engine: the kernel computes with whole() of the weights as the engine does, and then the zs that run() gets must be sums with whole(W2)'s numbers too. The optimizer moves the
-    fp32 weights all the same, with the gradient of what the whole numbers stand for."""
+    fp32 weights all the same, with the gradient of what the whole numbers stand for. decided: (centipawns, share), see DECIDED in tail.h."""
 
     NAMES = ("W2", "W3", "Wo", "b2", "b3", "bo", "draw", "draw_b", "draw_p", "bias")
 
-    def __init__(self, dev="cuda", steps127=False, engine=False):
+    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None):
         self.dev, self.engine = dev, engine
-        self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS), "tail.h")
+        self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS, **(dict(DECIDED=decided[0], LESS=f"{decided[1]}f") if decided else {})), "tail.h")
         self.k = self.mod.kernel("tail", 4 * B * (2 * TAUGHT + FEW + 32 * FEW + (L3 + L2 + 1 if engine else 0)), "shared")
         self.zeros()
 
