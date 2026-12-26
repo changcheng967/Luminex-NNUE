@@ -105,9 +105,10 @@ for tag, part in sets.items():
     r = heldout.measure(part, S.values(part))
     print(heldout.text(tag, r), flush=True)
 compare(S, net)
-T = Step(net, N, nest=(256, 0.3))
-T.choose(rec)
-compare(T, net, tag="a quick look, ")
+for lanes in ((0, 256), (256, 512)):   # those of the relation rows, and others
+    T = Step(net, N, nest=(*lanes, 0.3))
+    T.choose(rec)
+    compare(T, net, tag=f"a quick look by lanes {lanes[0]} to {lanes[1]}, ")
 for form in ("pairs", "pawns", "fours"):   # the second layer reads products with gates. Such a run's start, whose small layers are drawn at random
     start = files.gated(net, form)
     T = Step(start, N)
@@ -147,7 +148,7 @@ del P, T, a, b, got, by_hand
 batch = sample.batch(N)
 one = torch.ones(N, device="cuda")
 for form in (None, "a quick look", "pairs", "fours"):
-    S = Step(net, N, nest=(256, 0.3) if form else None) if form in (None, "a quick look") else Step(files.gated(net, form), N)
+    S = Step(net, N, nest=(0, 256, 0.3) if form else None) if form in (None, "a quick look") else Step(files.gated(net, form), N)
     S.choose(batch)
     S.schedule(lr=1e-5, steps=100000)
     for i in range(264):   # from step 200 on the rows that a batch does not use wait

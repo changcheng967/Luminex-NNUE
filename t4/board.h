@@ -55,9 +55,10 @@ typedef unsigned char u8;
 #ifndef SPLIT
 #define SPLIT 0
 #endif
-// So many tiles, the first ones, answer alone as well, for a network whose first lanes give a quick look of their own: forward() writes their share of the second layer's sums apart, and
-// backward() has a gradient of its own for them
+// The tiles from NEST0 to NEST - 1 answer alone as well, for a network some of whose lanes give a quick look of their own: forward() writes their share of the second layer's sums apart, and
+// backward() has a gradient of its own for them. NEST 0: none do
 #ifndef NEST
+#define NEST0 0
 #define NEST 0
 #endif
 DEV bool has_relations(int t, int s) { return GATED == 2 ? s == 0 : GATED ? t < 2 * RT && s < 2 : t < RT; }   // whether the quarter s of a tile has lanes of the relation table
@@ -169,17 +170,21 @@ DEV void add_rows(uint4& a, const char* tile, u32 o) {   // two rows, the places
 
 extern __shared__ uint4 shared4[];
 
-DEV void put_shares(float2* zs, const float (&z)[4][8], int first, int end, int q, int s) {   // a thread's part of its views' nine sums so far
+DEV void put_two(float2& to, float a, float b, bool less) {
+    const float u = GATED == 2 ? 1.f / 128.f : GATED ? 1.f / 64.f : 1.f / 127.f;
+    to = less ? make_float2(a * u - to.x, b * u - to.y) : make_float2(a * u, b * u);
+}
+
+DEV void put_shares(float2* zs, const float (&z)[4][8], int first, int end, int q, int s, bool less) {   // a thread's part of its views' nine sums so far. less: without those that stand there
 #pragma unroll
     for (int k = 0; k < 4; ++k) {
         int g = first + k * FW;
         if (g >= end) continue;
         size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
-        const float u = GATED == 2 ? 1.f / 128.f : GATED ? 1.f / 64.f : 1.f / 127.f;
-        zs[v0 * 8 + s] = make_float2(z[k][0] * u, z[k][1] * u);
-        zs[v1 * 8 + s] = make_float2(z[k][2] * u, z[k][3] * u);
-        zs[v0 * 8 + 4 + s] = make_float2(z[k][4] * u, z[k][5] * u);
-        zs[v1 * 8 + 4 + s] = make_float2(z[k][6] * u, z[k][7] * u);
+        put_two(zs[v0 * 8 + s], z[k][0], z[k][1], less);
+        put_two(zs[v1 * 8 + s], z[k][2], z[k][3], less);
+        put_two(zs[v0 * 8 + 4 + s], z[k][4], z[k][5], less);
+        put_two(zs[v1 * 8 + 4 + s], z[k][6], z[k][7], less);
     }
 }
 
@@ -189,7 +194,7 @@ DEV void put_shares(float2* zs, const float (&z)[4][8], int first, int end, int 
 //   and without the dense ones, dense [96][DENSE] and sets [96]: a block's dense rows and how many times eight they are, mask [SLOTS][4]: which of them a view has, see sort_out(),
 //   xr [8][SLOTS][16]: its relation rows' sums, w2f [16][32][32][8]: the second layer's weights as the tensor cores want them,
 //   cc [32][SLOTS / 16][8][16] words out: the roots' bytes, a word holds two lanes of view q in its lower half and those of view q + 8 in the upper one,
-//   zs [SLOTS][16] out: a view's share of the second layer's sums, the steps of its numbers already taken out. early, with NEST: the same after the first tiles.
+//   zs [SLOTS][16] out: a view's share of the second layer's sums, the steps of its numbers already taken out. early, with NEST: the part that its tiles have in it.
 extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* most,
                                                               const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early) {
     int unit = blockIdx.x;
@@ -294,10 +299,11 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                 mma8(z[k][4], z[k][5], z[k][6], z[k][7], h0[j], h1[j], w1[j]);
             }
         }
-        if (NEST && t == NEST - 1) put_shares(early, z, first, end, q, s);
+        if (NEST && t == NEST0 - 1) put_shares(early, z, first, end, q, s, false);
+        if (NEST && t == NEST - 1) put_shares(early, z, first, end, q, s, NEST0 > 0);
         __syncthreads();
     }
-    put_shares(zs, z, first, end, q, s);
+    put_shares(zs, z, first, end, q, s, false);
 }
 
 DEV u32 next(u32& r) { r = r * 1664525u + 1013904223u; return r; }   // the upper bits are the good ones
@@ -515,7 +521,7 @@ DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's
 // One block of threads takes one tile of one table block (unit = block * 32 + tile): the views' gradients, their sums by row, and at the end the tile's step.
 //   lo, mo, ve, mx: the other parts of the table, laid out like hi. used: the rows to step, as mark_rows() has them, or all if lazy is 0. last: gets this step's number for them, done + 1.
 //   big [96 * 32][768 * 32]: 32-bit sums for blocks with more than WIN groups. order: the units, large ones first.
-//   gzh [SLOTS][16] half floats: the gradient of the second layer's sums times a factor S. With NEST the same behind it for the first tiles, whose lanes both answers teach. w2b [16][32][32][8]: its weights times what turns a lane's gradient into the lane's units,
+//   gzh [SLOTS][16] half floats: the gradient of the second layer's sums times a factor S. With NEST the same behind it for its tiles, whose lanes both answers teach. w2b [16][32][32][8]: its weights times what turns a lane's gradient into the lane's units,
 //   gain [1024]: a lane's unit. gx [GT][SLOTS][16] words out: gradients for the relation table. dw2 [16][1024][9] out, dbias [1024] out in units.
 // A warp takes a group, eight views at a time. A thread has four lanes of two of them, so a warp has two sets of 16 lanes and every product has lanes for its rows and views for its columns.
 extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* most, const int* gkind,
@@ -533,7 +539,7 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
     u32 r = mixed((u32)seed * 0x9E3779B1u + (u32)(unit * (BW * 32) + tid)) | 1u;
     uint4 f0 = make_uint4(0u, 0u, 0u, 0u), f1 = f0;
     const int many = sets[b];
-    const u32* const gzt = gzh + (t < NEST ? SLOTS * 8 : 0);
+    const u32* const gzt = gzh + (t >= NEST0 && t < NEST ? SLOTS * 8 : 0);
     const u32 half = q & 1 ? 0x7632u : 0x5410u;
     float e[2][DENSE / 8][4];   // the dense rows' sums: the thread's two lanes of each half of the tile by the rows 2s and 2s + 1 of each set
 #pragma unroll

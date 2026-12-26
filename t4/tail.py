@@ -70,7 +70,7 @@ class Tail:
         return torch.optim.AdamW(groups, lr=lr, betas=betas, eps=eps, amsgrad=True, fused=True)
 
     def begin_as(self, other, rest):
-        """The small layers of a quick look, which gets the sums of the first lanes alone, begin as the whole network's, with the mean of what is missing in the second layer's bias. rest [8, 8]"""
+        """The small layers of a quick look, which gets the sums of some lanes alone, begin as the whole network's, with the mean of what is missing in the second layer's bias. rest [8, 8]"""
         for k in QUICK:
             getattr(self, k).copy_(getattr(other, k))
         self.b2 += rest

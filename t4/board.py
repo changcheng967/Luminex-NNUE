@@ -79,15 +79,15 @@ def _tensor_core_index(dev, pairs):
 
 class Board:
     """The board table in 16-bit parts and the kernels of board.h. hi and lo hold a weight as board.h says, mo, ve and mx the optimizer's moments.
-    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gates: what the second layer reads, see GATED in board.h."""
+    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gates: what the second layer reads, see GATED in board.h. nest: (from, to), the lanes that give a quick look."""
 
-    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=0):
+    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None):
         self.N, self.dev, self.fw, self.bw, self.gates, self.nest = positions, dev, fw, bw, gates, nest
         self.read = firsts(16, TILES, dev) if GATES[gates] == 1 else torch.arange(LANES, device=dev)   # the lanes at whose places the second layer's inputs stand
         self.shared = relation_lanes(gates, dev)
         self.slots = slots_for(positions)
         self.chunks = self.slots // 16 // CHUNK + BLOCKS
-        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], SPLIT=int(gates == "pawns"), NEST=nest), "board.h", options)
+        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], SPLIT=int(gates == "pawns"), **(dict(NEST0=nest[0] // 32, NEST=nest[1] // 32) if nest else {})), "board.h", options)
         self.k_sort, self.k_catch = self.mod.kernel("sort_out"), self.mod.kernel("catch_up")
         self.kf = self.mod.kernel("forward", (ROWS * 16 + DENSE * 16) * 4, "shared")
         self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")
@@ -102,7 +102,7 @@ class Board:
         self.bias = torch.zeros((TILES, 16), dtype=torch.int32, device=dev)
         self.cc = torch.empty((TILES, self.slots, 32), dtype=torch.uint8, device=dev)
         self.zs = torch.empty((self.slots, 16), dtype=torch.float32, device=dev)
-        self.early = torch.empty((self.slots if nest else 1, 16), dtype=torch.float32, device=dev)   # the shares of the first `nest` tiles alone
+        self.early = torch.empty((self.slots if nest else 1, 16), dtype=torch.float32, device=dev)   # the shares of the lanes of `nest` alone
         self.xr, self.gx = i32(8, self.slots, 16), i32(out, self.slots, 16)
         self.tiles = torch.arange(TILES, dtype=torch.int32, device=dev)
         self.xf, self.xb = _tensor_core_index(dev, GATES[gates] == 1)
@@ -175,7 +175,7 @@ class Board:
             return (torch.einsum("kla,kab,klb->l", w, C.repeat(2, 1, 1), w) / (2 * gz.shape[0])).clamp(min=0).sqrt(), C
         rms, C = typical(gz, slice(None))
         if self.nest:
-            rms[:32 * self.nest] = typical(first, slice(32 * self.nest))[0]
+            rms[slice(*self.nest)] = typical(first, slice(*self.nest))[0]
         rms = torch.maximum(rms, rms.mean() * 1e-3)
         if GATES[self.gates] == 1:   # a gate has its value's unit
             rms = rms.view(TILES, 2, 16)[:, :1].expand(-1, 2, -1).reshape(-1)
@@ -189,7 +189,7 @@ class Board:
     def backward(self, o, lists, gz, slots_of, rate, b1, b2, eps, root, seed, done=0, lazy=False, first=None):
         """One step of the board table from gz = dL/dz [n, 9], after forward() and once scales() has run. slots_of int [2, n]: where a position's two views lie. Gives the
         gradients of the second layer [16, its inputs from a view, 9] and of the bias [lanes], and leaves the relation table's lanes in gx, in summable words. done: the steps before this one. lazy: only
-        rows that catch_up() has found in this batch are stepped, the others wait for the next catch_up() that meets them. first: the gradient for the lanes of the first `nest` tiles."""
+        rows that catch_up() has found in this batch are stepped, the others wait for the next catch_up() that meets them. first: the gradient for the lanes of `nest`."""
         gzh = torch.zeros((self.slots * (2 if self.nest else 1), 16), dtype=torch.float16, device=self.dev)
         for k, x in enumerate((gz, first) if self.nest else (gz,)):
             for v in (0, 1):

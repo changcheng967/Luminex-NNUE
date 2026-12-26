@@ -27,8 +27,8 @@ fill: the part of every ring that has to be full before the first step. choose: 
 held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves.
 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the
-small layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h, `nest` how many of the first lanes give a
-quick look of their own and the share of its loss, see step.py. `drawn` lets the run begin from
+small layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h, `nest` which lanes give a quick
+look of their own, from and to, and the share of its loss, see step.py. `drawn` lets the run begin from
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
 beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
@@ -360,7 +360,7 @@ class Job:
         if store.TOKEN:
             store.put(f"{self.name}-net", S.done, f"{self.name}.nnue", path)
             if S.quick:   # its small layers, whose values get the same size
-                np.savez(self.path("quick.npz"), lanes=S.nest[0], **{n: getattr(S.quick, n).cpu().numpy() * (k if n in ("Wo", "bo") else 1) for n in QUICK})
+                np.savez(self.path("quick.npz"), lanes=S.nest[:2], **{n: getattr(S.quick, n).cpu().numpy() * (k if n in ("Wo", "bo") else 1) for n in QUICK})
                 store.put(f"{self.name}-net", S.done, "quick.npz", self.path("quick.npz"))
         self.note("heldout.txt", "\n".join(lines))
         return trained, engine

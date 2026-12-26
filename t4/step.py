@@ -51,14 +51,14 @@ def both_tables(hi, lo, rhi, rlo):
 
 class Step:
     def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None):
-        """nest: (lanes, share): so many of the first lanes also give a quick look of their own, through small layers that foretell the whole network's value. What that adds to the loss weighs this
-        share. The sums of these lanes are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose first parts answer alone: Yu and
-        others 2018, Kusupati and others 2022"""
+        """nest: (from, to, share): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value. What that adds to the loss weighs
+        this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
+        Kusupati and others 2022"""
         self.N, self.dev, self.timer, self.engine = positions, dev, Timer(), engine
         self.timer.on = False
         rows = Rows(net.pawn, net.baln, dev)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[0] // 32 if nest else 0, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        self.board = Board(positions, dev, nest=nest[:2] if nest else None, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0) if nest else None
@@ -174,7 +174,7 @@ class Step:
                     self.quick_new = False
                 q = r.clone()   # the label of the quick look is what the whole network says
                 q[:, 3] = (q[:, 3] & ~0xFFFF) | (out[1].round().clamp(-32000, 32000).long() & 0xFFFF)
-                self.first = self.quick.run(q, o.view_slot, self.board.early, wn * self.nest[1], torch.zeros_like(kn))
+                self.first = self.quick.run(q, o.view_slot, self.board.early, wn * self.nest[2], torch.zeros_like(kn))
         return r, o, out
 
     def values(self, rec):
@@ -216,7 +216,7 @@ class Step:
         r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight)
         n = rec.shape[0]
         rate, root, how = self.lr * f / (1.0 - self.betas[0] ** t), (1.0 - self.betas[1] ** t) ** -0.5, (*self.betas, self.eps)
-        first = gz + self.first[0] if self.quick else None   # the first lanes learn from both answers
+        first = gz + self.first[0] if self.quick else None   # the lanes of the quick look learn from both answers
         if self.fresh or t % 8 == 0:   # the lanes' units change slowly, and any of about their size will do
             with T("units"):
                 self.board.scales(gz, (rec[:, 27].long() - 1) >> 2, first)
