@@ -8,7 +8,8 @@ from cuda import Module
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 B, L2, L3 = 8, 8, 32
-P_B3, P_WO, P_BO, P_B2, P_DB, P_DP, P_U2 = 256, 288, 320, 321, 329, 330, 331
+TAUGHT, FEW = L3 * (L2 + 2), L2 + 3   # tail.h: a bucket's numbers with a gradient, those of the 32 units and the single ones
+THREADS, BLOCKS = 512, 80             # a block fills half of a multiprocessor or more, and there are 40 of these
 
 
 def whole(w):
@@ -27,30 +28,32 @@ class Tail:
     NAMES = ("W2", "W3", "Wo", "b2", "b3", "bo", "draw", "draw_b", "draw_p", "bias")
 
     def __init__(self, dev="cuda", steps127=False, engine=False):
-        self.dev, self.engine, self.params = dev, engine, P_U2 + (L2 + L3 + 1 if engine else 0)
+        self.dev, self.engine = dev, engine
         self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), dict(STEPS127=int(steps127), ENGINE=int(engine)), "tail.h")
-        self.k = self.mod.kernel("tail", 2 * B * self.params * 4)
+        self.k = self.mod.kernel("tail", 4 * B * (2 * TAUGHT + FEW + 32 * FEW + (L3 + L2 + 1 if engine else 0)), "shared")
         z = lambda *s: torch.zeros(s, dtype=torch.float32, device=dev)   # noqa: E731
         self.W2, self.b2, self.W3, self.b3, self.Wo, self.bo = z(B, L2, 2048), z(B, L2), z(B, L3, L2), z(B, L3), z(B, L3), z(B)
         self.draw, self.draw_b, self.draw_p, self.bias = z(B, 2048), z(B), z(B), z(1024)
 
     def pack(self):
-        """The kernel's numbers, a row for each bucket"""
-        W3, Wo, worth = self.W3, self.Wo, []
+        """The kernel's numbers in tail.h's order"""
+        W3, Wo, units, single = self.W3, self.Wo, [], []
         if self.engine:
-            (W3, _, three), (Wo, _, last) = whole(W3), whole(Wo)
-            worth = [whole(self.W2)[2], three, last.view(B, 1)]
-        return torch.cat((W3.reshape(B, -1), self.b3, Wo, self.bo.view(B, 1), self.b2, self.draw_b.view(B, 1), self.draw_p.view(B, 1), *worth), 1).contiguous()
+            (_, _, two), (W3, _, three), (Wo, _, last) = whole(self.W2), whole(W3), whole(Wo)
+            units, single = [three], [two, last.view(B, 1)]
+        units = torch.cat((W3.transpose(1, 2).reshape(B, -1), self.b3, Wo, *units), 1)
+        single = torch.cat((self.bo.view(B, 1), self.b2, self.draw_b.view(B, 1), self.draw_p.view(B, 1), *single), 1)
+        return torch.cat((units.view(-1), single.t().reshape(-1)))
 
     def run(self, rec, view_slot, zs, wn, kn, clip=1500.0):
         """rec int64 [n, 4], wn and kn fp32 [n]. Gives dL/dz [n, 9], the values in centipawns, both parts of the loss a position and the gradients by name."""
         n = rec.shape[0]
         gz = torch.empty((n, 9), dtype=torch.float32, device=self.dev)
         value, loss, loss2 = (torch.empty(n, dtype=torch.float32, device=self.dev) for _ in range(3))
-        d = torch.zeros((B, self.params), dtype=torch.float32, device=self.dev)
-        T, each = 256, 8
-        self.k(rec, view_slot, zs, self.pack(), wn, kn, float(clip), gz, value, loss, loss2, d, n, grid=math.ceil(n / (T * each)), block=T)
-        g = dict(W3=d[:, :P_B3].reshape(B, L3, L2), b3=d[:, P_B3:P_WO], Wo=d[:, P_WO:P_BO], bo=d[:, P_BO], b2=d[:, P_B2:P_DB], draw_b=d[:, P_DB], draw_p=d[:, P_DP])
+        d = torch.zeros(B * (TAUGHT + FEW), dtype=torch.float32, device=self.dev)
+        self.k(rec, view_slot, zs, self.pack(), wn, kn, float(clip), gz, value, loss, loss2, d, n, grid=min(BLOCKS, math.ceil(n / THREADS)), block=THREADS)
+        units, single = d[:B * TAUGHT].view(B, L2 + 2, L3), d[B * TAUGHT:].view(FEW, B).t()
+        g = dict(W3=units[:, :L2].transpose(1, 2), b3=units[:, L2], Wo=units[:, L2 + 1], bo=single[:, 0], b2=single[:, 1:1 + L2], draw_b=single[:, 1 + L2], draw_p=single[:, 2 + L2])
         return gz, value, loss, loss2, {k: v.contiguous() for k, v in g.items()}
 
     def optimizer(self, lr, tail=1.0, decay=1e-2, betas=(0.9, 0.999), eps=2e-7):
