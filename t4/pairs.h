@@ -32,6 +32,9 @@ typedef unsigned short u16;
 #ifndef AW
 #define AW 32        // warps in a block of add_uses()
 #endif
+#ifndef RELMAX
+#define RELMAX 0 // the engine cuts a lane's sum of relation rows off this many steps of 1/2048 away from zero. 0: no cut
+#endif
 #define USES 96      // places for a view's rows
 #ifndef SMS
 #define SMS 40       // blocks a tile, one for each multiprocessor, so that all of them work on the same tile
@@ -44,6 +47,8 @@ DEV int imax(int a, int b) { return a > b ? a : b; }
 DEV int low(u32 v) { return (int)(short)(u16)v; }                       // the two sums in a word
 DEV int high(u32 v) { return (int)(v - (u32)low(v)) >> 16; }
 DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
+DEV u32 cut(u32 v) { return RELMAX ? word(imin(imax(low(v), -RELMAX), RELMAX), imin(imax(high(v), -RELMAX), RELMAX)) : v; }
+DEV uint4 cut4(const uint4& a) { return make_uint4(cut(a.x), cut(a.y), cut(a.z), cut(a.w)); }
 DEV u32 joined(u32 low, u32 high, u32 by) { return __funnelshift_rc(low, high, by); }   // the 64 bits high:low moved down
 
 // A view's list has four parts: hot rows as byte offsets in the tile (place << 6), then places below MID, then places below 65,536, then the others less 65,536. The first
@@ -92,8 +97,8 @@ extern "C" __global__ __launch_bounds__(SW * 32) void sums(const uint4* hi, cons
         uint4 a0 = make_uint4(0u, 0u, 0u, 0u), a1 = a0;
         one_view(a0, tile, tab, uses + v0 * USES, ends_of(counts[v0]));
         one_view(a1, tile, tab, uses + v1 * USES, ends_of(counts[v1]));
-        xr[((size_t)t * SLOTS + v0) * 4 + s] = a0;
-        xr[((size_t)t * SLOTS + v1) * 4 + s] = a1;
+        xr[((size_t)t * SLOTS + v0) * 4 + s] = cut4(a0);
+        xr[((size_t)t * SLOTS + v1) * 4 + s] = cut4(a1);
     }
 }
 

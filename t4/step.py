@@ -2,7 +2,11 @@
 
     s = Step(net, 131072)                   net as net.read() gives it
     s.schedule(lr=4.4e-4, steps=150000)
-    loss = s.train(rec, weight)             rec uint8 [n, 32] on the card, weight fp32 [n]"""
+    loss = s.train(rec, weight)             rec uint8 [n, 32] on the card, weight fp32 [n]
+
+Step(net, 131072, engine=True) is for the end of a run, when the network is fitted to the engine's whole numbers. The forward pass is the engine's own arithmetic then, to the last bit, on
+the numbers that net.write() puts into the file. Both tables are rounded once and stand still, and the small layers and the first layer's bias learn to live with all the rounding: their
+gradients pass it as if it were not there."""
 import math
 import os
 
@@ -10,12 +14,15 @@ import torch
 
 from board import BLOCKS, LANES, ROWS, TILES, Board, Order
 from cuda import Module, Timer
+from net import rounded
 from rows import SOURCE, Rows
-from tail import Tail
+from tail import Tail, whole
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ALL, RS, RH, NREL, DRAW = 96, 64, 64, 121724, 1e-3
 BETAS, EPS = (0.9, 0.999), 2e-7
+# what board.h leaves out when the tables stand still, and where the engine cuts a lane's sum of relation rows off: 511 steps of 1/128
+STILL = ("-DTABLES=0", f"-DRELMAX={511 * 16}")
 
 
 def words(x):
@@ -24,17 +31,28 @@ def words(x):
     return torch.where(v > 0x7FFFFFFF, v - 0x100000000, v).int().contiguous()
 
 
+def fine(t, step):
+    """A table in steps of 1 / 2^27: from fp32, from such steps, or from the file's whole numbers, whose step is so many of them"""
+    return torch.round(t * 2.0 ** 27).int() if t.is_floating_point() else t if t.dtype == torch.int32 else t.int() * step
+
+
+def both_tables(hi, lo, rhi, rlo):
+    """The board table [73728, 1024] and the relation table [121724, 256] as int32 in steps of 1 / 2^27 out of the 16-bit parts that the kernels work on"""
+    w = Board.unpack(hi, lo).view(BLOCKS, TILES, ROWS, 32).transpose(1, 2).reshape(BLOCKS * ROWS, LANES)
+    return w, Board.unpack(rhi[:NREL], rlo[:NREL])
+
+
 class Step:
-    def __init__(self, net, positions=131072, relation=None, steps127=False, dev="cuda"):
-        self.N, self.dev, self.timer = positions, dev, Timer()
+    def __init__(self, net, positions=131072, relation=None, steps127=False, dev="cuda", engine=False):
+        self.N, self.dev, self.timer, self.engine = positions, dev, Timer(), engine
         self.timer.on = False
         self.rows = Rows(net.pawn, net.baln, dev)
         self.prep = Module(SOURCE + open(os.path.join(HERE, "prep.h")).read(), dict(self.rows.defines, RS=RS, RH=RH, NREL=NREL), "prep.h")
         self.k_cells, self.k_lists = self.prep.kernel("view_cells"), self.prep.kernel("fill_lists")
-        self.board, self.tail = Board(positions, dev), Tail(dev, steps127)
+        self.board, self.tail = Board(positions, dev, out=0, options=STILL) if engine else Board(positions, dev), Tail(dev, steps127, engine)
         S = self.board.slots
         z = lambda t, *s: torch.zeros(s, dtype=t, device=dev)   # noqa: E731
-        # a slot without a view keeps an older batch's list. Its gradient is zero and nobody reads its sums
+        # a slot without a view keeps an older batch's list, but its count is zero
         self.lists, self.rel, self.cnt = z(torch.int16, S, 32), z(torch.int32, S, ALL), z(torch.int32, S)
         self.hot, self.hcnt, self.cold, self.ccnt = z(torch.int16, S, RH), z(torch.uint8, S), z(torch.int32, S, RS), z(torch.uint8, S)
         self.place = z(torch.int16, NREL)   # which relation rows lie in shared memory, see choose()
@@ -45,17 +63,15 @@ class Step:
 
     # ---- weights
     def load_net(self, net):
-        """The tables from a network file's whole numbers (or fp32 ones), moments at zero"""
-        b = net.board.to(self.dev)
-        w = torch.round(b * 2.0 ** 27).int() if b.is_floating_point() else b.int() * 65536
-        hi, lo = Board.pack(w.view(BLOCKS * ROWS, LANES))
+        """The tables from a network file's whole numbers (or fp32 ones, or the trainer's own), moments at zero"""
+        if self.engine:
+            net = rounded(net)
+        hi, lo = Board.pack(fine(net.board.to(self.dev), 65536).view(BLOCKS * ROWS, LANES))
         for part, x in ((self.board.hi, hi), (self.board.lo, lo)):
             part.copy_(x.view(BLOCKS, ROWS, TILES, 16).transpose(1, 2).reshape(BLOCKS * TILES, ROWS, 16))
         for part in (self.board.mo, self.board.ve, self.board.mx):
             part.zero_()
-        r = net.rel.to(self.dev)
-        r = torch.round(r * 2.0 ** 27).int() if r.is_floating_point() else r.int() * 16 * 65536   # the file's step is 1/128
-        hi, lo = Board.pack(r)
+        hi, lo = Board.pack(fine(net.rel.to(self.dev), 16 * 65536))   # the file's step is 1/128
         self.rhi[:NREL] = hi
         self.rhi[NREL] = 0
         if self.relation is not None:
@@ -66,14 +82,21 @@ class Step:
 
     def tables(self):
         """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [121724, 256]"""
-        w = Board.unpack(self.board.hi, self.board.lo).view(BLOCKS, TILES, ROWS, 32).transpose(1, 2).reshape(BLOCKS * ROWS, LANES)
-        lo = self.relation.lo if self.relation is not None else torch.zeros_like(self.rhi[:NREL])
-        return w, Board.unpack(self.rhi[:NREL], lo[:NREL])
+        return both_tables(self.board.hi, self.board.lo, self.rhi, self.relation.lo if self.relation is not None else torch.zeros_like(self.rhi))
 
     def refresh(self):
         """What the kernels read of the small weights, after each change of them"""
-        self.board.second_layer(self.tail.W2, self.tail.draw)
-        self.board.bias.copy_(words(torch.round(self.tail.bias * 2048.0).clamp(-32768, 32767).int()).view(TILES, 16))
+        t, board = self.tail, self.board
+        if self.engine:   # forward() adds up the file's whole numbers, the way back takes what they are worth
+            q, s, _ = whole(t.W2)
+            board.second_layer(q, t.draw)
+            numbers = board.w2f
+            board.second_layer(q / s.unsqueeze(-1), t.draw)
+            board.w2f = numbers
+        else:
+            board.second_layer(t.W2, t.draw)
+        b = t.bias.double() * 2048.0
+        board.bias.copy_(words(((b.abs() + 0.5).floor() * b.sign()).clamp(-32768, 32767).int()).view(TILES, 16))   # halves go away from zero, as net.write() has them
 
     # ---- forward
     def lay_out(self, rec):
@@ -82,6 +105,7 @@ class Step:
         key = torch.empty(2 * n, dtype=torch.int16, device=self.dev)
         self.k_cells(r, key, n, grid=(n + 127) // 128, block=128)
         o = Order(key, self.board.slots)
+        self.cnt.zero_()   # else the slots behind this batch's last group would bring an older batch's rows and gradients to the relation table once more
         self.k_lists(r, self.rows.shapes, self.rows.balances, self.rows.attacks, self.place, o.view_slot, self.lists, self.rel, self.cnt, self.hot, self.hcnt, self.cold, self.ccnt,
                      n, grid=(n + 127) // 128, block=128)
         return r, o
@@ -144,8 +168,8 @@ class Step:
                 self.board.scales(gz, (rec[:, 27].long() - 1) >> 2)
             self.fresh = False
         with T("backward"):
-            dw2, dbias = self.board.backward(o, self.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, seed * 1000003 + t)
-        if self.relation is not None:
+            dw2, dbias = self.board.backward(o, self.lists, gz, o.view_slot.view(2, n), 0.0 if self.engine else rate, *BETAS, EPS, root, seed * 1000003 + t)
+        if self.relation is not None and not self.engine:
             with T("relation"):
                 self.relation.step(self.board.gx, self.rel, self.cnt, self.board.gain[:256], rate * self.rel_mult, *BETAS, EPS, root, seed * 1000003 + t)
         with T("small layers"):

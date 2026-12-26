@@ -1,0 +1,32 @@
+{
+  "name": "Q2",
+  "what": "20,000 steps that fit V2's end to the engine's whole numbers. Both tables stand still, the small layers and the first layer's bias train with all of the engine's rounding, on V2's mix of positions",
+  "go_on": true,
+  "engine": true,
+  "then": null,
+
+  "steps": 20000,
+  "positions": 131072,
+  "lr": 0.00002,
+  "tail": 4.0,
+  "relation": 0.0,
+  "decay": 0.01,
+  "eps": 2e-7,
+  "betas": [0.9, 0.999],
+  "seed": 4,
+  "start": {"run": "V2"},
+  "sources": {
+    "games": {"ring": 100000000, "draws": 1},
+    "sfm": {"rows": 0.0637, "weight": 0.02, "ring": 20000000, "draws": 4},
+    "sfe": {"rows": 0.0263, "weight": 0.01, "ring": 20000000, "draws": 4},
+    "rm": {"rows": 0.135, "weight": 0.045, "ring": 20000000, "draws": 4}
+  },
+
+  "decoders": 2,
+  "fill": 0.25,
+  "choose": 5000,
+  "look": 2500,
+  "worst": 1.7,
+  "minutes": 170,
+  "save_minutes": 60
+}

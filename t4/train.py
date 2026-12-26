@@ -7,17 +7,21 @@ trains until its time is up, saves and starts the next one. The last one writes 
 The second line tries everything once under the name V2-test: it begins from the network, trains a whole short run, saves, loads the state into a second trainer, compares both, writes the
 engine's file and reads it back. It starts no other job.
 
+A run whose file says `engine` true is a finishing run (step.py has more on that). The engine reads the network in whole numbers and rounds after every layer. Such a run computes just
+that way, holds both tables still and lets the small layers and the first layer's bias find the best numbers for it. Its losses are those of the file that it writes, to the last digit. This is how
+the former trainer's NNUE_QATL ended a run, but for the relation rows' sums, which it did not cut off where the engine does.
+
 The recipe is that of trainer/resident_train.py and its successors: AdamW with amsgrad on one cosine to nought, the small layers at `tail` times the rate and with decay, the biases without,
 the relation table at `relation` times the rate, no decay on the tables, moments at zero in the beginning. A batch takes a fixed number of records from each source. A record weighs its
 source's share of the weight over its share of the rows, a game's record also 1 over the chance that it had to stay (it carries that) times the mean chance. Captures and
 checks weigh nothing and are left out by the feeder.
 
-What a run file says beside the recipe: `go_on` false lets the chain end, a job that finds it does nothing. ring: places on the card for a source's records, draws: how often one is drawn before
+What a run file says beside the recipe: `start` is a network file, `over` being the size of its values over those that it had in training, or {"run": NAME}, the end of another run out
+of the store. As long as that one is not over, this one does nothing. `then` names the run that this one's last job starts, by the script t4/ci/NAME.sh, or is null.
+`go_on` false lets the chain end, a job that finds it does nothing. ring: places on the card for a source's records, draws: how often one is drawn before
 another takes its place, fill: the part of every ring that has to be full before the first step. choose: steps between two looks for the most used relation rows. look: steps between two
 readings of the held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves."""
 import argparse
-import copy
-import datetime
 import json
 import math
 import os
@@ -36,12 +40,13 @@ from feed import KINDS, SOURCES, Feed
 from ref import Reference
 from rel import Relation
 from rings import Dry, Rings
-from state import load_state, save, state
+from state import held, load_state, network, read, save, state
 from step import BETAS, EPS, Step
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
-REST = ("what", "go_on", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
+REST = ("what", "go_on", "engine", "then", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
 
 
 class Broken(Exception):
@@ -54,6 +59,15 @@ def say(text):
 
 # ---- the run
 
+def file_of(name):
+    return os.path.join(HERE, "runs", f"{name}.json")
+
+
+def script_of(name):
+    """What a job has to run, from the repository's folder"""
+    return f"t4/ci/{name}.sh"
+
+
 def read_run(path):
     with open(path, encoding="utf-8") as f:
         run = json.load(f)
@@ -62,6 +76,8 @@ def read_run(path):
         raise SystemExit(f"{path}: {', '.join(odd)}: missing, or not known")
     if run["eps"] != EPS or tuple(run["betas"]) != BETAS:
         raise SystemExit(f"{path}: the kernels are made for eps {EPS} and betas {BETAS}")
+    if run["then"] and not (os.path.exists(file_of(run["then"])) and os.path.exists(os.path.join(os.path.dirname(HERE), script_of(run["then"])))):
+        raise SystemExit(f"{path}: {run['then']} is to follow, and it needs {file_of(run['then'])} and {script_of(run['then'])}")   # better now than after the last step
     return run
 
 
@@ -73,27 +89,20 @@ def shares(run):
 
 def recipe(run):
     """What makes a run the one it is: a state that was saved under another recipe is refused"""
-    return {**{k: run[k] for k in RECIPE}, "sources": {kind: list(s) for kind, s in shares(run).items()}}
+    return {**{k: run[k] for k in RECIPE}, **({"engine": True} if run["engine"] else {}), "sources": {kind: list(s) for kind, s in shares(run).items()}}
 
 
-def began():
-    """When GitLab started this job"""
-    at = os.environ.get("CI_JOB_STARTED_AT")
-    return datetime.datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() if at else START
-
-
-def network(step, net):
-    """The Step's weights in the form that net.write() takes. net: the network that the run began with, for its vocabularies"""
-    out, t = copy.copy(net), step.tail
-    out.board, out.rel = step.tables()
-    out.W2, out.b2, out.W3, out.b3, out.Wo, out.bo, out.bias = t.W2, t.b2, t.W3, t.b3, t.Wo, t.bo, t.bias
-    out.Wd, out.bd, out.pd = t.draw, t.draw_b, t.draw_p
-    return out
+def base(run, folder):
+    """The network file that a run goes back to, with values of the size that they had in training. That of a run which begins at another one's end is the other one's"""
+    while "run" in run["start"]:
+        run = read_run(file_of(run["start"]["run"]))
+    s = run["start"]
+    return files.scale(files.read(files.fetch(folder, s["url"], s["sha256"])), 1 / s["over"])
 
 
 class Job:
     def __init__(self, run, data, work, minutes):
-        self.run, self.work, self.minutes, self.until = run, work, minutes, began() + 60 * run["minutes"]
+        self.run, self.work, self.minutes, self.until = run, work, minutes, store.began() + 60 * run["minutes"]
         self.name, self.steps, self.recipe, self.shares = run["name"], run["steps"], recipe(run), shares(run)
         self.saver = self.trouble = self.feed = self.rings = self.first = self.last = self.dead = None
         self.path = lambda name: os.path.join(work, name)
@@ -119,15 +128,29 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        S = Step(self.net, run["positions"], relation=lambda s: Relation(s.board.slots, words=True, renew=run["choose"], timer=s.timer))
+        if run["engine"]:
+            S = Step(self.net, run["positions"], engine=True)
+        else:
+            S = Step(self.net, run["positions"], relation=lambda s: Relation(s.board.slots, words=True, renew=run["choose"], timer=s.timer))
         S.schedule(run["lr"], self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done)
         S.choose(self.sets["TREE"][:run["positions"]])
         return S
 
-    def begin(self, done):
-        """The Step as the newest saved state left it, or with the start's weights"""
-        start = self.run["start"]
-        self.net = files.scale(files.read(files.fetch(self.work, start["url"], start["sha256"])), 1 / start["over"])
+    def end_of(self, other):
+        """The network that another run has left in the store as its last state. Its optimizer's moments stay there"""
+        path = store.get(other["name"], other["steps"], STATE, self.path(STATE))
+        head, arrays = read(path)
+        os.remove(path)
+        if (head["about"]["name"], head["done"]) != (other["name"], other["steps"]):
+            raise RuntimeError(f"what the store has as the end of {other['name']} is step {head['done']:,} of {head['about']['name']}")
+        say(f"{other['name']} has ended at " + ", ".join(f"{tag} {x:.9f}" for tag, x in head["more"]["last"].items()) + ", and this run goes on from there")
+        return held(arrays, self.net)
+
+    def begin(self, done, other=None):
+        """The Step as the newest saved state left it, or with the start's weights. other: the run whose end is the start"""
+        self.net = base(self.run, self.work)
+        if other and not done:
+            self.net = self.end_of(other)
         self.S = self.new_step(done)
         self.told, self.told_at, self.saved_at, self.sum = done, time.time(), time.time(), torch.zeros((), device=self.S.dev)
         if done:
@@ -248,26 +271,29 @@ class Job:
             if self.trouble:
                 raise RuntimeError(f"step {step:,} is not saved, so no other job is started: {self.trouble}") from self.trouble
 
-    def next_job(self):
+    def next_job(self, name):
+        """A job that goes on with this run, or that begins the one after it"""
         if not store.TOKEN or not os.environ.get("RUN"):
             say("this is no job of GitLab, so none follows")
             return
-        ahead = [step for step, _ in store.steps(self.name) if step > self.S.done]
+        ahead = [step for step, _ in store.steps(name) if name != self.name or step > self.S.done]
         if ahead:
-            say(f"another job of this run has saved step {ahead[0]:,} already, so this one starts none")
+            say(f"another job of {name} has saved step {ahead[0]:,} already, so this one starts none")
             return
-        store.next_job(run=os.environ["RUN"], ref=os.environ["REF"])
+        store.next_job(run=os.environ["RUN"] if name == self.name else script_of(name), ref=os.environ["REF"])
 
     def finish(self):
         """The engine's file of the weights as they are, its values' size left as trained, and its held-out losses by the engine's own arithmetic. Both go into the store.
         Gives the losses as trained and the file's"""
-        S, path = self.S, self.path(f"{self.name}.nnue")
-        clipped = files.write(path, network(S, self.net))
+        S, path, trained, engine, apart = self.S, self.path(f"{self.name}.nnue"), {}, {}, {}
+        clipped = files.write(path, network(self.net, *S.tables(), S.tail.state()))
         E = Reference(files.read(path), rows=S.rows)
-        trained = {tag: heldout.measure(rec, S.values(rec)) for tag, rec in self.sets.items()}
-        engine = {tag: heldout.measure(rec, E.values(rec, "engine")) for tag, rec in self.sets.items()}
+        for tag, rec in self.sets.items():
+            mine, its = S.values(rec), E.values(rec, "engine")
+            trained[tag], engine[tag], apart[tag] = heldout.measure(rec, mine), heldout.measure(rec, its), float((mine - its).abs().max())
         lines = [f"{self.name}, {S.done:,} steps, sum {files.digest(path)}, weights clipped {clipped}", *(heldout.text(f"{tag} as trained", r) for tag, r in trained.items()),
-                 *(heldout.text(f"{tag} the file", r) for tag, r in engine.items())]
+                 *(heldout.text(f"{tag} the file", r) for tag, r in engine.items()),
+                 "the largest distance between a trainer's value and the file's, in centipawns: " + ", ".join(f"{tag} {x:.3g}" for tag, x in apart.items())]
         print("\n".join(lines), flush=True)
         with open(self.path("heldout.txt"), "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
@@ -285,7 +311,7 @@ class Job:
 
 def compare(job):
     """After a short run: saves, loads into a second trainer, compares, writes the engine's file. Gives what failed"""
-    bad, S, step = [], job.S, job.S.done
+    bad, S, step, exact = [], job.S, job.S.done, job.run["engine"]
 
     def check(good, what):
         say(f"{'ok  ' if good else 'FAIL'}  {what}")
@@ -305,6 +331,8 @@ def compare(job):
     if store.TOKEN:
         check(step in [s for s, _ in store.steps(job.name)], f"the store lists step {step}")
         store.get(job.name, step, STATE, path)
+        there = store.alive(tries=5)
+        check(os.environ.get("CI_PIPELINE_ID") in [str(p) for p in there], f"the project's pipelines that run or wait are {there}, and this job's own is among them")
     T = job.new_step()
     refused("a state for another run", path, {**job.recipe, "lr": 1.0})
     with open(path, "r+b") as f:   # one byte in the middle of the tables
@@ -322,20 +350,30 @@ def compare(job):
 
     trained, engine = job.finish()
     near = max(abs(engine[tag]["loss"] / trained[tag]["loss"] - 1) for tag in trained)
-    check(near < 0.05, f"the engine's file has the trained losses to {near:.2%}. Its readouts are rounded to int8, which they were not trained for")
+    if exact:
+        check(near == 0, "the engine's file has the trainer's own losses to the last digit: " + ", ".join(f"{tag} {engine[tag]['loss']!r} and {trained[tag]['loss']!r}" for tag in trained))
+        worse = {tag: trained[tag]["loss"] / job.first[tag] - 1 for tag in trained}
+        check(max(worse.values()) < 0.02, "and these losses are no worse than the start's in the same arithmetic but for a little: " + ", ".join(f"{tag} {x:+.2%}" for tag, x in worse.items()))
+    else:
+        check(near < 0.05, f"the engine's file has the trained losses to {near:.2%}. Its readouts are rounded to int8, which they were not trained for")
 
     rec = job.rings.batch()   # one more step for both, which shows that the moments came back too
-    weight, old = rec[:, 28:32].contiguous().view(torch.float32).view(-1), S.tables()
+    weight, old, small = rec[:, 28:32].contiguous().view(torch.float32).view(-1), S.tables(), S.tail.W2.clone()
     for s in (S, T):
         s.choose(rec)
         s.steps = 2 * step + 1   # the run is over and its rate at nought, so it takes the rate of a run's middle
         s.train(rec, weight, job.run["seed"])
     for name, was, a, b in zip(("board table", "relation table"), old, S.tables(), T.tables()):
         moved, apart = (a - was).float(), (a - b).float()
+        if exact:
+            check(int((was != 0).sum()) > was.numel() // 4 and not bool(moved.any()) and not bool(apart.any()),
+                  f"the {name} stands still in both trainers, {float((was != 0).float().mean()):.0%} of its weights are not zero")
+            continue
         share = float(apart.norm() / moved.norm().clamp(min=1e-30))
-        check(float((moved != 0).float().mean()) > 0.05 and share < 0.02, f"one more step moves both trainers' {name} alike: the difference is {share:.2e} of the step, which moves {float((moved != 0).float().mean()):.0%} of the weights")
+        check(float((moved != 0).float().mean()) > 0.05 and share < 1e-3, f"one more step moves both trainers' {name} alike: the difference is {share:.2e} of the step, which moves {float((moved != 0).float().mean()):.0%} of the weights")
     x, y = (torch.cat([s.tail.state()[k].flatten() for k in ("W2", "W3", "Wo", "b2", "b3", "bo", "bias")]) for s in (S, T))
-    check(float((x - y).abs().max()) < 1e-5 and S.done == T.done, f"the small layers lie at most {float((x - y).abs().max()):.1e} apart after it")
+    check(float((x - y).abs().max()) < 1e-5 and S.done == T.done and float((S.tail.W2 != small).float().mean()) > 0.5,
+          f"the small layers lie at most {float((x - y).abs().max()):.1e} apart after it, which has moved the second one by up to {float((S.tail.W2 - small).abs().max()):.1e}")
     if store.TOKEN and not bad:   # what this test has put into the store was for the test alone
         store.forget(job.name, keep=0)
         store.forget(f"{job.name}-net", keep=0)
@@ -362,16 +400,23 @@ def main():
         say(f"{run['name']} rests: go_on is false in {a.run}")
         return 0
     say(f"{time.strftime('%Y-%m-%d', time.gmtime())}, {run['name']}: {run['what']}")
-    say(f"{torch.cuda.get_device_name(0)}, PyTorch {torch.__version__}, {os.cpu_count()} processors. This job began {(START - began()) / 60:.1f} minutes ago")
+    say(f"{torch.cuda.get_device_name(0)}, PyTorch {torch.__version__}, {os.cpu_count()} processors. This job began {(START - store.began()) / 60:.1f} minutes ago")
     job = Job(run, a.data, a.work, a.minutes)
     saved = [] if test else store.steps(job.name)
     done = saved[0][0] if saved else 0
     if done >= job.steps and store.steps(f"{job.name}-net"):
         say(f"{job.name} is over, its network is in the store as {job.name}-net")
         return 0
+    other = None
+    if "run" in run["start"] and not done and not test:
+        other = read_run(file_of(run["start"]["run"]))
+        there = max([step for step, _ in store.steps(other["name"])], default=0)
+        if there < other["steps"]:
+            say(f"{job.name} begins where {other['name']} ends, and the last that the store has of that is step {there:,} of {other['steps']:,}. So there is nothing to do yet, and no job follows")
+            return 0
     if done < job.steps:
         job.start_feeding(done)
-    job.begin(done)
+    job.begin(done, other)
     if done < job.steps:
         job.S.timer.on = test
         job.train()
@@ -387,10 +432,12 @@ def main():
     if done < job.steps:
         job.keep(wait=True)
     if job.S.done < job.steps:
-        job.next_job()
+        job.next_job(job.name)
     else:
         job.finish()
         say(f"{job.name} is over after {job.steps:,} steps")
+        if run["then"]:
+            job.next_job(run["then"])
     job.close()
     return 0
 

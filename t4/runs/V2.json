@@ -2,6 +2,8 @@
   "name": "V2",
   "what": "150,000 steps from the shipped network. Leela's games of 17 months, thinned by what a position still teaches, with 2 and 1 percent of the weight on positions from inside Stockfish's search and 4.5 on positions one random move off Leela's games",
   "go_on": true,
+  "engine": false,
+  "then": "Q2",
 
   "steps": 150000,
   "positions": 131072,

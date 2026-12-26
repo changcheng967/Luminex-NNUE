@@ -37,6 +37,12 @@ typedef unsigned char u8;
 #ifndef GT
 #define GT RT    // tiles whose gradients backward() writes out, all 32 for a test
 #endif
+#ifndef RELMAX
+#define RELMAX 0 // the engine cuts a lane's sum of relation rows off this many steps of 1/2048 away from zero. 0: no cut
+#endif
+#ifndef TABLES
+#define TABLES 1 // 0: the table stands still, and backward() gives the gradients of the second layer and of the bias alone
+#endif
 #define TILES 32
 #define ROWS 768
 #define BLOCKS 96
@@ -75,6 +81,8 @@ DEV u32 joined(u32 low, u32 high, u32 by) { return __funnelshift_rc(low, high, b
 DEV int low(u32 v) { return (int)(short)(u16)v; }                       // the two sums in a word
 DEV int high(u32 v) { return (int)(v - (u32)low(v)) >> 16; }
 DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
+DEV u32 cut(u32 v) { return RELMAX ? word(imin(imax(low(v), -RELMAX), RELMAX), imin(imax(high(v), -RELMAX), RELMAX)) : v; }
+DEV uint4 cut4(const uint4& a) { return make_uint4(cut(a.x), cut(a.y), cut(a.z), cut(a.w)); }
 
 // The activation. u is a word plus 0x80008000, so its halves are the two sums counted from -32768. As the low bits of a float of 6144 they are steps of 1/2048,
 // so one addition gives c = clamp(x / 2048, 0, 1) without an error.
@@ -148,8 +156,8 @@ extern "C" __global__ __launch_bounds__(FW * 32) void relations(const uint4* rhi
             if (j < c0) add_relations(a0, tab, r0[j >> 2]);
             if (j < c1) add_relations(a1, tab, r1[j >> 2]);
         }
-        xr[((size_t)t * SLOTS + v0) * 4 + s] = a0;
-        xr[((size_t)t * SLOTS + v1) * 4 + s] = a1;
+        xr[((size_t)t * SLOTS + v0) * 4 + s] = cut4(a0);
+        xr[((size_t)t * SLOTS + v1) * 4 + s] = cut4(a1);
     }
 }
 
@@ -434,7 +442,7 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
                 first[2 * h + 1] = s & 1 ? e1 : e0;
                 second[2 * h + 1] = s & 1 ? e0 : e1;
             }
-            for (int j = 0; j < words; j += 4) {
+            for (int j = 0; TABLES && j < words; j += 4) {
                 const uint4 o[4] = {l[j >> 2], l[(j >> 2) + 32], l[(j >> 2) + 16], l[(j >> 2) + 48]};
 #pragma unroll
                 for (int k = 0; k < 4; ++k) add_two(sum, o[k].x, p, first[k], second[k]);
@@ -466,6 +474,7 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
         atomicAdd(dbias + t * 32 + 2 * tid, low(v) + (moved ? bigt[2 * i] : 0));
         atomicAdd(dbias + t * 32 + 2 * tid + 1, high(v) + (moved ? bigt[2 * i + 1] : 0));
     }
+    if (!TABLES) return;
     const Adam A = {rate, b1, b2, eps, root};
     const size_t base = (size_t)unit * (TWORDS / 4);
     for (int i = tid; i < ROWS * 4; i += BW * 32) {   // eight weights

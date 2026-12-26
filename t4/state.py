@@ -1,30 +1,59 @@
-"""A run's state in one file of about 1.1 GB: both tables with their moments, the small layers with their optimizer's state, and the step.
+"""A run's state in one file of about 1.1 GB: both tables with their moments, the small layers with their optimizer's state, and the step. That of a finishing run has 0.2 GB, for
+its tables stand still and are saved in the engine's whole numbers.
 
     kept = state(step, about, more)          off the card, between two steps. A copy, so training may go on at once
     save(path, kept)                         the file, with a sum over all of it at its end. Any thread may do that
     more = load_state(step, path, about)     into a Step that has its schedule already. It goes on with the very numbers that were saved
+    head, arrays = read(path)
+    net = held(arrays, net)                  the network in it, in the form that net.write() and Step take. The given one lends it its vocabularies
 
 about says which run it is (names and numbers that JSON can hold), more is anything to go with it. load_state() refuses a file that is not whole, the state of another run and
 arrays of another shape, and it changes nothing in the Step before all that is settled.
 
 The file: eight letters, the length of a text, the text (JSON, filled up with blanks to a multiple of 64 bytes), then the arrays one after the other, then 32 bytes of BLAKE2b."""
+import copy
 import hashlib
 import json
 import math
 import os
 import struct
+import types
 
 import numpy as np
 import torch
 
-MAGIC, KINDS = b"T4STATE1", {"int32": np.int32, "float32": np.float32}
+from step import both_tables
+
+MAGIC, KINDS = b"T4STATE1", {"int32": np.int32, "float32": np.float32, "int16": np.int16, "int8": np.int8}
+
+
+def network(net, board, rel, tail):
+    """A network in the form that net.write() and Step take: tables in one of the forms that net.py knows, the small layers by the names that tail.py gives them, vocabularies from net"""
+    out = copy.copy(net)
+    out.board, out.rel, out.kept = board, rel, {}
+    for name in ("W2", "b2", "W3", "b3", "Wo", "bo", "bias"):
+        setattr(out, name, tail[name])
+    out.Wd, out.bd, out.pd = tail["draw"], tail["draw_b"], tail["draw_p"]
+    return out
+
+
+def held(arrays, net):
+    """The network that a state's arrays make"""
+    tables = [arrays["board"], arrays["rel"]] if "board" in arrays else both_tables(*(arrays[k] for k in ("board.hi", "board.lo", "relation.hi", "relation.lo")))
+    return network(net, *tables, {k[5:]: v.clone() for k, v in arrays.items() if k.startswith("tail.")})   # copies, so that the file's memory can go
 
 
 def places(step):
     """The Step's tensors that are saved as they stand"""
-    out = {f"board.{k}": getattr(step.board, k) for k in ("hi", "lo", "mo", "ve", "mx")}
+    out = {} if step.engine else {f"board.{k}": getattr(step.board, k) for k in ("hi", "lo", "mo", "ve", "mx")}
     out.update({f"tail.{k}": v for k, v in step.tail.state().items()})
     return out
+
+
+def still(step):
+    """The tables of a finishing run in the engine's steps, 1/2048 and 1/128. Their finer digits are all zero"""
+    board, rel = step.tables()
+    return dict(board=(board >> 16).to(torch.int16), rel=(rel >> 20).to(torch.int8))
 
 
 def moving(step):
@@ -34,7 +63,9 @@ def moving(step):
 
 def state(step, about, more=None):
     arrays, rest = {k: v.detach().cpu() for k, v in places(step).items()}, None
-    if step.relation is not None:
+    if step.engine:
+        arrays.update({k: v.cpu() for k, v in still(step).items()})
+    elif step.relation is not None:
         kept = step.relation.state()
         arrays.update({f"relation.{k}": v.cpu() for k, v in kept.items() if torch.is_tensor(v)})
         rest = {k: v for k, v in kept.items() if not torch.is_tensor(v)}
@@ -66,7 +97,7 @@ def read(path):
     n = struct.unpack("<I", raw[8:12].tobytes())[0]
     head, at, arrays = json.loads(raw[12:12 + n].tobytes()), 12 + n, {}
     for name, kind, shape in head["arrays"]:
-        size = 4 * math.prod(shape)
+        size = KINDS[kind]().itemsize * math.prod(shape)
         arrays[name] = torch.from_numpy(raw[at:at + size].view(KINDS[kind]).reshape(shape))
         at += size
     if at != len(raw) - 32:
@@ -81,18 +112,24 @@ def load_state(step, path, about):
         other = [f"{k}: {head['about'].get(k)} there, {mine.get(k)} here" for k in {**mine, **head["about"]} if head["about"].get(k) != mine.get(k)]
         raise ValueError(f"{path} is the state of another run. {', '.join(other)}")
     want = {k: v.shape for k, v in places(step).items()}
-    if step.relation is not None:
-        want.update({k: getattr(step.relation, k[9:]).shape for k in {*arrays, *(f"relation.{x}" for x in ("hi", "lo", "mo", "ve", "mx"))} if k.startswith("relation.")})
+    if step.engine:
+        want.update({k: v.shape for k, v in still(step).items()})
+    elif step.relation is not None:
+        rows = {f"relation.{k}": v.shape for k, v in step.relation.state().items() if torch.is_tensor(v)}
+        want.update(rows)
+        arrays.update({k: arrays[k][:shape[0]] for k, shape in rows.items() if k in arrays})   # some kernels keep a row of zeros behind the last one, others do not
     params = moving(step)
     optimizer = {k: v for k, v in arrays.items() if k.startswith("optimizer.")}
     want.update({k: () if k.endswith(".step") else params[int(k.split(".")[1])].shape for k in optimizer})
     wrong = [k for k in {**want, **arrays} if k not in want or k not in arrays or tuple(arrays[k].shape) != tuple(want[k])]
     if wrong or (head["done"] > 0) != (len(optimizer) == 4 * len(params)):
         raise ValueError(f"{path} does not fit this trainer: {', '.join(wrong) or 'the optimizer has no state'}")
+    if step.engine:
+        step.load_net(held(arrays, types.SimpleNamespace()))
     with torch.no_grad():
         for k, v in places(step).items():
             v.copy_(arrays[k])
-    if step.relation is not None:
+    if step.relation is not None and not step.engine:
         step.relation.load_state({**{k[9:]: v for k, v in arrays.items() if k.startswith("relation.")}, **head["relation"]})
     d = step.opt.state_dict()
     d["state"] = {}

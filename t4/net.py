@@ -4,6 +4,7 @@
     net = read(path)           the file as a plain object
     write(path, net)           the object as a file that the engine takes
     net = scale(net, k)        a network whose every value is k times the given one's
+    net = rounded(net)         the same network with its two tables as write() would write them
 
 What the object holds after read(), all of it in the processor's memory:
     board   int16 [73728, 1024]      the board table by block, man (type, then own or other side) and square, in steps of 1/2048
@@ -42,6 +43,8 @@ BOARD_ROWS = 96 * 768
 ATTACK_ROWS, COARSE_SHAPES, PASSED_ROWS = 55960, 1296, 10368
 LAYERS = (("W2", "b2", L2, 2 * L1), ("W3", "b3", L3, L2), ("Wo", "bo", 1, L3))   # weights, bias, outputs, inputs
 STEPS = {("rel", torch.int16): 2.0 ** -4, ("board", torch.int32): 2.0 ** -16, ("rel", torch.int32): 2.0 ** -20}   # one step of the trainer's forms of a table in the file's steps
+# the file's own form of a table: its kind, how many steps make 1.0, the largest number on either side, and whether halves go to the even neighbour or away from zero
+FORMS = {"board": (torch.int16, 2048, 32767, False), "bias": (torch.int32, 2048, 2 ** 31 - 1, False), "rel": (torch.int8, 128, 127, True)}
 
 
 def digest(path):
@@ -171,6 +174,22 @@ def whole(table, times, top, kind, even):
     return out, clipped
 
 
+def in_file(net, name):
+    """(one of the tables or the bias as the file holds it, how many of its weights were clipped for that)"""
+    t, (kind, per_one, top, even) = getattr(net, name), FORMS[name]
+    times = per_one if t.is_floating_point() else 1 if t.dtype == kind else STEPS.get((name, t.dtype))
+    if times is None:
+        raise ValueError(f"{name} is {t.dtype}")
+    return whole(t, times, top, kind, even)
+
+
+def rounded(net):
+    """The network with both tables in the file's whole numbers and the rest as it is. A finishing run holds them still and trains what stands behind them"""
+    new = copy.copy(net)
+    new.board, new.rel = in_file(net, "board")[0], in_file(net, "rel")[0]
+    return new
+
+
 def count(*n):
     return struct.pack(f"<{len(n)}i", *n)
 
@@ -191,15 +210,10 @@ def pieces(net, clipped=None):
     """All of the file's parts in their order as (name, bytes). clipped, a dict, gets the number of clipped weights of each table."""
     clipped, rows = {} if clipped is None else clipped, table_rows(net)
     yield "header", struct.pack("<4s11i", *header(rows))
-    for name, shape, kind, per_one, top, even in (("board", (BOARD_ROWS, L1), torch.int16, 2048, 32767, False), ("bias", (L1,), torch.int32, 2048, 2 ** 31 - 1, False),
-                                                  ("rel", (rows, LANES), torch.int8, 128, 127, True)):
-        t = getattr(net, name)
-        if tuple(t.shape) != shape:
-            raise ValueError(f"{name} is {tuple(t.shape)}, not {shape}")
-        times = per_one if t.is_floating_point() else 1 if t.dtype == kind else STEPS.get((name, t.dtype))
-        if times is None:
-            raise ValueError(f"{name} is {t.dtype}")
-        q, clipped[name] = whole(t, times, top, kind, even)
+    for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
+        if tuple(getattr(net, name).shape) != shape:
+            raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")
+        q, clipped[name] = in_file(net, name)
         yield name, count(q.numel()) + q.numpy().tobytes()
     yield "families", count(3)
     for tag, keys, rest in ((b"PAWN", net.pawn, COARSE_SHAPES), (b"BALN", net.baln, 1), (b"PASS", net.pawn[:0], PASSED_ROWS)):
