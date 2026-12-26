@@ -25,7 +25,7 @@ def check(good, what):
 
 def looks(judge, lines):
     """One look at every position of games: {(game, ply): (won less lost, position)}"""
-    text = search.search(lines, judge, 1, judge.batch, 10 ** 6, 0, time.time() + 600)
+    text = search.search(lines, judge, 1, judge.batch, 1, 0, time.time() + 600)
     out = {}
     for x in text.splitlines():
         x = dict(zip(search.HEAD, x.split("\t")))

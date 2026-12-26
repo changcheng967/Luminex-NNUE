@@ -1210,10 +1210,15 @@ private:
             return int(k);
         }
         int best = -1;
-        for (int k = 0; k < int(s.slot.size()); ++k)
-            if (const Slot& c = s.slot[k]; c.state == FULL && (best < 0 || c.last < s.slot[best].last))
+        u64 here = 0;
+        for (int k = 0; k < int(s.slot.size()); ++k) {
+            const Slot& c = s.slot[k];
+            here += c.state == FULL || c.state == READING;
+            if (c.state == FULL && (best < 0 || c.last < s.slot[best].last))
                 best = k;
-        return best >= 0 && s.readings - s.slot[best].last >= s.apart ? best : -1;
+        }
+        const bool all = s.whole && s.pass && s.at == s.order.size() && !s.busy;   // no chunk will come any more, so those that are here have to do
+        return best >= 0 && s.readings - s.slot[best].last >= (all ? std::min(s.apart, here * 3 / 4) : s.apart) ? best : -1;
     }
 
     // The place for a new chunk: an empty one, else that of the chunk that was read most often, but never one that nobody has read

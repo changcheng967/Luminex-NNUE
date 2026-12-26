@@ -10,8 +10,8 @@ FOLDER (/tmp) takes the window's file and what the test needs. The parts:
     4  positions a second with 1, 2, 3 and 4 threads, beside the old tool's
     5  the held-out sets: where January's tail begins, that it is the known one, and that the feeder stops before it
     6  Hugging Face: all files there, its limits, bytes a second with 1, 2, 4 and 6 connections, and the disk
-    7  the feeder as a trainer uses it: at full speed, then at the pace of 3 million rows a second, a look at the records, and files that
-       are missing or have changed
+    7  the feeder as a trainer uses it: at full speed, then at the pace of 3 million rows a second, a look at the records, files that
+       are missing or have changed, and a source of a few chunks
 The last line says whether all checks passed. The exit code is 1 if not."""
 import ctypes
 import glob
@@ -606,6 +606,14 @@ def as_a_trainer(folder, quiet):
         time.sleep(0.1)
     s = g.stats()["games"]
     check("the good file goes on without them", s["lost"] >= 3 and s["given"] == many["games"] and s["broken"] == 0, f"{s['lost']:.0f} stretches lost, {s['given']:,.0f} records given")
+    g.close()
+
+    say("a source of twelve chunks, fewer than a buffer is dealt from")
+    a = next(x for x in feed.files() if x[1] == "random_000")
+    g = feed.Feed(seed=1, folder=None, listed=[(*a[:4], 12 << 20, a[5])], window={"random": 400e6}, decoders=2)
+    g.fill("rm", view["rm"].ctypes.data, many["rm"], patience=60.0)
+    s = g.stats()["random"]
+    check("its chunks are read again and again", s["passes"] == 1 and s["readings"] > 4 * s["chunks"], f"{s['readings']:.0f} readings of {s['chunks']:.0f} chunks for {many['rm']:,} records")
     g.close()
 
 
