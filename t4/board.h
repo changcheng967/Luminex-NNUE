@@ -258,6 +258,65 @@ DEV void split(int wa, int wb, u32& hi, u32& lo) {   // two weights into the sum
     lo = ((u32)(wa - (ha << 16)) & 0xFFFFu) | (u32)(wb - (hb << 16)) << 16;
 }
 
+// Half of the rows have no view in a batch, and backward() leaves those alone, although their momentum would still move them. mark_rows() says which rows a batch uses, a bit each:
+// used [96][24], zero before. The view's own king is in no list, so a block that has views gets its row here.
+extern "C" __global__ __launch_bounds__(1024) void mark_rows(const int* bg, const u16* lists, u32* used) {
+    __shared__ u32 bits[BLOCKS * 24];
+    const int tid = threadIdx.x, slots = bg[BLOCKS] * 16;
+    for (int i = tid; i < BLOCKS * 24; i += 1024) bits[i] = 0u;
+    __syncthreads();
+    for (int v = blockIdx.x * 1024 + tid; v < slots; v += gridDim.x * 1024) {
+        const int b = block_of(bg, v >> 4);
+        const u16* l = lists + (size_t)v * 32;
+        for (int j = 0; j < 32 && l[j]; ++j) atomicOr(bits + b * 24 + (l[j] >> 11), 1u << ((l[j] >> 6) & 31));
+    }
+    __syncthreads();
+    for (int i = tid; i < BLOCKS * 24; i += 1024)
+        if (bits[i]) atomicOr(used + i, bits[i]);
+    if (tid < BLOCKS && bg[tid + 1] > bg[tid]) atomicOr(used + tid * 24 + (KING_ROW(tid) >> 5), 1u << (KING_ROW(tid) & 31));
+}
+
+// The steps that a row was left out of, all at once, before a forward pass reads it. last [96 * 768]: the step after which backward() left it. In k steps without a gradient m falls by b1^k,
+// the largest v stays, and the weight goes rate * m * (b1 + b1^2 up to b1^k) / (that v's root + eps). The rate is the one of the first step missed, turn is pi over the
+// run's steps. all: every row and not just the used ones.
+extern "C" __global__ __launch_bounds__(512) void catch_up(uint4* hi, uint4* lo, uint4* mo, uint4* ve, const uint4* mx, const int* last, const u32* used, int done, int all,
+                                                           float lr, float turn, float b1, float b2, float eps, int seed) {
+    const int tid = threadIdx.x, part = tid & 127;   // 128 threads have a row, eight weights each
+    for (int i = blockIdx.x * 4 + (tid >> 7); i < BLOCKS * ROWS; i += gridDim.x * 4) {
+        const int b = i / ROWS, row = i - b * ROWS, from = last[i], k = done - from;
+        if (k <= 0 || !(all || used[b * 24 + (row >> 5)] >> (row & 31) & 1u)) continue;
+        const size_t at = (size_t)(b * TILES + (part >> 2)) * (ROWS * 4) + row * 4 + (part & 3);
+        const uint4 M = mo[at];
+        if (!(M.x | M.y | M.z | M.w)) continue;   // nothing has ever taught these lanes, or it is long forgotten
+        uint4 H = hi[at], L = lo[at], V = ve[at];
+        const uint4 X = mx[at];
+        const float f1 = powf(b1, (float)k), f2 = powf(b2, (float)k), root = rsqrtf(1.f - powf(b2, (float)(from + 1)));
+        const float way = lr * 0.5f * (1.f + cosf(turn * (float)from)) * b1 * (1.f - f1) / (1.f - b1) * 134217728.f;
+        const u32 mw[4] = {M.x, M.y, M.z, M.w}, vw[4] = {V.x, V.y, V.z, V.w}, xw[4] = {X.x, X.y, X.z, X.w};
+        u32 *hw = &H.x, *lw = &L.x, mn[4], vn[4], r = mixed((u32)seed * 0x9E3779B1u + (u32)i * 128u + (u32)part);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            int w[2] = {(low(hw[j]) << 16) + low(lw[j]), (high(hw[j]) << 16) + ((int)lw[j] >> 16)};
+            u32 mk[2], vk[2];
+#pragma unroll
+            for (int n = 0; n < 2; ++n) {
+                const float m = __uint_as_float(n ? mw[j] & 0xFFFF0000u : mw[j] << 16), v = wide(n ? vw[j] >> 16 : vw[j] & 0xFFFFu) * f2, x = wide(n ? xw[j] >> 16 : xw[j] & 0xFFFFu);
+                w[n] -= (int)rintf(m * way / (sqrtf(x) * root + eps));
+                next(r);
+                mk[n] = (__float_as_uint(m * f1) + ((r >> 8) & 0xFFFFu)) >> 16;
+                vk[n] = (u32)imin(imax(((int)(__float_as_uint(v) + (r >> 19)) >> 13) - 65536, 0), 65535);
+            }
+            split(w[0], w[1], hw[j], lw[j]);
+            mn[j] = (mk[0] & 0xFFFFu) | mk[1] << 16;
+            vn[j] = vk[0] | vk[1] << 16;
+        }
+        hi[at] = H;
+        lo[at] = L;
+        mo[at] = make_uint4(mn[0], mn[1], mn[2], mn[3]);
+        ve[at] = make_uint4(vn[0], vn[1], vn[2], vn[3]);
+    }
+}
+
 // backward()'s shared memory: the tile's sums [768][16] words, the second layer's gradient for the eight kinds that a phase can have [8][32 lanes][9 outputs]
 struct Room { u32 sum[ROWS * 16]; float w2[8 * 32 * OUTS]; };
 extern __shared__ Room room[];
@@ -306,13 +365,13 @@ DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's
 }
 
 // One block of threads takes one tile of one table block (unit = block * 32 + tile): the views' gradients, their sums by row, and at the end the tile's step.
-//   lo, mo, ve, mx: the other parts of the table, laid out like hi. big [96 * 32][768 * 32]: 32-bit sums for blocks with more than WIN groups. order: the units, large ones first.
+//   lo, mo, ve, mx: the other parts of the table, laid out like hi. used: the rows to step, as mark_rows() has them, or all if lazy is 0. last: gets this step's number for them, done + 1. big [96 * 32][768 * 32]: 32-bit sums for blocks with more than WIN groups. order: the units, large ones first.
 //   gzh [SLOTS][16] half floats: the gradient of the second layer's sums times a factor S. w2b [16][32][32][8]: its weights times what turns a lane's gradient into the lane's units,
 //   gain [1024]: a lane's unit. gx [GT][SLOTS][16] words out: gradients for the relation table. dw2 [16][1024][9] out, dbias [1024] out in units.
 // A warp takes a group, eight views at a time. A thread has four lanes of two of them, so a warp has two sets of 16 lanes and every product has lanes for its rows and views for its columns.
 extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* gmen, const int* gkind,
                                                                const uint4* lists, const u32* cc, const u32* gzh, const uint4* w2b, const float* gain, u32* gx, float* dw2, int* dbias,
-                                                               float rate, float b1, float b2, float eps, float root, int seed) {
+                                                               const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed) {
     const int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31, king = KING_ROW(b);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3;
     for (int i = tid; i < (int)(sizeof(Room) / 16); i += BW * 32) ((uint4*)room)[i] = make_uint4(0u, 0u, 0u, 0u);
@@ -412,6 +471,8 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
     for (int i = tid; i < ROWS * 4; i += BW * 32) {   // eight weights
         const int row = i >> 2, square = row & 63;
         if (row < 128 ? square < 8 || square >= 56 : row >> 6 == 10 && row != king) continue;   // no pawn ever stands there, and the view's own king has one square
+        if (lazy && !(used[b * 24 + (row >> 5)] >> (row & 31) & 1u)) continue;
+        if (t == 0 && (i & 3) == 0) last[b * ROWS + row] = done + 1;
         const size_t at = base + i;
         uint4 G = ((uint4*)room->sum)[i], H = hi[at], L = lo[at], M = mo[at], V = ve[at], X = mx[at], X0 = X;
         u32 *gw = &G.x, *hw = &H.x, *lw = &L.x, *mw = &M.x, *vw = &V.x, *xw = &X.x;

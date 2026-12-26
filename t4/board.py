@@ -1,4 +1,5 @@
 """The first and second layer around the board table: how views are put in order, the arrays of a step and the calls of board.h."""
+import math
 import os
 
 import torch
@@ -69,11 +70,13 @@ class Board:
         self.mod = Module(source or open(os.path.join(HERE, "board.h")).read(), dict(SLOTS=self.slots, BW=bw, WIN=win, GT=out), "board.h", options)
         self.kf = self.mod.kernel("forward", 49152, "shared")
         self.kr = self.mod.kernel("relations", 49152, "shared")
+        self.k_mark, self.k_catch = self.mod.kernel("mark_rows"), self.mod.kernel("catch_up")
         self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")
         part = lambda: torch.zeros((BLOCKS * TILES, ROWS, 16), dtype=torch.int32, device=dev)   # noqa: E731
         i32 = lambda *s: torch.empty(s, dtype=torch.int32, device=dev)   # noqa: E731
         self.hi, self.lo, self.mo, self.ve, self.mx = (part() for _ in range(5))
         self.big = i32(BLOCKS * TILES, ROWS * 32)
+        self.used, self.last = torch.zeros((BLOCKS, 24), dtype=torch.int32, device=dev), torch.zeros(BLOCKS * ROWS, dtype=torch.int32, device=dev)
         self.bias = torch.zeros((TILES, 16), dtype=torch.int32, device=dev)
         self.cc = torch.empty((TILES, self.slots, 32), dtype=torch.uint8, device=dev)
         self.zs = torch.empty((self.slots, 16), dtype=torch.float32, device=dev)
@@ -117,6 +120,15 @@ class Board:
         place[self.hot_rows[1:].long()] = torch.arange(1, HOT, dtype=torch.int16, device=self.dev)
         return place
 
+    def catch_up(self, done, lr, steps, b1, b2, eps, o=None, lists=None):
+        """Brings the rows that this batch uses (o, lists) to the state after `done` steps, or every row without a batch. Before a forward pass reads them"""
+        if o is not None:
+            self.used.zero_()
+            self.k_mark(o.bg, lists, self.used, grid=80, block=1024)
+        self.k_catch(self.hi, self.lo, self.mo, self.ve, self.mx, self.last, self.used, int(done), int(o is None), float(lr), math.pi / steps, float(b1), float(b2), float(eps), int(done), grid=160, block=512)
+        if o is None:
+            self.last.fill_(done)
+
     def relations(self, o, rhi, hot, hcnt, cold, ccnt):
         """Fills xr, the sums of a view's relation rows. rhi int32 [relation rows + 1, 128], the lists as prep.h's fill_lists() makes them"""
         self.kr(rhi, self.hot_rows, o.bg, hot, hcnt, cold, ccnt, self.xr, grid=(self.slots // 16 // 256 + 1, 8), block=1024)
@@ -141,9 +153,10 @@ class Board:
         self.S = 2.0 ** -11 / (C.diagonal(dim1=1, dim2=2).sum() / (OUTS * gz.shape[0])).sqrt().clamp(min=1e-30)   # brings gz where half precision has room on both sides
         self.inv = 2.0 / 255.0 / 8192.0 / (self.gain * self.S)
 
-    def backward(self, o, lists, gz, slots_of, rate, b1, b2, eps, root, seed):
+    def backward(self, o, lists, gz, slots_of, rate, b1, b2, eps, root, seed, done=0, lazy=False):
         """One step of the board table from gz = dL/dz [n, 9], after forward() and once scales() has run. slots_of int [2, n]: where a position's two views lie. Gives the
-        gradients of the second layer [16, lanes, 9] and of the bias [lanes], and leaves the relation table's lanes in gx, in summable words."""
+        gradients of the second layer [16, lanes, 9] and of the bias [lanes], and leaves the relation table's lanes in gx, in summable words. done: the steps before this one. lazy: only
+        rows that catch_up() has found in this batch are stepped, the others wait for the next catch_up() that meets them."""
         gzh = torch.zeros((self.slots, 16), dtype=torch.float16, device=self.dev)
         half = (gz * self.S).half()
         for v in (0, 1):
@@ -155,5 +168,5 @@ class Board:
         order = (large.view(-1, 1) * TILES + self.tiles).view(-1).contiguous()
         self.gzh = gzh
         self.kb(self.hi, self.lo, self.mo, self.ve, self.mx, self.big, order, o.bg, o.gmen, o.gkind, lists, self.cc, gzh, w2b, self.gain, self.gx, dw2, dbias,
-                float(rate), float(b1), float(b2), float(eps), float(root), int(seed), grid=BLOCKS * TILES, block=self.bw * 32)
+                self.used, self.last, int(lazy), int(done), float(rate), float(b1), float(b2), float(eps), float(root), int(seed), grid=BLOCKS * TILES, block=self.bw * 32)
         return dw2 / (LIMIT * self.S), dbias.float() * self.gain

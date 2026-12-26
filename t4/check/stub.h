@@ -56,6 +56,9 @@ D_ int atomicAdd(int* p, int v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAX
 D_ unsigned atomicAdd(unsigned* p, unsigned v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
 D_ unsigned long long atomicAdd(unsigned long long* p, unsigned long long v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
 D_ float atomicAdd(float* p, float v) { float r; asm volatile("atom.add.f32 %0, [%1], %2;" : "=f"(r) : "l"(p), "f"(v) : "memory"); return r; }
+D_ unsigned atomicOr(unsigned* p, unsigned v) { return __atomic_fetch_or(p, v, __ATOMIC_RELAXED); }
+D_ float powf(float a, float b) { return a * b; }   // for the check alone
+D_ float cosf(float a) { return a; }
 D_ int atomicMax(int* p, int v) { return __atomic_fetch_max(p, v, __ATOMIC_RELAXED); }
 D_ unsigned atomicMax(unsigned* p, unsigned v) { return __atomic_fetch_max(p, v, __ATOMIC_RELAXED); }
 D_ int __shfl_sync(unsigned m, int v, int s) { int r; asm volatile("shfl.sync.idx.b32 %0, %1, %2, 31, %3;" : "=r"(r) : "r"(v), "r"(s), "r"(m)); return r; }

@@ -93,53 +93,41 @@ extern "C" __global__ __launch_bounds__(SW * 32) void sums(const uint4* hi, cons
     }
 }
 
-DEV void near_two(char* sum, u32 o, u32 p, u32 first, u32 second) {
-    const u32 x = (o & 0xFFFFu) | p, y = (o >> 16) | p;
-    atomicAdd((u32*)(sum + x), first);
-    atomicAdd((u32*)(sum + (x ^ 32u)), second);
-    atomicAdd((u32*)(sum + y), first);
-    atomicAdd((u32*)(sum + (y ^ 32u)), second);
-}
-DEV void far_one(u32* tab, u32 place, u32 a, u32 b) {
-    u32* const r = tab + (size_t)place * 16;
-    if (place) {   // an entry that only fills up the list is nobody's
-        atomicAdd(r, a);
-        atomicAdd(r + 8, b);
-    }
+DEV void add_one(u32* r, u32 place, u32 x) {
+    if (place) atomicAdd(r + (size_t)place * 16, x);   // an entry that only fills up the list is nobody's
 }
 
 // The rows' gradients. gx [8][SLOTS][16]: the views' ones in words. far [8][PLACES][16] words: added to, for the places from HOT on, zero before. near [8][HOT][32]: 32-bit sums of the hot rows,
-// added to, zero before. A thread has four views of its warp's sixteen, one after the other, and adds a word to each half of a row. Neighbours begin with different halves, and
-// their lists with rows of different parity, so the 32 adds of a warp fall on 32 banks of shared memory.
+// added to, zero before. Sixteen threads have a view, a word each, so an add takes two whole rows at a time. The cache likes whole rows, and in shared memory two neighbours'
+// rows lie on different banks, since their lists begin with different parities.
 extern "C" __global__ __launch_bounds__(AW * 32) void add_uses(const u32* gx, const int* groups, const u16* uses, const u32* counts, u32* far, int* near) {
-    const int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, q = lane >> 2, s = lane & 3, n = groups[96];
+    const int t = blockIdx.y, tid = threadIdx.x, w = tid & 15, n = groups[96];
     for (int i = tid; i < HOT * 4; i += AW * 32) shared4[i] = make_uint4(0u, 0u, 0u, 0u);
     __syncthreads();
-    char* const sum = (char*)shared4;
-    const u32 p = (u32)((s & 1) * 8 + q) * 4u;
-    u32* const tab = far + (size_t)t * (PLACES * 16) + q;
-    for (int g = (int)blockIdx.x * n / SMS + (tid >> 5), to = ((int)blockIdx.x + 1) * n / SMS; g < to; g += AW) {
-        const u32* w = gx + ((size_t)t * SLOTS + (size_t)g * 16 + s) * 16 + q;
-        for (int h = 0; h < 4; ++h) {   // four neighbouring views at a time
-            const size_t v = (size_t)g * 16 + h * 4 + s;
-            const u32 a = w[h * 64], b = w[h * 64 + 8];
-            const Ends e = ends_of(counts[v]);
-            const u32 first = s & 1 ? b : a, second = s & 1 ? a : b;
-            const u16* l = uses + v * USES;
-            for (int j = 0; j < e.hot; j += 4) {
-                const uint2 o = *(const uint2*)(l + j);
-                near_two(sum, o.x, p, first, second);
-                near_two(sum, o.y, p, first, second);
-            }
-            for (int j = e.hot; j < e.middle; j += 4) {
-                const uint2 o = *(const uint2*)(l + j);
-                far_one(tab, o.x & 0xFFFFu, a, b);
-                far_one(tab, o.x >> 16, a, b);
-                far_one(tab, o.y & 0xFFFFu, a, b);
-                far_one(tab, o.y >> 16, a, b);
-            }
-            for (int j = e.middle; j < e.all; ++j) far_one(tab, l[j] + 65536u, a, b);
+    char* const sum = (char*)((u32*)shared4 + w);
+    u32* const tab = far + (size_t)t * (PLACES * 16) + w;
+    const u32* const mine = gx + (size_t)t * (SLOTS * 16) + w;
+    // pairs of slots, 8 a group
+    for (int k = (int)((long long)blockIdx.x * n / SMS) * 8 + (tid >> 5), to = (int)(((long long)blockIdx.x + 1) * n / SMS) * 8; k < to; k += AW) {
+        const size_t v = (size_t)k * 2 + (tid >> 4 & 1);
+        const u32 x = mine[v * 16];
+        const Ends e = ends_of(counts[v]);
+        const u16* l = uses + v * USES;
+        for (int j = 0; j < e.hot; j += 4) {
+            const uint2 o = *(const uint2*)(l + j);
+            atomicAdd((u32*)(sum + (o.x & 0xFFFFu)), x);
+            atomicAdd((u32*)(sum + (o.x >> 16)), x);
+            atomicAdd((u32*)(sum + (o.y & 0xFFFFu)), x);
+            atomicAdd((u32*)(sum + (o.y >> 16)), x);
         }
+        for (int j = e.hot; j < e.middle; j += 4) {
+            const uint2 o = *(const uint2*)(l + j);
+            add_one(tab, o.x & 0xFFFFu, x);
+            add_one(tab, o.x >> 16, x);
+            add_one(tab, o.y & 0xFFFFu, x);
+            add_one(tab, o.y >> 16, x);
+        }
+        for (int j = e.middle; j < e.all; ++j) add_one(tab, l[j] + 65536u, x);
     }
     __syncthreads();
     near += (size_t)t * (HOT * 32);
