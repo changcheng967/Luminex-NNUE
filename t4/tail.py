@@ -29,7 +29,10 @@ class Tail:
 
     def __init__(self, dev="cuda", steps127=False, engine=False, decided=None):
         self.dev, self.engine = dev, engine
-        self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS, **(dict(DECIDED=decided[0], LESS=f"{decided[1]}f") if decided else {})), "tail.h")
+        defines = dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS)
+        if decided:
+            defines.update(DECIDED=decided[0], LESS=f"{decided[1]}f")
+        self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), defines, "tail.h")
         self.k = self.mod.kernel("tail", 4 * B * (2 * TAUGHT + FEW + 32 * FEW + (L3 + L2 + 1 if engine else 0)), "shared")
         self.zeros()
 

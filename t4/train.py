@@ -27,8 +27,9 @@ relation rows. look: steps between two readings of the held-out sets, worst: how
 between two saves.
 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the small
-layers for experiments, `decided` a loss that cares less for decided positions, see step.py. `more` lists sets in feed.MORE that join the positions after a random move, `older` is how many GB of feed.OLDER join the games, other ones in every
-job. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from: {"run": NAME, "now": true} as `start` takes its newest saved state."""
+layers for experiments, `decided` a loss that cares less for decided positions, see step.py. `more` lists sets in feed.MORE that join the positions after a random move, `older` is how many GB
+of feed.OLDER join the games, other ones in every job. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from: {"run": NAME, "now": true} as
+`start` takes its newest saved state."""
 import argparse
 import glob
 import json
