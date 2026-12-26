@@ -32,7 +32,7 @@ import torch.nn.functional as F
 
 import heldout
 import net as N
-from board import relation_lanes
+from board import GATES, relation_lanes
 from rows import Rows
 
 DRAW = 1e-3   # the draw head's share of the loss
@@ -149,7 +149,7 @@ class Reference:
         P, n = P or self.P, len(rec)
         white, bucket = (rec[:, 26] & 1).bool(), ((rec[:, 27].long() - 1) >> 2).repeat(2)
         half = torch.cat((~white, white)).long()   # 0 for the side to move's view
-        h, most = (pairs(x), 64) if self.gates == "pairs" else (fours(x), 128) if self.gates else (steps(x), 127)
+        h, most = (pairs(x), 64) if GATES[self.gates] == 1 else (fours(x), 128) if self.gates else (steps(x), 127)
         each = h.shape[1]
         if rounding == "engine":
             h, W2, Wd = h.double(), self.eight("W2", P), P["Wd"].double() / 127

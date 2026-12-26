@@ -33,7 +33,7 @@ import urllib.request
 import numpy as np
 import torch
 
-from board import relation_lanes
+from board import GATES, relation_lanes, shut
 
 # the network that the engine ships: pin_url and pin_sha256 in the engine's .github/scripts/ci.sh
 URL = "https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024w_02q_i8.nnue"
@@ -210,7 +210,9 @@ def gated(net, gates, seed=1):
     order[relation_lanes(gates, "cpu")] = torch.arange(LANES)
     order[order < 0] = torch.arange(LANES, L1)
     new.board, new.bias, new.gates = net.board[:, order], net.bias[order], gates
-    return fresh(new, L1 if gates == "pairs" else 2 * L1, seed)
+    if gates == "pawns":
+        new.board = new.board.masked_fill(shut("cpu").repeat(BOARD_ROWS // 768, 1), 0)
+    return fresh(new, L1 if GATES[gates] == 1 else 2 * L1, seed)
 
 
 def drawn(net, gates=None, seed=1, alike=False):
@@ -218,8 +220,10 @@ def drawn(net, gates=None, seed=1, alike=False):
     alike: all 96 blocks begin with the same 768 rows, so that a lane, which the second layer reads alike for every block, means the same in each of them from the start"""
     new, blocks = copy.copy(net), BOARD_ROWS // 768
     new.board = (torch.randn(768 if alike else BOARD_ROWS, L1, generator=torch.Generator().manual_seed(seed)) * 0.2).repeat(blocks if alike else 1, 1)
+    if gates == "pawns":   # half as many rows for each lane, so each is larger
+        new.board = (new.board * 1.4).masked_fill(shut("cpu").repeat(blocks, 1), 0)
     new.bias, new.rel, new.gates = torch.zeros(L1), torch.zeros(net.rel.shape), gates
-    return fresh(new, L1 if gates == "pairs" else 2 * L1, seed + 1)
+    return fresh(new, L1 if GATES[gates] == 1 else 2 * L1, seed + 1)
 
 
 def count(*n):

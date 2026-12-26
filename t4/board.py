@@ -47,7 +47,13 @@ class Order:
         self.slots = slots
 
 
-GATES = {None: 0, "pairs": 1, "fours": 2}   # a network's `gates`, what its second layer reads, and GATED in board.h
+GATES = {None: 0, "pairs": 1, "pawns": 1, "fours": 2}   # a network's `gates`, what its second layer reads, and GATED in board.h. "pawns" are pairs whose values know the pieces and whose gates the pawns
+
+
+def shut(dev):
+    """[768 rows, 1024 lanes] the weights of a block that stay nought with "pawns": the pawns' in the values and the pieces' in the gates. The kings' are all in use"""
+    kind, gate = torch.arange(ROWS, device=dev) >> 6, (torch.arange(LANES, device=dev) & 31) >= 16
+    return ((kind < 2).view(-1, 1) & ~gate) | (((kind >= 2) & (kind < 10)).view(-1, 1) & gate)
 
 
 def firsts(lanes, tiles, dev):
@@ -57,7 +63,7 @@ def firsts(lanes, tiles, dev):
 
 def relation_lanes(gates, dev="cuda"):
     """The 256 lanes to which the relation table's rows go. With gates all of them are values"""
-    return firsts(8, 32, dev) if gates == "fours" else firsts(16, 16, dev) if gates == "pairs" else torch.arange(256, device=dev)
+    return firsts(8, 32, dev) if gates == "fours" else firsts(16, 16, dev) if gates else torch.arange(256, device=dev)
 
 
 def _tensor_core_index(dev, pairs):
@@ -77,11 +83,11 @@ class Board:
 
     def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None):
         self.N, self.dev, self.fw, self.bw, self.gates = positions, dev, fw, bw, gates
-        self.read = firsts(16, TILES, dev) if gates == "pairs" else torch.arange(LANES, device=dev)   # the lanes at whose places the second layer's inputs stand
+        self.read = firsts(16, TILES, dev) if GATES[gates] == 1 else torch.arange(LANES, device=dev)   # the lanes at whose places the second layer's inputs stand
         self.shared = relation_lanes(gates, dev)
         self.slots = slots_for(positions)
         self.chunks = self.slots // 16 // CHUNK + BLOCKS
-        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates]), "board.h", options)
+        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], SPLIT=int(gates == "pawns")), "board.h", options)
         self.k_sort, self.k_catch = self.mod.kernel("sort_out"), self.mod.kernel("catch_up")
         self.kf = self.mod.kernel("forward", (ROWS * 16 + DENSE * 16) * 4, "shared")
         self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")
@@ -98,7 +104,7 @@ class Board:
         self.zs = torch.empty((self.slots, 16), dtype=torch.float32, device=dev)
         self.xr, self.gx = i32(8, self.slots, 16), i32(out, self.slots, 16)
         self.tiles = torch.arange(TILES, dtype=torch.int32, device=dev)
-        self.xf, self.xb = _tensor_core_index(dev, gates == "pairs")
+        self.xf, self.xb = _tensor_core_index(dev, GATES[gates] == 1)
 
     # weights: fp32 [blocks * rows, lanes] and back
     @staticmethod
@@ -166,7 +172,7 @@ class Board:
         w = self.w2[:, :, :OUTS]
         rms = (torch.einsum("kla,kab,klb->l", w, C.repeat(2, 1, 1), w) / (2 * gz.shape[0])).clamp(min=0).sqrt()
         if self.gates:   # a gate and its values have one unit
-            rms = rms.view(TILES, 2, 16)[:, :1].expand(-1, 2, -1).reshape(-1) if self.gates == "pairs" else rms.view(TILES, 4, 8).square().mean(1, keepdim=True).sqrt().expand(-1, 4, -1).reshape(-1)
+            rms = rms.view(TILES, 2, 16)[:, :1].expand(-1, 2, -1).reshape(-1) if GATES[self.gates] == 1 else rms.view(TILES, 4, 8).square().mean(1, keepdim=True).sqrt().expand(-1, 4, -1).reshape(-1)
         self.gain = (torch.maximum(rms, rms.mean() * 1e-3) * 0.12).clamp(min=1e-30).contiguous()
         self.S = 2.0 ** -11 / (C.diagonal(dim1=1, dim2=2).sum() / (OUTS * gz.shape[0])).sqrt().clamp(min=1e-30)   # brings gz where half precision has room on both sides
         self.inv = (1.0 if self.gates else 2.0) / 255.0 / 1024.0 / (self.gain * self.S)   # a square's slope is twice its root, a product's is the other factor

@@ -50,6 +50,10 @@ typedef unsigned char u8;
 #ifndef GATED
 #define GATED 0
 #endif
+// 1, with GATED 1: the pawns' rows have no part in the values and those of the knights, bishops, rooks and queens none in the gates. Both kings have a part in both
+#ifndef SPLIT
+#define SPLIT 0
+#endif
 DEV bool has_relations(int t, int s) { return GATED == 2 ? s == 0 : GATED ? t < 2 * RT && s < 2 : t < RT; }   // whether the quarter s of a tile has lanes of the relation table
 DEV int relation_tile(int t) { return GATED == 2 ? t >> 2 : GATED ? t >> 1 : t; }                                // which tile of it that is,
 DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t & 1) * 2 + s : s; }             // and which quarter
@@ -641,6 +645,10 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
         const int row = i >> 2, square = row & 63;
         if (row < 128 ? square < 8 || square >= 56 : row >> 6 == 10 && row != king) continue;   // no pawn ever stands there, and the view's own king has one square
         if (lazy && !(used[b * 24 + (row >> 5)] >> (row & 31) & 1u)) continue;
+        if (SPLIT && (row < 128 ? (i & 3) < 2 : row < 640 && (i & 3) >= 2)) {   // these weights stay nought
+            if (t == 0 && (i & 3) == 0) last[b * ROWS + row] = done + 1;
+            continue;
+        }
         if (t == 0 && (i & 3) == 0) last[b * ROWS + row] = done + 1;
         const size_t at = base + i;
         uint4 G = ((uint4*)room->sum)[i], H = hi[at], L = lo[at], M = mo[at], V = ve[at], X = mx[at], X0 = X;

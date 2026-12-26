@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import heldout   # noqa: E402
 import net as files   # noqa: E402
 import sample   # noqa: E402
-from board import BLOCKS, LANES, ROWS   # noqa: E402
+from board import BLOCKS, LANES, ROWS, shut   # noqa: E402
 from ref import Reference   # noqa: E402
 from rows import FAMILIES   # noqa: E402
 from smalls import FORMS   # noqa: E402
@@ -46,8 +46,9 @@ few = rec[:20000]
 w = torch.rand(len(few), device="cuda") + 0.5
 
 
-def compare(S, net, least=50, tag=""):
-    """The values of a few positions and one step's gradients against the reference. least: how far the values are from nought in the mean, so that a dead network does not pass"""
+def compare(S, net, least=50, tag="", none=None):
+    """The values of a few positions and one step's gradients against the reference. least: how far the values are from nought in the mean, so that a dead network does not pass. none: weights of
+    a block that must not move"""
     R, n, read = Reference(net), len(few), len(S.board.read)
     v, want = S.values(few), R.values(few)
     off = (v - want).abs()
@@ -76,6 +77,8 @@ def compare(S, net, least=50, tag=""):
     for j in range(32):
         G.index_add_(0, torch.where(rows[:, j] < 0, BLOCKS * ROWS, rows[:, j]).long(), g["x"])
     G = G[:-1]
+    if none is not None:
+        G = G.masked_fill(none.repeat(BLOCKS, 1), 0)
     w1, _ = S.tables()
     moved = (w0 - w1).float() / 2 ** 27
     m, v2 = (1 - BETAS[0]) * G, (1 - BETAS[1]) * G * G
@@ -83,21 +86,23 @@ def compare(S, net, least=50, tag=""):
     mo = S.board.mo.view(BLOCKS, 32, ROWS, 16).transpose(1, 2).reshape(BLOCKS * ROWS, 512)
     mo = (torch.stack((mo & 0xFFFF, (mo >> 16) & 0xFFFF), -1).flatten(1) << 16).view(torch.float32)
     used = float((G != 0).float().mean())
-    check(tag + "the table's gradient", near(mo, m) < 0.08 and used > 0.2, f"{near(mo, m):.1e}, the rounding's own noise. {used:.0%} of the weights have one")
+    check(tag + "the table's gradient", near(mo, m) < 0.08 and used > (0.1 if none is not None else 0.2), f"{near(mo, m):.1e}, the rounding's own noise. {used:.0%} of the weights have one")
     big = torch.topk(G.abs().view(-1), 250000).indices
     moved, step = moved.view(-1)[big], step.view(-1)[big]
     check(tag + "the table's step", near(moved, step) < 0.03, f"{near(moved, step):.1e} for the {len(big)} largest gradients")
+    if none is not None:
+        check(tag + "weights that stay nought", not bool(w1[none.repeat(BLOCKS, 1)].any()) and float((w1 != 0).float().mean()) > 0.2, f"{float(none.float().mean()):.0%} of the table")
 
 
 for tag, part in sets.items():
     r = heldout.measure(part, S.values(part))
     print(heldout.text(tag, r), flush=True)
 compare(S, net)
-for form in ("pairs", "fours"):   # the second layer reads products with gates. Such a run's start, whose small layers are drawn at random
+for form in ("pairs", "pawns", "fours"):   # the second layer reads products with gates. Such a run's start, whose small layers are drawn at random
     start = files.gated(net, form)
     T = Step(start, N)
     T.choose(rec)
-    compare(T, start, 3, form + ", ")
+    compare(T, start, 3, form + ", ", shut("cuda") if form == "pawns" else None)
     if form == "fours":
         print(f"{T.opened(few):.1%} of the gates are open")
 del T
