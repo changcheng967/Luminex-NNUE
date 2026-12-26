@@ -4,7 +4,7 @@
 set -uo pipefail
 bad=0
 python t4/rings.py || bad=1
-for run in N1 W3; do
+for run in N2 W3; do
     bash t4/ci/train.sh $run --minutes 4 --steps 300 --save-now || bad=1
 done
 exit $bad
