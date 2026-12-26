@@ -1,5 +1,5 @@
-"""How far a network is from Leela on positions of different origin, from public sets that say how each position came to be. No network has trained on what is read here: the held-out part of
-one set, and of the others the first bytes of files that no run reads.
+"""How far a network is from Leela on positions of different origin, from public sets that say how each position came to be. Held out from training is all of the first set and what is read of
+nnue-candidate-data and sibling-groups-bt4, as long as no run asks for them. The positions after a random move from games are among those that runs train on, the ones from other parents are not.
 
     python t4/kinds.py [NAME ...]        the shipped network, then the newest saved state of these runs. Needs g++ and libcurl's headers as the feeder does
 
