@@ -1,11 +1,12 @@
-# what the first card works through, one run a line. The shapes for the next architecture from nothing, all against Z0. U1 against K0: positions behind any quiet move, with a bound for a label. G1 against G0:
-# the values of Leela's own search as labels. Forms of the small layers and a kind of rows less against K0. V5 cools down what the second card's long run has reached by then
+# what the first card works through, one run a line. The shapes for the next architecture from nothing, all against Z0 (Z2 ended 5,355 steps early, it spares nothing). U1 and U2 against K0: positions behind
+# quiet moves, with a bound for a label. G1 against G0: the values of Leela's own search as labels. A kind of rows less and forms of the small layers against K0. V5 cools down what the second card's
+# long run has reached by then
 Q2
 Z0
 Z1
 Z3
-Z2
 T1
+U2
 U1
 G0
 G1
