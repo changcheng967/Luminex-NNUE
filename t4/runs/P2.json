@@ -1,0 +1,30 @@
+{
+  "like": "Q2",
+  "name": "P2",
+  "what": "Q2's small layers taught once more on tables that stand still, on quiet positions of which half come from inside a search, as the engine asks the network about them, and not three in a hundred",
+  "lr": 0.0001,
+  "worst": 3,
+  "start": {
+    "url": "https://gitlab.com/api/v4/projects/luminex-chess%2Fluminex-training/packages/generic/Q2-net/0.0.20000/Q2.nnue",
+    "sha256": "bd6eede26da5fb447c96b29b919338bd8101985715ef818d4a5b9bbcf17b4d6e",
+    "over": 0.93214
+  },
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.3,
+      "weight": 0.3,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.2,
+      "weight": 0.2,
+      "ring": 20000000,
+      "draws": 4
+    }
+  }
+}

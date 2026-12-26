@@ -1,0 +1,36 @@
+{
+  "like": "Q2",
+  "name": "P3",
+  "what": "P2 with half of the positions one random move off a game",
+  "lr": 0.0001,
+  "worst": 3,
+  "start": {
+    "url": "https://gitlab.com/api/v4/projects/luminex-chess%2Fluminex-training/packages/generic/Q2-net/0.0.20000/Q2.nnue",
+    "sha256": "bd6eede26da5fb447c96b29b919338bd8101985715ef818d4a5b9bbcf17b4d6e",
+    "over": 0.93214
+  },
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.07,
+      "weight": 0.07,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.03,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.5,
+      "weight": 0.5,
+      "ring": 20000000,
+      "draws": 4
+    }
+  }
+}
