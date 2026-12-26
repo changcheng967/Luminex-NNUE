@@ -5,4 +5,4 @@ set -uo pipefail
 bash t4/ci/train.sh lane3
 code=$?
 [ $code = 3 ] || exit $code
-exec bash t4/ci/score.sh step 1 2
+exec bash t4/ci/newest.sh t4-score t4/ci/score.sh step 1 2

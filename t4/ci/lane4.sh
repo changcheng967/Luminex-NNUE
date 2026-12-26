@@ -10,4 +10,4 @@ fi
 bash t4/ci/train.sh lane4
 code=$?
 [ $code = 3 ] || exit $code
-exec bash t4/ci/score.sh tree
+exec bash t4/ci/newest.sh t4-score t4/ci/score.sh tree
