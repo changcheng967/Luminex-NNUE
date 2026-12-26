@@ -50,7 +50,8 @@ typedef unsigned char u8;
 #ifndef GATED
 #define GATED 0
 #endif
-// 1, with GATED 1: the pawns' rows have no part in the values and those of the knights, bishops, rooks and queens none in the gates. Both kings have a part in both
+// 1, with GATED 1: the pawns' rows have no part in the values and those of the knights, bishops, rooks and queens none in the gates. Both kings have a part in both. So a piece's move changes half of
+// the lanes, and the gates can be kept by the pawns' key. Kept pawn networks: Ethereal (Andrew Grant, 2020), whose output is added. Pawns as gates of a whole first layer: Thrawn (feftywacky, 2026)
 #ifndef SPLIT
 #define SPLIT 0
 #endif
