@@ -62,9 +62,10 @@ def edge(rec):
     return torch.where((rec[:, 26] & 1) == 1, white, -white)
 
 
-def knowledge(p, t, men):
+def knowledge(p, t, men, power=3, part=None):
     """The loss with the best straight line through the values of each of the eight readouts. A few hundred steps on another mix of positions shift every readout's size and offset and with them the
-    loss by several percent, although the network knows no more than before. This number leaves both out. From quiet positions alone"""
+    loss by several percent, although the network knows no more than before. This number leaves both out. From quiet positions alone. power: of the distance, the loss has 3. part [n]: the
+    positions over which the mean goes"""
     x, y, g = p / SCALE, torch.sigmoid(t / SCALE), (men.long() - 1) >> 2
     many = torch.bincount(g, minlength=8).clamp(min=1)
     a, b, best = x.new_ones(8), x.new_zeros(8), x.new_full((8,), float("inf"))
@@ -73,9 +74,11 @@ def knowledge(p, t, men):
         for i in range(-4, 5):
             for j in range(-4, 5):
                 a1, b1 = a0 + wide * i / 4, b0 + wide * j / 4
-                now = torch.zeros(8, device=x.device).index_add_(0, g, (torch.sigmoid(a1[g] * x + b1[g]) - y).abs() ** 3) / many
+                now = torch.zeros(8, device=x.device).index_add_(0, g, (torch.sigmoid(a1[g] * x + b1[g]) - y).abs() ** power) / many
                 better = now < best
                 a, b, best = torch.where(better, a1, a), torch.where(better, b1, b), torch.where(better, now, best)
+    if part is not None:
+        return float(((torch.sigmoid(a[g] * x + b[g]) - y).abs() ** power)[part].double().mean())
     return float((best * many).sum() / len(x))
 
 

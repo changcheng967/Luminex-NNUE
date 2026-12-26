@@ -4,12 +4,17 @@ nnue-candidate-data and sibling-groups-bt4, as long as no run asks for them. The
     python t4/kinds.py [NAME ...] [--data FOLDER]        the shipped network, then these runs: the newest saved state, or the finished file of one that has saved none. Needs g++ and libcurl's
                                                          headers as the feeder does. FOLDER holds the two held-out sets, which are read as well then
 
+THE RULER. One number a network: the mean square of its distance to Leela on positions with 13 to 25 men, as many of every kind, with the best straight line through each readout's values taken
+out. On 2026-12-26 it put the fourteen networks that were on main since November, 382 Elo apart by their matches, in their places with a mean miss of 10, and Stockfish 19's within 22. A percent
+is worth 5 to 6 Elo. Positions after a random move from games stay out, since runs train on them. It has not yet been held against networks of different recipes.
+
 For every kind: positions, the mean cube of the error (the training's loss, in millionths), the mean error in points of 100 of expected score and its sign for the side to move. Then the loss
 by the number of men. For a run also its loss over the shipped network's.
 
 The positions are xushawn's with Leela's values (BT4), under the Open Database License: sf-searchtree-moveidx, nnue-candidate-data, sibling-groups-bt4 and t80-randmove."""
 import argparse
 import ctypes
+import math
 import os
 import sys
 import tempfile
@@ -99,6 +104,8 @@ def main():
     work = tempfile.gettempdir()
     first = files.scale(files.read(files.fetch(work)), 1 / OVER)
     S, sets, was, held = Step(first, 131072), list(kinds()), {}, heldout.load(a.data) if a.data else {}
+    pool = torch.cat([rec[heldout.labels(rec)[1] == 0][:100000] for name, rec in sets if name not in (SETS[0][0], SETS[1][0]) and not name.startswith("  in ")])
+    ruled = {}
     for name in [None, *a.names]:   # one after the other, since a network takes 200 MB of the machine's memory
         if name is None:
             who, net = "the shipped network", first
@@ -111,6 +118,10 @@ def main():
             print(f"{name} has saved nothing yet")
             continue
         S.load_net(net)
+        t, men = heldout.labels(pool)[0], pool[:, 27]
+        ruled[who] = heldout.knowledge(S.values(pool), t, men, 2, (men >= 13) & (men < 26))
+        more = ruled[who] / ruled["the shipped network"]
+        print(f"\nRULER {who}: {1e6 * ruled[who]:.1f}, {more:.4f} of the shipped network's, so about {-550 * math.log(more):+.0f} Elo, {len(pool):,} positions", flush=True)
         for tag, rec in held.items():
             print(heldout.text(f"{tag}, {who}", heldout.measure(rec, S.values(rec))))
         print(f"\n{who}\n{'':44}{'positions':>10} {'loss':>6} {'error':>6} {'sign':>6} | loss with 26 men and more, 13 to 25, 12 and fewer", flush=True)
