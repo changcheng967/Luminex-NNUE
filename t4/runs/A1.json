@@ -1,0 +1,9 @@
+{
+  "like": "K0",
+  "name": "A1",
+  "what": "K0 with a longer memory in the optimizer, 0.97 in place of 0.9 of the last average of the gradients: a row of the tables is seen by few positions a step, so its gradient is mostly noise",
+  "betas": [
+    0.97,
+    0.999
+  ]
+}

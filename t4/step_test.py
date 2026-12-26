@@ -142,6 +142,11 @@ cut = torch.where(value > label, wn * 3, wn)
 got, by_hand = T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn), S.tail.run(few.view(torch.int64), o.view_slot, S.board.zs, cut, kn)
 check("an uneven loss", near(got[0], by_hand[0]) < 1e-5 and near(got[2], by_hand[2]) < 1e-6 and 0.2 < float((cut != wn).float().mean()) < 0.8, f"{float((cut != wn).float().mean()):.0%} of the values are too high")
 
+T = Step(net, 1024, level=(200, 0.4)).tail   # an even position weighs two fifths
+cut = wn * (0.4 + 0.6 * value.abs() / 200).clamp(max=1)
+got, by_hand = T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn), S.tail.run(few.view(torch.int64), o.view_slot, S.board.zs, cut, kn)
+check("even positions", near(got[0], by_hand[0]) < 1e-5 and near(got[2], by_hand[2]) < 1e-6 and 0.1 < float((cut != wn).float().mean()) < 0.95, f"{float((cut != wn).float().mean()):.0%} of them weigh less")
+
 P = files.read(files.fetch("/tmp/net"))   # a network without a family of rows is the one whose rows are nought
 P.rel[slice(*FAMILIES["pairs"])] = 0
 P = files.scale(P, 1 / 0.9685)
