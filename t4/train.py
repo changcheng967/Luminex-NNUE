@@ -26,11 +26,11 @@ of the store. As long as that one is not over, this one does nothing. ring: plac
 fill: the part of every ring that has to be full before the first step. choose: steps between two looks for the most used relation rows. look: steps between two readings of the
 held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves.
 
-What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the small
-layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h. `drawn` true lets the run begin from
-nothing, all weights at random, and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the beginning. `more` lists sets in feed.MORE from which the source `ex`
-comes, `older` is how many GB of feed.OLDER join the games, other ones in every job. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin
-from: {"run": NAME, "now": true} as `start` takes its newest saved state."""
+What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the
+small layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h. `drawn` lets the run begin from
+nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
+beginning. `more` lists sets in feed.MORE from which the source `ex` comes, `older` is how many GB of feed.OLDER join the games, other ones in every job. `flat` true keeps the rate where it
+is, so such a run never cools and is there for others to begin from: {"run": NAME, "now": true} as `start` takes its newest saved state."""
 import argparse
 import glob
 import json
@@ -129,7 +129,7 @@ def base(run, folder):
     s = run["start"]
     net = files.scale(files.read(files.fetch(folder, s["url"], s["sha256"])), 1 / s["over"])
     if first.get("drawn"):
-        return files.drawn(net, first.get("gates"), first["seed"])
+        return files.drawn(net, first.get("gates"), first["seed"], first["drawn"] == "alike")
     return files.gated(net, first["gates"], first["seed"]) if first.get("gates") else net
 
 

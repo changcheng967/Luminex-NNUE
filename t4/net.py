@@ -213,10 +213,11 @@ def gated(net, gates, seed=1):
     return fresh(new, L1 if gates == "pairs" else 2 * L1, seed)
 
 
-def drawn(net, gates=None, seed=1):
-    """A network that knows nothing yet: the board table drawn at random, the relation table and the first layer's bias at nought. The given one lends its vocabularies. gates: the form"""
-    new = copy.copy(net)
-    new.board = torch.randn(BOARD_ROWS, L1, generator=torch.Generator().manual_seed(seed)) * 0.2
+def drawn(net, gates=None, seed=1, alike=False):
+    """A network that knows nothing yet: the board table drawn at random, the relation table and the first layer's bias at nought. The given one lends its vocabularies. gates: the form.
+    alike: all 96 blocks begin with the same 768 rows, so that a lane, which the second layer reads alike for every block, means the same in each of them from the start"""
+    new, blocks = copy.copy(net), BOARD_ROWS // 768
+    new.board = (torch.randn(768 if alike else BOARD_ROWS, L1, generator=torch.Generator().manual_seed(seed)) * 0.2).repeat(blocks if alike else 1, 1)
     new.bias, new.rel, new.gates = torch.zeros(L1), torch.zeros(net.rel.shape), gates
     return fresh(new, L1 if gates == "pairs" else 2 * L1, seed + 1)
 

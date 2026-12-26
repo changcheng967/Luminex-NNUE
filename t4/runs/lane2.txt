@@ -1,5 +1,7 @@
 # what the second card works through, one run a line. Short runs that ask one thing each, all against K0, and Z1 and Z2 against Z0
 K0
+I1
+I0
 R1
 S1
 N2
