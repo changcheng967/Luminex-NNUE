@@ -27,7 +27,8 @@ relation rows. look: steps between two readings of the held-out sets, worst: how
 between two saves.
 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the small
-layers for experiments, see step.py. `more` lists sets in feed.MORE that join the positions after a random move."""
+layers for experiments, see step.py. `more` lists sets in feed.MORE that join the positions after a random move, `older` is how many GB of feed.OLDER join the games, other ones in every
+job. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from: {"run": NAME, "now": true} as `start` takes its newest saved state."""
 import argparse
 import glob
 import json
@@ -56,7 +57,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "go_on", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "more")
+MAY = ("without", "small", "more", "older", "flat")
 
 
 class Broken(Exception):
@@ -145,7 +146,7 @@ class Job:
 
         def work():
             try:
-                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ())))
+                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed))
                 self.rings = Rings(feed.fill, {kind: (k, ring[kind], run["sources"][kind]["draws"]) for kind, (k, _) in self.shares.items()}, seed)
                 self.feed = feed
             except Exception as e:
@@ -156,25 +157,25 @@ class Job:
     def new_step(self, done=0):
         run = self.run
         S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"))
-        S.schedule(run["lr"], self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done)
+        S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done)
         S.choose(self.sets["TREE"][:run["positions"]])
         return S
 
-    def end_of(self, other):
-        """The network that another run has left in the store as its last state. Its optimizer's moments stay there"""
-        path = store.get(other["name"], other["steps"], STATE, self.path(STATE))
+    def newest_of(self, name, step):
+        """The network that another run has left in the store. Its optimizer's moments stay there"""
+        path = store.get(name, step, STATE, self.path(STATE))
         head, arrays = read(path)
         os.remove(path)
-        if (head["about"]["name"], head["done"]) != (other["name"], other["steps"]):
-            raise RuntimeError(f"what the store has as the end of {other['name']} is step {head['done']:,} of {head['about']['name']}")
-        say(f"{other['name']} has ended at " + ", ".join(f"{tag} {x:.9f}" for tag, x in head["more"]["last"].items()) + ", and this run goes on from there")
+        if (head["about"]["name"], head["done"]) != (name, step):
+            raise RuntimeError(f"what the store has as step {step:,} of {name} is step {head['done']:,} of {head['about']['name']}")
+        say(f"{name} has step {step:,} at " + ", ".join(f"{tag} {x:.9f}" for tag, x in head["more"]["last"].items()) + ", and this run goes on from there")
         return held(arrays, self.net)
 
     def begin(self, done, other=None):
-        """The Step as the newest saved state left it, or with the start's weights. other: the run whose end is the start"""
+        """The Step as the newest saved state left it, or with the start's weights. other: name and step of the run whose state is the start"""
         self.net = base(self.run, self.work)
         if other and not done:
-            self.net = self.end_of(other)
+            self.net = self.newest_of(*other)
         self.S = self.new_step(done)
         self.told, self.told_at, self.saved_at, self.sum = done, time.time(), time.time(), torch.zeros((), device=self.S.dev)
         if done:
@@ -451,10 +452,10 @@ def main():
         return 0
     other = None
     if "run" in run["start"] and not done and not test:
-        other = read_run(file_of(run["start"]["run"]))
-        there = max([step for step, _ in store.steps(other["name"])], default=0)
-        if there < other["steps"]:
-            say(f"{job.name} begins where {other['name']} ends, and the last that the store has of that is step {there:,} of {other['steps']:,}. So there is nothing to do yet, and no job follows")
+        before = read_run(file_of(run["start"]["run"]))
+        other = before["name"], max([step for step, _ in store.steps(before["name"])], default=0)
+        if other[1] < (1 if run["start"].get("now") else before["steps"]):
+            say(f"{job.name} begins where {before['name']} ends, and the last that the store has of that is step {other[1]:,} of {before['steps']:,}. So there is nothing to do yet, and no job follows")
             return 0
     if done < job.steps:
         job.start_feeding(done)

@@ -1,0 +1,29 @@
+{
+  "like": "V2",
+  "name": "W3",
+  "what": "A long run at a constant rate from V2's end on Leela's games of all years, other ones in every job. Runs that cool down begin from it. Positions after a random move are left to those, since there are too few of them for so many steps",
+  "steps": 12000000,
+  "flat": true,
+  "older": 60,
+  "start": {
+    "run": "V2"
+  },
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    }
+  }
+}

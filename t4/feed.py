@@ -73,6 +73,17 @@ MORE = {   # further positions with Leela's values that may join those after a r
     "candidates": (("nnue-candidate-data", "parents/one-random-move-ltc-and-tree-parents.binpack", 252629380), ("nnue-candidate-data", "parents/random-move-then-best-reply.binpack", 127402714),
                    ("nnue-candidate-data", "games/two-random-moves-bt4.binpack", 127042858), ("nnue-candidate-data", "moves/rank2-5-quiet-move.binpack", 117212968),
                    ("nnue-candidate-data", "parents/old-game-rows-depth6-filtered.binpack", 113288964))}
+OLDER = {   # Leela's games of older years. Their labels were made without the right moves before the position, a tenth of them is clearly off, so they are for the first part of a long run alone
+    "vondele/linrock_relabel_1": (("test60-2021-11-nov-12tb7p.min-v2", 3424624984), ("test60-2021-12-dec-12tb7p.min-v2", 3214349890), ("test77-2021-12-dec-16tb7p.v6-dd.min", 18385327867),
+                                  ("test78-2022-01-to-05-jantomay-16tb7p.v6-dd.min", 21492671398), ("test78-2022-06-to-09-juntosep-16tb7p.v6-dd.min", 10632973051),
+                                  ("test79-2022-04-apr-16tb7p.v6-dd.min", 8475816547), ("test79-2022-05-may-16tb7p.v6-dd.min", 6518121179), ("test80-2022-06-jun-16tb7p.v6-dd.min", 12873163930),
+                                  ("test80-2022-07-jul-16tb7p.v6-dd.min", 13728281953), ("test80-2022-08-aug-16tb7p.v6-dd.min", 10942344039), ("test80-2022-09-sep-16tb7p.v6-dd.min", 11939821863),
+                                  ("test80-2022-10-oct-16tb7p.v6-dd", 69105297401), ("test80-2022-11-nov-16tb7p.v6-dd.min", 13280433826)),
+    "vondele/linrock_relabel_2": (("test80-2023-01-jan-16tb7p.v6-sk20.min", 12698871197), ("test80-2023-02-feb-16tb7p.v6-dd.min", 10359292788), ("test80-2023-03-mar-2tb7p.v6-sk16.min", 14732039950),
+                                  ("test80-2023-04-apr-2tb7p.v6-sk16.min", 15079776962), ("test80-2023-05-may-2tb7p.v6.min", 15274946491), ("test80-2023-06-jun-2tb7p.min-v2.v6", 17983836266),
+                                  ("test80-2023-07-jul-2tb7p.min-v2.v6", 16521032727), ("test80-2023-08-aug-2tb7p.v6.min", 7294509271), ("test80-2023-09-sep-2tb7p.min-v2.v6", 8627821314),
+                                  ("test80-2023-10-oct-2tb7p.min-v2.v6", 7981817319), ("test80-2023-11-nov-2tb7p.min-v2.v6", 7214046403), ("test80-2023-12-dec-2tb7p.min-v2.v6", 7987875858)),
+    "vondele/from_kaggle_1_relabel": tuple((f"leela96-filt-v2.min.split_{k}", size) for k, size in enumerate((19550050458, 19548579082, 19549769139, 19549070571, 19548894060)))}
 RANDOM = (615448796, 614437942, 615293076, 615135384, 639619588, 639658450, 639959418, 663480334)
 SEARCHED = [int(x) for x in """
 4206226852 4213514622 4218994274 4211848082 4175653984 4173622096 4216034178 4233816860 4219857772 4181462456 4582804784 4241728228 4200919256
@@ -121,8 +132,9 @@ GAMES3 = """
 """
 
 
-def files(site=SITE, more=()):
-    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE"""
+def files(site=SITE, more=(), older=0, seed=0):
+    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE. older: bytes of the
+    files in OLDER that join the games, or a little more, others for another seed"""
     out = []
 
     def add(source, name, dataset, path, size, end=None, sha256=""):
@@ -139,6 +151,13 @@ def files(site=SITE, more=()):
         add("searched", f"searched_{k:03d}", "xushawn/sf-searchtree-bt4", f"sf-searchtree-n200k.{k:03d}.relabel-BT4-tf13tune.binpack", size)
     for k, size in enumerate(RANDOM):
         add("random", f"random_{k:03d}", "xushawn/t80-randmove", f"t80-randmove.{k:03d}.relabel-BT4-tf13tune.binpack", size)
+    old = [(dataset, *f) for dataset, many in OLDER.items() for f in many]
+    for i in np.random.default_rng(seed).permutation(len(old)):
+        if older <= 0:
+            break
+        dataset, name, size = old[i]
+        add("games", f"older_{name}", dataset, f"{name}.relabel-BT4-tf13tune.binpack", size)
+        older -= size
     for name in more:
         for k, (dataset, path, size) in enumerate(MORE[name]):
             add("random", f"{name}_{k}", f"xushawn/{dataset}", path, size)
