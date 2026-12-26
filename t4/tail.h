@@ -40,6 +40,12 @@ typedef unsigned int u32;
 #define DECIDED 0
 #define LESS 1.f
 #endif
+// The loss of a quick look that gives a floor: a number that the label passes in all but FLOOR of the cases. Too much costs 1 - FLOOR for each point of expected score and too little FLOOR, whose
+// least sum lies at that quantile (Koenker and Bassett 1978). Within NEAR of the label the slope goes through nought in a line. 0: the cube of the error
+#ifndef FLOOR
+#define FLOOR 0.f
+#endif
+#define NEAR 0.01f
 #ifndef THREADS
 #define THREADS 512   // of a block, 96 or more
 #endif
@@ -100,8 +106,9 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         float ps = logistic(cp * (1.f / 400.f)), e = ps - logistic(t * (1.f / 400.f)), ae = fabsf(e);
         const float w = DECIDED && fminf(fabsf(cp), fabsf(t)) >= DECIDED && cp * t > 0.f ? wn[p] * LESS : wn[p];
         value[p] = cp;
-        loss[p] = ae * ae * ae * w;
-        float dy = 3.f * e * ae * ps * (1.f - ps) * (300.f / 400.f) * w;
+        const float side = e > 0.f ? 1.f - FLOOR : FLOOR;
+        loss[p] = (FLOOR > 0.f ? side * (ae < NEAR ? ae * ae / (2.f * NEAR) : ae - NEAR / 2.f) : ae * ae * ae) * w;
+        float dy = (FLOOR > 0.f ? side * fminf(fmaxf(e / NEAR, -1.f), 1.f) : 3.f * e * ae) * ps * (1.f - ps) * (300.f / 400.f) * w;
         // the draw head: a logit from the lanes and from the size of the value, which it does not teach
         float size = fabsf(cp) * (1.f / 400.f), l = zo[8] + zt[8] + single[BUCKETS * S_DB] + single[BUCKETS * S_DP] * size, drawn = ((flags >> 4) & 3) == 1 ? 1.f : 0.f;
         float q = logistic(l), dl = (q - drawn) * kn[p];

@@ -28,7 +28,7 @@ held-out sets, worst: how many times the start's loss they may show. minutes: a 
 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the
 small layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h, `nest` which lanes give a quick
-look of their own, from and to, and the share of its loss, see step.py. `drawn` lets the run begin from
+look of their own, from and to, the share of its loss and perhaps a floor, see step.py. `drawn` lets the run begin from
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
 beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
@@ -296,9 +296,11 @@ class Job:
             print(heldout.text(f"{tag} step {self.S.done}", r), flush=True)
             self.last[tag] = r["loss"]
             if self.S.quick:
-                far = (self.S.quick_values - value).abs()
+                off = self.S.quick_values - value
+                far = off.abs()
                 print(f"[{tag} step {self.S.done}] the quick look is {float(far.mean()):.1f} centipawns from the network's value in the mean, 90 of 100 are within {float(far.quantile(.9)):.0f}, "
-                      f"99 within {float(far.quantile(.99)):.0f}", flush=True)
+                      f"99 within {float(far.quantile(.99)):.0f}. It lies above the value in {float((off > 0).float().mean()):.1%}, by 100 and more in {float((off > 100).float().mean()):.2%}, and under it by "
+                      f"{float(-off[off < 0].mean()):.0f} in the others", flush=True)
             if self.run.get("gates") == "fours":
                 print(f"[{tag} step {self.S.done}] {self.S.opened(rec):.1%} of the gates are open", flush=True)
         if self.feed and self.S.done:
@@ -360,7 +362,7 @@ class Job:
         for tag, rec in self.sets.items():
             mine, its = S.values(rec), E.values(rec, "engine")
             if S.quick and tag == "TREE":   # positions out of a search, where a quick look is used
-                sure = usual(rec, mine, S.quick_values)
+                sure = usual(rec, mine, S.quick_values) if len(S.nest) < 4 else torch.zeros(8, 2, dtype=torch.float64)   # a floor is sure by itself
             trained[tag], engine[tag], apart[tag] = heldout.measure(rec, mine), heldout.measure(rec, its), float((mine - its).abs().max())
         lines = [f"{self.name}, {S.done:,} steps, sum {files.digest(path)}, weights clipped {clipped}", *(heldout.text(f"{tag} as trained", r) for tag, r in trained.items()),
                  *(heldout.text(f"{tag} the file", r) for tag, r in engine.items()),

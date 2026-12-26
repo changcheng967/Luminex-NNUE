@@ -189,10 +189,10 @@ class Reference:
         return (weight * cube).sum() / weight.sum() + DRAW * (known * cross).sum() / known.sum().clamp(min=1)
 
     def grads(self, rec, w=None, rounding="float", part=4096, nest=None):
-        """The gradient by a view's part of z is that by z itself, so "z" has one row a record. nest: (from, to, share, Q) adds the loss of a quick look, small layers Q that get the sums of
-        these lanes alone and have the whole network's value for a label. "value" is without it, "first" has the quick look's values, and the gradients of Q's numbers have a "quick." before their names"""
+        """The gradient by a view's part of z is that by z itself, so "z" has one row a record. nest: (from, to, share, floor, Q) adds the loss of a quick look, small layers Q that get the
+        sums of these lanes alone and have the whole network's value for a label (floor: see FLOOR in tail.h). "value" is without it, "first" has the quick look's values, and the gradients of Q's numbers have a "quick." before their names"""
         n, P = len(rec), {k: v.detach().clone().requires_grad_() for k, v in self.P.items()}
-        begin, end, share, Q = nest or (0, 0, 0, {})
+        begin, end, share, floor, Q = nest or (0, 0, 0, 0, {})
         Q, first = {k: v.detach().clone().requires_grad_() for k, v in Q.items()}, []
         lane = torch.arange(P["W2"].shape[2], device=rec.device) % (P["W2"].shape[2] // 2)
         inside = (lane >= begin) & (lane < end)
@@ -211,7 +211,9 @@ class Reference:
             if Q:
                 p, own = self.tail(zs, r, rounding, P)[0].detach().round().clamp(-heldout.CLIP, heldout.CLIP), {**P, "W2": P["W2"] * inside, "Wd": P["Wd"] * 0}
                 q = self.tail(self.shares(x, r, rounding, own), r, rounding, {**P, **Q})[0]
-                loss = loss + share * (weight[a:a + part] * (torch.sigmoid(q / heldout.SCALE) - torch.sigmoid(p / heldout.SCALE)).abs() ** 3).sum() / whole
+                e = torch.sigmoid(q / heldout.SCALE) - torch.sigmoid(p / heldout.SCALE)
+                each = torch.where(e > 0, 1 - floor, floor) * F.huber_loss(e, torch.zeros_like(e), delta=0.01, reduction="none") / 0.01 if floor else e.abs() ** 3
+                loss = loss + share * (weight[a:a + part] * each).sum() / whole
                 first.append(q.detach())
             loss.backward()
             gx[a:a + m], gx[n + a:n + a + m], gz[a:a + m] = x.grad[:m], x.grad[m:], zs.grad[:m]

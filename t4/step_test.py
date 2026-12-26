@@ -56,7 +56,7 @@ def compare(S, net, least=50, tag="", none=None):
     size = float(want.abs().mean())
     check(tag + "values", float(off.max()) < 3 and size > least, f"largest difference {float(off.max()):.3f} centipawns, mean {float(off.mean()):.4f}, their own size {size:.0f}")
     S.schedule(lr=4.4e-4, steps=1000)
-    loss, g = R.grads(few, w, nest=(*S.nest, {k: getattr(S.quick, k) for k in QUICK}) if S.quick else None)
+    loss, g = R.grads(few, w, nest=(*S.nest[:3], (*S.nest, 0)[3], {k: getattr(S.quick, k) for k in QUICK}) if S.quick else None)
     r, o, (gz, value, l1, l2, small) = S.forward(few, w)
     first = gz + S.first[0] if S.quick else None
     if S.quick:
@@ -105,10 +105,10 @@ for tag, part in sets.items():
     r = heldout.measure(part, S.values(part))
     print(heldout.text(tag, r), flush=True)
 compare(S, net)
-for lanes in ((0, 256), (256, 512)):   # those of the relation rows, and others
-    T = Step(net, N, nest=(*lanes, 0.3))
+for nest in ((0, 256, 0.3), (256, 512, 0.3), (0, 256, 0.1, 0.05)):   # the lanes of the relation rows, and others, and a floor
+    T = Step(net, N, nest=nest)
     T.choose(rec)
-    compare(T, net, tag=f"a quick look by lanes {lanes[0]} to {lanes[1]}, ")
+    compare(T, net, tag=f"a quick look {nest}, ")
 for form in ("pairs", "pawns", "fours"):   # the second layer reads products with gates. Such a run's start, whose small layers are drawn at random
     start = files.gated(net, form)
     T = Step(start, N)
