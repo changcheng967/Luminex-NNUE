@@ -1,0 +1,33 @@
+{
+  "like": "V2",
+  "name": "V4",
+  "what": "The second part of a full run of 1.9 million steps: 800,000 on one cosine from W3's end, on repaired labels alone, with 2 percent of the weight on positions after a random move",
+  "steps": 800000,
+  "start": {
+    "run": "W3"
+  },
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.06,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    }
+  }
+}

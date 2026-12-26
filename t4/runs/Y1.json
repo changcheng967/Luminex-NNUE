@@ -1,0 +1,9 @@
+{
+  "like": "Z1",
+  "name": "Y1",
+  "what": "Z1 goes on for 900,000 steps, if its shape wins. In no lane yet, and because of it the end of Z1 is kept",
+  "steps": 900000,
+  "start": {
+    "run": "Z1"
+  }
+}

@@ -1,4 +1,4 @@
-# what the second card works through, one run a line. Short runs that ask one thing each, all against K0, but I1 against I0
+# what the second card works through, one run a line. Short runs that ask one thing each, all against K0, but I1 against I0. Then a full run of 1.9 million steps in two parts, W3 and V4
 K0
 O1
 N1
@@ -13,4 +13,5 @@ E1
 E2
 L1
 L2
-V3
+W3
+V4

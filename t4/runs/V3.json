@@ -1,7 +1,7 @@
 {
   "like": "V2",
   "name": "V3",
-  "what": "800,000 steps from V2's end on one cosine, long enough to leave no noise in the tables, with 3 percent of the weight on positions after a random move",
+  "what": "800,000 steps from V2's end on one cosine, long enough to leave no noise in the tables, with 2 percent of the weight on positions after a random move. The control for V4, which has 1,100,000 steps more behind it",
   "steps": 800000,
   "start": {
     "run": "V2"
@@ -24,8 +24,8 @@
       "draws": 4
     },
     "rm": {
-      "rows": 0.09,
-      "weight": 0.03,
+      "rows": 0.06,
+      "weight": 0.02,
       "ring": 20000000,
       "draws": 4
     }
