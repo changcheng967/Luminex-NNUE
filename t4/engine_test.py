@@ -17,7 +17,6 @@ import torch
 import heldout
 import net as files
 from ref import Reference, steps
-from rel import Relation
 from state import held, network, read, save, state
 from step import BETAS, EPS, Step
 from tail import whole
@@ -131,7 +130,7 @@ def the_steps(S, rec):
 def the_handover(net, rec, sets):
     """What the finishing run does with the last state of the run before it"""
     title("from a run's last state to the finishing run")
-    F = Step(net, N, relation=lambda s: Relation(s.board.slots, words=True, timer=s.timer))
+    F = Step(net, N)
     F.schedule(lr=4.4e-4, steps=100, tail=0.5)
     F.choose(rec)
     for _ in range(5):

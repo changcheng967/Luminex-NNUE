@@ -62,6 +62,7 @@ def moving(step):
 
 
 def state(step, about, more=None):
+    step.settle()
     arrays, rest = {k: v.detach().cpu() for k, v in places(step).items()}, None
     if step.engine:
         arrays.update({k: v.cpu() for k, v in still(step).items()})
@@ -137,6 +138,7 @@ def load_state(step, path, about):
         _, i, name = k.split(".")
         d["state"].setdefault(int(i), {})[name] = v
     step.opt.load_state_dict(d)
-    step.done = head["done"]
+    step.done, step.behind = head["done"], False
+    step.board.last.fill_(step.done)   # every row stands where that step left it
     step.refresh()
     return head["more"]

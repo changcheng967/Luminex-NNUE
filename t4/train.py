@@ -38,7 +38,6 @@ import net as files
 import store
 from feed import KINDS, SOURCES, Feed
 from ref import Reference
-from rel import Relation
 from rings import Dry, Rings
 from state import held, load_state, network, read, save, state
 from step import BETAS, EPS, Step
@@ -131,7 +130,7 @@ class Job:
         if run["engine"]:
             S = Step(self.net, run["positions"], engine=True)
         else:
-            S = Step(self.net, run["positions"], relation=lambda s: Relation(s.board.slots, words=True, renew=run["choose"], timer=s.timer))
+            S = Step(self.net, run["positions"])
         S.schedule(run["lr"], self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done)
         S.choose(self.sets["TREE"][:run["positions"]])
         return S

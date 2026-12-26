@@ -12,7 +12,7 @@ CELLS = BLOCKS * 16                                      # a cell: block * 16 + 
 KINDS_USED = 32 * (4 + 8 + 6)                            # cells that can hold a view: the men of a phase leave 2, 4 or 3 buckets
 
 
-CHUNK, HOT = 64, 768       # groups that a block of forward() takes, places for the most used relation rows (0 is for none)
+CHUNK, DENSE = 64, 64      # groups that a block of forward() takes, rows of a block that go over the tensor cores at most
 LIMIT = 255.0 ** 2         # a root's byte at the activation's limit, squared
 
 
@@ -37,9 +37,7 @@ class Order:
         self.view_slot[order] = slot.int()
         self.slot_view = torch.full((slots,), -1, dtype=torch.int32, device=dev)
         self.slot_view[slot] = order.int()
-        men = ((cell & 7) * 4 + (k & 3) + 1).int()
         g = slot >> 4
-        self.gmen = torch.zeros(slots // 16, dtype=torch.int32, device=dev).scatter_reduce_(0, g, men, "amax")
         self.gkind = torch.zeros(slots // 16, dtype=torch.int32, device=dev)
         self.gkind[g] = (cell & 15).int()
         end = first[-1:] + groups[-1:]
@@ -63,27 +61,28 @@ class Board:
     """The board table in 16-bit parts and the kernels of board.h. hi and lo hold a weight as board.h says, mo, ve and mx the optimizer's moments.
     out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes."""
 
-    def __init__(self, positions, dev="cuda", bw=16, win=1024, out=8, source=None, options=()):
-        self.N, self.dev, self.bw = positions, dev, bw
+    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=()):
+        self.N, self.dev, self.fw, self.bw = positions, dev, fw, bw
         self.slots = slots_for(positions)
         self.chunks = self.slots // 16 // CHUNK + BLOCKS
-        self.mod = Module(source or open(os.path.join(HERE, "board.h")).read(), dict(SLOTS=self.slots, BW=bw, WIN=win, GT=out), "board.h", options)
-        self.kf = self.mod.kernel("forward", 49152, "shared")
-        self.kr = self.mod.kernel("relations", 49152, "shared")
-        self.k_mark, self.k_catch = self.mod.kernel("mark_rows"), self.mod.kernel("catch_up")
+        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out), "board.h", options)
+        self.k_sort, self.k_catch = self.mod.kernel("sort_out"), self.mod.kernel("catch_up")
+        self.kf = self.mod.kernel("forward", (ROWS * 16 + DENSE * 16) * 4, "shared")
         self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")
         part = lambda: torch.zeros((BLOCKS * TILES, ROWS, 16), dtype=torch.int32, device=dev)   # noqa: E731
         i32 = lambda *s: torch.empty(s, dtype=torch.int32, device=dev)   # noqa: E731
         self.hi, self.lo, self.mo, self.ve, self.mx = (part() for _ in range(5))
         self.big = i32(BLOCKS * TILES, ROWS * 32)
-        self.used, self.last = torch.zeros((BLOCKS, 24), dtype=torch.int32, device=dev), torch.zeros(BLOCKS * ROWS, dtype=torch.int32, device=dev)
+        zero = lambda t, *s: torch.zeros(s, dtype=t, device=dev)   # noqa: E731
+        self.used, self.last = zero(torch.int32, BLOCKS, 24), zero(torch.int32, BLOCKS * ROWS)
+        self.dense, self.sets, self.dplace = zero(torch.int32, BLOCKS, DENSE), zero(torch.int32, BLOCKS), zero(torch.uint8, BLOCKS, ROWS)
+        self.mask, self.most = zero(torch.int32, self.slots, 4), zero(torch.int32, self.slots // 16)
         self.bias = torch.zeros((TILES, 16), dtype=torch.int32, device=dev)
         self.cc = torch.empty((TILES, self.slots, 32), dtype=torch.uint8, device=dev)
         self.zs = torch.empty((self.slots, 16), dtype=torch.float32, device=dev)
         self.xr, self.gx = i32(8, self.slots, 16), i32(out, self.slots, 16)
         self.tiles = torch.arange(TILES, dtype=torch.int32, device=dev)
         self.xf, self.xb = _tensor_core_index(dev)
-        self.hot_rows = torch.zeros(HOT, dtype=torch.int32, device=dev)
 
     # weights: fp32 [blocks * rows, lanes] and back
     @staticmethod
@@ -113,29 +112,30 @@ class Board:
         self.w2 = w
         self.w2f = w.view(16, -1)[:, self.xf].half().contiguous()
 
-    def most_used(self, many):
-        """The relation rows that lie in shared memory, by how often each was used [rows]. Gives each row's place among them, int16, 0 for the others"""
-        self.hot_rows[1:] = torch.topk(many, HOT - 1).indices.int()
-        place = torch.zeros(many.shape[0], dtype=torch.int16, device=self.dev)
-        place[self.hot_rows[1:].long()] = torch.arange(1, HOT, dtype=torch.int16, device=self.dev)
-        return place
+    def choose(self, many, views):
+        """The rows of each block that go over the tensor cores, from how many views used each row in a batch, int [BLOCKS, ROWS], and how many views the blocks had [BLOCKS]: its most used ones,
+        eight at a time as long as eight have more uses than 0.7 a view. The results do not depend on it"""
+        top = torch.sort(many, dim=1, descending=True)
+        self.sets = (top.values[:, :DENSE].reshape(BLOCKS, -1, 8).sum(2) > 0.7 * views.view(-1, 1)).int().cumprod(1).sum(1).int()
+        self.dense = top.indices[:, :DENSE].int().contiguous()
+        number = torch.arange(1, DENSE + 1, device=self.dev).expand(BLOCKS, -1)
+        self.dplace.zero_().scatter_(1, top.indices[:, :DENSE], torch.where(number <= self.sets.view(-1, 1) * 8, number, 0).to(torch.uint8))
 
-    def catch_up(self, done, lr, steps, b1, b2, eps, o=None, lists=None):
-        """Brings the rows that this batch uses (o, lists) to the state after `done` steps, or every row without a batch. Before a forward pass reads them"""
-        if o is not None:
-            self.used.zero_()
-            self.k_mark(o.bg, lists, self.used, grid=80, block=1024)
-        self.k_catch(self.hi, self.lo, self.mo, self.ve, self.mx, self.last, self.used, int(done), int(o is None), float(lr), math.pi / steps, float(b1), float(b2), float(eps), int(done), grid=160, block=512)
-        if o is None:
+    def sort_out(self, o, lists):
+        """After the lists of a batch, int16 [slots, 32] as lists.h makes them: which rows it uses, and the dense ones out of the lists"""
+        self.used.zero_()
+        self.most.zero_()
+        self.k_sort(o.bg, o.slot_view, self.dplace, lists, self.mask, self.used, self.most, grid=80, block=1024)
+
+    def catch_up(self, done, lr, steps, b1, b2, eps, all_rows=False):
+        """Brings the rows that this batch uses to the state after `done` steps, before a forward pass reads them, or all rows"""
+        self.k_catch(self.hi, self.lo, self.mo, self.ve, self.mx, self.last, self.used, int(done), int(all_rows), float(lr), math.pi / steps, float(b1), float(b2), float(eps), int(done), grid=160, block=512)
+        if all_rows:
             self.last.fill_(done)
 
-    def relations(self, o, rhi, hot, hcnt, cold, ccnt):
-        """Fills xr, the sums of a view's relation rows. rhi int32 [relation rows + 1, 128], the lists as prep.h's fill_lists() makes them"""
-        self.kr(rhi, self.hot_rows, o.bg, hot, hcnt, cold, ccnt, self.xr, grid=(self.slots // 16 // 256 + 1, 8), block=1024)
-
     def forward(self, o, lists):
-        """Fills zs, a view's share of the nine sums, and cc, after relations(). o: Order, lists int16 [slots, 32]"""
-        self.kf(self.hi, self.xr, self.bias, o.ustart, o.bg, o.gmen, o.gkind, lists, self.w2f, self.cc, self.zs, grid=self.chunks, block=1024)
+        """Fills zs, a view's share of the nine sums, and cc. xr has the sums of the relation rows"""
+        self.kf(self.hi, self.xr, self.bias, o.ustart, o.bg, self.most, o.gkind, lists, self.dense, self.sets, self.mask, self.w2f, self.cc, self.zs, grid=self.chunks, block=32 * self.fw)
 
     def roots(self):
         """What forward() left for backward(): the activations' roots in steps of 1/255, uint8 [slots, lanes]"""
@@ -151,7 +151,7 @@ class Board:
         rms = (torch.einsum("kla,kab,klb->l", w, C.repeat(2, 1, 1), w) / (2 * gz.shape[0])).clamp(min=0).sqrt()
         self.gain = (torch.maximum(rms, rms.mean() * 1e-3) * 0.12).clamp(min=1e-30).contiguous()
         self.S = 2.0 ** -11 / (C.diagonal(dim1=1, dim2=2).sum() / (OUTS * gz.shape[0])).sqrt().clamp(min=1e-30)   # brings gz where half precision has room on both sides
-        self.inv = 2.0 / 255.0 / 8192.0 / (self.gain * self.S)
+        self.inv = 2.0 / 255.0 / 1024.0 / (self.gain * self.S)
 
     def backward(self, o, lists, gz, slots_of, rate, b1, b2, eps, root, seed, done=0, lazy=False):
         """One step of the board table from gz = dL/dz [n, 9], after forward() and once scales() has run. slots_of int [2, n]: where a position's two views lie. Gives the
@@ -167,6 +167,6 @@ class Board:
         large = torch.argsort(o.bg[1:] - o.bg[:-1], descending=True).int()   # blocks with many views first, so that no multiprocessor ends late with one of them
         order = (large.view(-1, 1) * TILES + self.tiles).view(-1).contiguous()
         self.gzh = gzh
-        self.kb(self.hi, self.lo, self.mo, self.ve, self.mx, self.big, order, o.bg, o.gmen, o.gkind, lists, self.cc, gzh, w2b, self.gain, self.gx, dw2, dbias,
+        self.kb(self.hi, self.lo, self.mo, self.ve, self.mx, self.big, order, o.bg, self.most, o.gkind, lists, self.dense, self.sets, self.mask, self.cc, gzh, w2b, self.gain, self.gx, dw2, dbias,
                 self.used, self.last, int(lazy), int(done), float(rate), float(b1), float(b2), float(eps), float(root), int(seed), grid=BLOCKS * TILES, block=self.bw * 32)
         return dw2 / (LIMIT * self.S), dbias.float() * self.gain

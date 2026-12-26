@@ -1,5 +1,5 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
-    python t4/step_test.py FOLDER        the folder with the two held-out sets"""
+    python t4/step_test.py FOLDER        the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder"""
 import os
 import sys
 
@@ -8,10 +8,10 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import heldout   # noqa: E402
 import net as files   # noqa: E402
+import sample   # noqa: E402
 from board import BLOCKS, LANES, ROWS   # noqa: E402
 from ref import Reference   # noqa: E402
-from rel import Relation   # noqa: E402
-from step import BETAS, EPS, NREL, Step   # noqa: E402
+from step import BETAS, EPS, Step   # noqa: E402
 
 bad = []
 
@@ -31,13 +31,14 @@ net = files.scale(files.read(files.fetch("/tmp/net")), 1 / 0.9685)   # the shipp
 sets = heldout.load(sys.argv[1])
 N = 131072
 S = Step(net, N)
-print(S.board.kr, "|", S.board.kf, "|", S.board.kb, "|", S.tail.k, flush=True)
+print(" | ".join(str(k) for k in (S.lists.k, S.board.k_sort, S.board.k_catch, S.relation.k_sums, S.board.kf, S.tail.k, S.board.kb, S.relation.k_add, S.relation.k_step)), flush=True)
 rec = torch.cat((sets["TREE"], sets["DISJOINT"]))
 rec = rec[torch.randperm(len(rec), device="cuda", generator=torch.Generator("cuda").manual_seed(3))[:N]]
 many = S.choose(rec)
 top = torch.sort(many, descending=True).values.double()
 share = lambda k: float(top[:k].sum() / top.sum())   # noqa: E731
-print("share of the uses by the most used rows: " + ", ".join(f"{k} {share(k):.1%}" for k in (256, 767, 1520, 3800, 7600, 15200, 30400)) + f" | {float(top.sum() / 2 / N):.1f} a view, {int((top == 0).sum())} rows without any")
+print("share of the uses by the most used relation rows: " + ", ".join(f"{k} {share(k):.1%}" for k in (256, 1015, 32767, 65535)) + f" | {float(top.sum() / 2 / N):.1f} a view, {int((top == 0).sum())} rows without any. "
+      f"Over the tensor cores go {float(S.board.sets.float().mean() * 8):.0f} rows of a block on average")
 
 R = Reference(net)
 few = rec[:20000]
@@ -61,7 +62,7 @@ n = len(few)
 w0, r0 = S.tables()
 S.board.scales(gz, (few[:, 27].long() - 1) >> 2)
 rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
-dw2, dbias = S.board.backward(o, S.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99)
+dw2, dbias = S.board.backward(o, S.lists.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99)
 W2 = torch.cat((dw2[:8], dw2[8:]), 1)
 check("gradient of W2", near(W2[:, :, :8].transpose(1, 2), g["W2"]) < 1e-2, f"{near(W2[:, :, :8].transpose(1, 2), g['W2']):.1e}")
 check("gradient of the draw head", near(W2[:, :, 8], g["Wd"]) < 1e-2, f"{near(W2[:, :, 8], g['Wd']):.1e}")
@@ -84,18 +85,19 @@ check("the table's gradient", near(mo, m) < 0.08 and float((G != 0).float().mean
 big = G.abs() > 2e-6
 check("the table's step", near(moved[big], step[big]) < 0.03 and int(big.sum()) > 10000, f"{near(moved[big], step[big]):.1e} for the {int(big.sum())} largest gradients")
 
-S = Step(net, N, relation=lambda s: Relation(s.board.slots, words=True, timer=s.timer))
-S.choose(rec)
+batch = sample.batch(N)
+S = Step(net, N)
+S.choose(batch)
 S.schedule(lr=1e-5, steps=100000)
 one = torch.ones(N, device="cuda")
-for i in range(34):
-    S.timer.on = i >= 4
+for i in range(264):   # from step 200 on the rows that a batch does not use wait
+    S.timer.on = i >= 224
     with S.timer("a step"):
-        l = S.train(rec, one)
-    if i in (0, 3, 33):
+        l = S.train(batch, one)
+    if i in (0, 30, 263):
         print(f"step {i}: loss {float(l):.6f}")
 t = S.timer.report()
-print("milliseconds: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
+print("milliseconds on a training batch: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
 print("memory at most", torch.cuda.max_memory_allocated() // 2 ** 20, "MiB")
 print("ALL CHECKS PASS" if not bad else "FAILED: " + ", ".join(bad), flush=True)
 sys.exit(bool(bad))

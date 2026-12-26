@@ -204,9 +204,17 @@ extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve,
                 if (x.x | x.y | x.z | x.w) *p = make_uint4(0u, 0u, 0u, 0u);
             } else {
                 const uint4* const mine = gx + (size_t)t * (SLOTS * 4) + s;
-                for (int k = start[place - MID], to = start[place - MID + 1]; k < to; ++k) {
-                    const uint4 y = mine[(size_t)ent[k] * 4];
-                    x.x += y.x; x.y += y.y; x.z += y.z; x.w += y.w;
+                const int from = start[place - MID], many = start[place - MID + 1] - from;
+                for (int k = 0; k < many; k += 4) {   // four views at a time, so that their loads wait together
+                    int v[4];
+                    uint4 y[4];
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) v[j] = ent[from + (k + j < many ? k + j : k)];
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) y[j] = mine[(size_t)v[j] * 4];
+#pragma unroll
+                    for (int j = 0; j < 4; ++j)
+                        if (k + j < many) { x.x += y[j].x; x.y += y[j].y; x.z += y[j].z; x.w += y[j].w; }
                 }
             }
             const u32 u[4] = {x.x + 0x80008000u, x.y + 0x80008000u, x.z + 0x80008000u, x.w + 0x80008000u};   // both sums counted from -32768, as the low bits of a float

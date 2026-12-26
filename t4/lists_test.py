@@ -1,0 +1,199 @@
+"""lists.h against rows.h, which was compared with plain Python before, on all positions of the two held-out sets and on made up boards. Then its time, stage by stage.
+    python t4/lists_test.py FOLDER        the folder with the two held-out sets"""
+import collections
+import os
+import subprocess
+import sys
+
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import heldout   # noqa: E402
+import net as files   # noqa: E402
+import sample   # noqa: E402
+from board import Order, slots_for   # noqa: E402
+from cuda import Module, Timer   # noqa: E402
+from lists import HERE, Lists, vocabulary   # noqa: E402
+from pairs import HOT, MID, USES   # noqa: E402
+from pairs import ROWS as NREL   # noqa: E402
+from rows import ATTACKS, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PAWN, Rows   # noqa: E402
+
+N, dev, bad = 131072, "cuda", []
+
+
+def check(name, ok, text=""):
+    print(f"{'ok  ' if ok else 'FAIL'} {name}: {text}", flush=True)
+    if not ok:
+        bad.append(name)
+
+
+def by_use(many):
+    place = torch.empty(NREL, dtype=torch.int32, device=dev)
+    place[torch.argsort(many[:NREL], descending=True, stable=True)] = torch.arange(1, NREL + 1, dtype=torch.int32, device=dev)
+    return place
+
+
+def made_up(n):
+    """Boards that no game reaches: the kings and up to 22 other men anywhere, half of them of one kind, so that five knights, crowds of queens and many passed pawns come up"""
+    g = torch.Generator(dev).manual_seed(5)
+    rnd = lambda *s: torch.rand(*s, device=dev, generator=g)   # noqa: E731
+    squares, men = rnd(n, 64).argsort(1), 2 + (rnd(n) * 23).long()
+    kind = torch.where(rnd(n, 64) < 0.5, (rnd(n, 1) * 5).long(), (rnd(n, 64) * 5).long())
+    side = (rnd(n, 64) < 0.5).long()
+    kind[:, :2] = KING
+    side[:, 0], side[:, 1] = 0, 1
+    kind = torch.where((kind == PAWN) & ((squares < 8) | (squares >= 56)), KNIGHT, kind)
+    code = torch.where(torch.arange(64, device=dev) < men.view(-1, 1), kind + 6 * side, -1)
+    code = torch.empty_like(code).scatter_(1, squares, code)   # by square
+    on = code >= 0
+    nibble = torch.zeros((n, 33), dtype=torch.int64, device=dev).scatter_(1, torch.where(on, on.cumsum(1) - 1, 32), code.clamp(min=0))
+    rec = torch.zeros((n, 32), dtype=torch.uint8, device=dev)
+    rec[:, :8] = (on.view(n, 8, 8).long() << torch.arange(8, device=dev)).sum(2).to(torch.uint8)
+    rec[:, 8:24] = (nibble[:, 0:32:2] | nibble[:, 1:32:2] << 4).to(torch.uint8)
+    rec[:, 26], rec[:, 27] = (rnd(n) < 0.5).to(torch.uint8), men.to(torch.uint8)
+    return rec
+
+
+def order(rec, key):
+    return Order((key * 4 + ((rec[:, 27].int() - 1) & 3).repeat(2)).to(torch.int16), S)
+
+
+net = files.read(files.fetch("/tmp/net"))
+rows = Rows(net.pawn, net.baln)
+S = slots_for(N)
+L = Lists(rows, S)
+print(L.k, f"| compiled in {L.mod.seconds:.1f} s", flush=True)
+exact = int((vocabulary(rows.balances)[0] < 1 << 40).sum())
+first = [0, ATTACKS, FIRST_SHAPE, FIRST_SHAPE + len(net.pawn), FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES]
+first += [first[-1] + exact, first[-1] + len(net.baln), first[-1] + len(net.baln) + 1]
+FAMILIES = ("attacks", "pairs of pawns", "shapes", "coarse shapes", "balances", "coarse balances", "the last balance", "passed pawns")
+first_t, seen = torch.tensor(first, device=dev), torch.zeros(len(FAMILIES), dtype=torch.int64, device=dev)
+
+
+def compare(rec, place):
+    """How many views of these records differ in the board's list and in the relation rows. Prints the first ones and what is wrong by family"""
+    n = len(rec)
+    board, rel, cnt, key = rows(rec)
+    o = order(rec, key)
+    L(rec, o.view_slot)
+    at = o.view_slot.long()
+    rule, j = ((at ^ (at >> 1)) & 1).view(-1, 1), torch.arange(USES, device=dev)
+
+    l = L.lists[at].long() & 0xFFFF
+    want = torch.where((board < 0) | (board % 768 >> 6 == 2 * KING), 0, board % 768)   # the view's own king is in no list
+    turn = torch.where(l == 0, 2, ((l >> 6) ^ rule) & 1)   # the first parity, the other one, then zeros
+    off_board = (torch.sort(l >> 6, 1).values != torch.sort(want, 1).values).any(1) | ((l & 63) != 0).any(1) | (turn[:, 1:] < turn[:, :-1]).any(1)
+
+    u, ends = L.uses[at].long() & 0xFFFF, torch.stack([L.counts[at].long() >> 8 * k & 255 for k in range(4)], 1)
+    part = (j >= ends.unsqueeze(2)).sum(1)   # 0 to 3, and 4 behind the last one
+    p = torch.where(part == 0, u >> 6, torch.where(part == 3, u + 65536, torch.where(part == 4, 0, u)))
+    low, high = torch.tensor([1, HOT, MID, 65536, 0], device=dev)[part], torch.tensor([HOT, MID, 65536, NREL + 1, 0], device=dev)[part]
+    turn = part * 4 + torch.where(p == 0, 2, torch.where(part == 0, (p ^ rule) & 1, 0))
+    form = ((p != 0) & ((p < low) | (p >= high))).any(1) | ((part == 0) & ((u & 63) != 0)).any(1) | (turn[:, 1:] < turn[:, :-1]).any(1) | ((ends[:, :3] & 3) != 0).any(1) | (ends[:, 1:] < ends[:, :-1]).any(1)
+    for k in range(3):
+        form |= ((part == k) & (p == 0)).sum(1) > 3
+    row_at = torch.full((NREL + 1,), -1, dtype=torch.int64, device=dev)
+    row_at[place.long()] = torch.arange(NREL, device=dev)
+    got = torch.sort(row_at[p.clamp(max=NREL)], 1).values
+    real = torch.where(j < cnt.view(-1, 1), rel, -1).long()
+    off_rel = (got != torch.sort(real, 1).values).any(1) | form
+    seen.index_add_(0, torch.bucketize(real[real >= 0], first_t, right=True) - 1, torch.ones_like(real[real >= 0]))
+
+    if bool((off_board | off_rel).any()):
+        names = lambda r: FAMILIES[int((first_t <= r).sum()) - 1]   # noqa: E731
+        lost, extra = collections.Counter(), collections.Counter()
+        for k, v in enumerate(torch.nonzero(off_board | off_rel).view(-1)[:2000].tolist()):
+            a, b = (collections.Counter(x for x in t[v].tolist() if x >= 0) for t in (real, got))
+            lost.update(names(r) for r in (a - b).elements())
+            extra.update(names(r) for r in (b - a).elements())
+            if k < 4:
+                print(f"    record {bytes(rec[v % n].tolist()).hex()} {'Black' if v >= n else 'White'}'s view in slot {int(at[v])}: board {'off' if off_board[v] else 'right'}, form {'off' if form[v] else 'right'}, "
+                      f"ends {ends[v].tolist()}, missing {sorted((a - b).elements())}, too many {sorted((b - a).elements())}")
+                if off_board[v]:
+                    print(f"      board has {(l[v] >> 6).tolist()}\n      not       {sorted(x for x in want[v].tolist() if x)}")
+                if form[v]:
+                    print(f"      uses has {u[v].tolist()}")
+        print(f"    of the first 2,000 of them: missing {dict(lost)}, too many {dict(extra)}", flush=True)
+    return int(off_board.sum()), int(off_rel.sum())
+
+
+sets = heldout.load(sys.argv[1])
+_, rel, cnt, _ = rows(sets["DISJOINT"][:N])
+on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
+place = by_use(torch.bincount(rel[on], minlength=NREL))
+anyhow = torch.randperm(NREL, device=dev, generator=torch.Generator(dev).manual_seed(9)).int() + 1   # so that all four parts of a list are filled
+boards = made_up(4 * N)
+print(f"made up boards: {int(((boards[:, 8:24] & 15) % 6 == KNIGHT).sum(1).ge(5).sum()):,} with five knights and more on every second place, {float(boards[:, 27].float().mean()):.1f} men")
+for tag, rec, p in (("TREE", sets["TREE"], place), ("DISJOINT", sets["DISJOINT"], place), ("DISJOINT in any order of the table", sets["DISJOINT"], anyhow), ("made up boards", boards, anyhow)):
+    L.arrange(p)
+    seen.zero_()
+    off = [compare(rec[i:i + N].contiguous(), p) for i in range(0, len(rec), N)]
+    many = dict(zip(FAMILIES, seen.tolist()))
+    check(tag, not any(map(sum, off)) and min(many.values()) > 50, f"{sum(a for a, _ in off):,} board lists and {sum(b for _, b in off):,} relation lists of {2 * len(rec):,} views differ. Rows compared: "
+          + ", ".join(f"{k} {v:,}" for k, v in many.items()))
+del boards
+
+# ---- the time
+rec = torch.cat((sets["TREE"], sets["DISJOINT"]))
+batches = {"held-out positions": rec[torch.randperm(len(rec), device=dev, generator=torch.Generator(dev).manual_seed(3))[:N]].contiguous()}
+del sets, rec
+try:
+    batches["a training batch"] = sample.batch(N)
+except Exception as e:   # needs a compiler for the feeder and the network
+    print(f"no training batch: {type(e).__name__}: {e}")
+STAGES = (("the men", "the board table's rows"), ("the board's lists", "pairs of men"), ("pairs", "both sides' pawns"), ("pawns and sums", "keys: lanes"), ("keys", "the book"), ("the book", "passed pawns"),
+          ("passed pawns", "the relation table's rows"), ("the relation lists", None))
+SOURCE = open(os.path.join(HERE, "lists.h"), encoding="utf-8").read()
+
+
+def variant(stop=None, **defines):
+    """The same kernel, which leaves a position where a stage begins, or with other blocks"""
+    V = Lists.__new__(Lists)
+    V.__dict__.update(L.__dict__)
+    V.defines = dict(L.defines, **defines)
+    source = SOURCE
+    if stop:
+        if SOURCE.count("        // ---- " + stop) != 1:
+            raise SystemExit(f"FAIL: lists.h has no stage {stop!r}")
+        source = SOURCE.replace("        // ---- " + stop, "        if (n > 0) continue;\n        // ---- " + stop)
+    V.mod = Module(source, V.defines, "lists.h", ("-w",))
+    V.k = V.mod.kernel("make_lists", carveout="shared")
+    return V
+
+
+def milliseconds(V, rec, slot, runs=30):
+    T = Timer()
+    for i in range(runs + 4):
+        T.on = i >= 4
+        with T("t"):
+            V(rec, slot)
+    return T.report()["t"]
+
+
+stages = [(name, variant(stop) if stop else L) for name, stop in STAGES]
+blocks = [(w, s, variant(WARPS=w, SHARE=s)) for w, s in ((8, 128), (16, 128), (16, 512), (32, 256), (32, 512))]
+for name, rec in batches.items():
+    _, rel, cnt, key = rows(rec)
+    on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
+    place = by_use(torch.bincount(rel[on], minlength=NREL))
+    L.arrange(place)
+    for _, V in stages + [b[1:] for b in blocks]:
+        V.codes, V.book = L.codes, L.book
+    slot = order(rec, key).view_slot
+    has = lambda a, b: float((((rel >= first[a]) & (rel < (first[b] if b < len(first) else NREL)) & on).any(1).view(2, -1).any(0)).float().mean())   # noqa: E731, B023   share of the positions
+    print(f"{name}: {float(cnt.float().mean()):.1f} relation rows a view, {float((cnt > 32).float().mean()):.1%} of the views have more than 32. Positions with a coarse shape {has(3, 4):.1%}, with a coarse balance or the last one "
+          f"{has(5, 7):.1%}, with a passed pawn's row {has(7, 8):.1%}")
+    L(rec, slot)
+    whole = milliseconds(L, rec, slot, 200)
+    print(f"TIME {name}, all of it: {whole:.3f} ms | clock, watts, limits: " + subprocess.run(["nvidia-smi", "--query-gpu=clocks.sm,power.draw,clocks_throttle_reasons.active", "--format=csv,noheader,nounits"],
+                                                                                         capture_output=True, text=True).stdout.strip(), flush=True)
+    before, text = 0.0, []
+    for stage, V in stages:
+        t = milliseconds(V, rec, slot)
+        text.append(f"{stage} {t - before:.3f}")
+        before = t
+    print(f"TIME {name}, by stages: " + ", ".join(text), flush=True)
+    print(f"TIME {name}, other blocks: " + ", ".join(f"{w} warps with {s} positions {milliseconds(V, rec, slot):.3f}" for w, s, V in blocks), flush=True)
+print("ALL CHECKS PASS" if not bad else "FAILED: " + ", ".join(bad), flush=True)
+sys.stdout.flush()
+os._exit(bool(bad))

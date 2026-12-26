@@ -1,0 +1,345 @@
+// Records to the lists that the kernels of both tables read: every view's rows of the board table and of the relation table, in the order those kernels want.
+// rows.h says what the rows mean and is the reference for this file. lists.py makes the tables and the numbers defined below.
+//
+// A warp works on one position at a time and every lane is one man of it, so that no lane waits for another position's longer way.
+// Attacks. A row tells of two men one of which attacks the other, and there is never more than one row for such a pair in a view. So each man looks for the nearest
+// man below himself on his file, both diagonals and to the left on his rank, each knight looks at his eight jumps, and every pair found that way is told once. codes
+// holds what such a pair stands for, by the two men's rows of the board table, whichever of them comes first.
+// Pawn shapes and the balance. Eight lanes a view work out one key each, and all keys are looked up at once in one book, where every key has a place of its own.
+typedef unsigned long long u64;
+typedef unsigned int u32;
+typedef unsigned short u16;
+typedef unsigned char u8;
+#define DEV static __device__ __forceinline__
+
+#ifndef BOOK_BITS         // lists.py defines them for the network at hand. These only let the file compile by itself
+#define BOOK_BITS 16
+#define MOVE_BITS 13
+#define BOOK_A 0x9E3779B1u
+#define BOOK_B 0x85EBCA77u
+#define BOOK_C 0xC2B2AE3Du
+#define WARPS 16          // of a block, two blocks fill a multiprocessor
+#define SHARE 256         // positions a block takes
+#endif
+#define PAIRS 80          // pairs of men that are told, about 60 are the most seen. With the seven other rows and nine zeros they fill a list of 96
+
+// The bits of a man's word: his row of the board table in White's view (0 to 9) and in Black's (16 to 25), his square (26 to 31) and what he does
+#define FAR_LINE (1u << 10)    // attacks along files and ranks
+#define NEAR_LINE (1u << 11)   // the same or only the next square
+#define FAR_DIAGONAL (1u << 12)
+#define NEAR_DIAGONAL (1u << 13)   // in Work::man upward, in the man's own lane downward, which differs for pawns
+#define KNIGHT (1u << 14)
+#define NEAR_OTHER_WAY (1u << 15)  // NEAR_DIAGONAL in the other direction
+
+// Where codes holds the rows that do not come from a pair
+#define FIRST_PASSED (768 * 1024)
+#define PASSED_ONE_SIDE 5184
+#define FIRST_COARSE (FIRST_PASSED + 2 * PASSED_ONE_SIDE)
+#define LAST_BALANCE (FIRST_COARSE + 1296)
+// What codes and book hold for a row, 0 for none: its entry in uses (0 to 15), then for the first three parts eight times 0 for a hot row with an even place, 1 for one with an odd
+// place, 2 or 3 (16 to 20) and the last bit
+#define LAST_PART (1u << 21)
+#define COUNTED 22
+
+struct Tables {            // the same for all blocks, copied into shared memory
+    uint4 kind[16];        // by a man's code: his word but for the square, as his own lane and as the others see it, then what he adds to the two sums
+    uint2 below[3][64];    // the squares below one on its file, on the diagonal to the right and on that to the left
+    uint2 ahead[2][64];    // where an enemy's pawn stops one of White's or Black's from being passed
+    u8 jump[64][8];        // a knight's jumps as places in Work::man, 0 for none
+};
+
+struct Work {              // a warp's
+    u32 man[66];           // by square + 1, 0 where nobody stands
+    u32 knight[4], unused[2];
+    uint2 pair[PAIRS + 5];
+    u8 square[64];         // of the men in their order, the second half is never used
+};
+
+DEV int imin(int a, int b) { return a < b ? a : b; }
+DEV int imax(int a, int b) { return a > b ? a : b; }
+DEV int iabs(int a) { return a < 0 ? -a : a; }
+DEV int bits(u32 x) { return __popc(x); }
+DEV int highest(u32 x) { int r; asm("bfind.u32 %0, %1;" : "=r"(r) : "r"(x)); return r; }   // -1 for 0
+DEV int king_steps(int a, int b) { return imax(iabs((a & 7) - (b & 7)), iabs((a >> 3) - (b >> 3))); }
+
+DEV u32 those(bool p) {   // the lanes of the warp in which p holds
+    u32 r;
+    asm volatile("{ .reg .pred p; setp.ne.b32 p, %1, 0; vote.sync.ballot.b32 %0, p, 0xffffffff; }" : "=r"(r) : "r"((u32)p));
+    return r;
+}
+
+DEV void together() { asm volatile("bar.warp.sync 0xffffffff;" ::: "memory"); }   // what one lane wrote to shared memory the others may read after this
+
+DEV u32 of_lane(u32 x, int lane) {
+    u32 r;
+    asm volatile("shfl.sync.idx.b32 %0, %1, %2, 31, 0xffffffff;" : "=r"(r) : "r"(x), "r"(lane));
+    return r;
+}
+
+DEV u32 of_partner(u32 x, int apart) {
+    u32 r;
+    asm volatile("shfl.sync.bfly.b32 %0, %1, %2, 31, 0xffffffff;" : "=r"(r) : "r"(x), "r"(apart));
+    return r;
+}
+
+DEV u32 up_to_here(u32 x) {   // the sum over the lanes up to this one
+#pragma unroll
+    for (int k = 1; k < 32; k *= 2) asm volatile("{ .reg .pred p; .reg .u32 y; shfl.sync.up.b32 y|p, %0, %1, 0, 0xffffffff; @p add.u32 %0, %0, y; }" : "+r"(x) : "r"(k));
+    return x;
+}
+
+#ifdef __clang__
+DEV u32 next_number(u32* p) { return __atomic_fetch_add(p, 1u, __ATOMIC_RELAXED); }   // for check.sh alone
+#else
+DEV u32 next_number(u32* p) { return atomicInc(p, ~0u); }   // atomicAdd of a constant would become a sum over the warp
+#endif
+
+DEV u32 over_all(u32 x) {
+#pragma unroll
+    for (int k = 1; k < 32; k *= 2) x += of_partner(x, k);
+    return x;
+}
+
+DEV u32 three_files(u32 lo, u32 hi, int shift) {   // the pawns of three neighbouring files as eighteen bits, rank by rank from the second
+    u32 x = (u32)((((u64)hi << 32) | lo) >> shift) & 0x07070707u, y = (hi >> shift) & 0x0707u;
+    x = (x | (x >> 5)) & 0x003F003Fu;
+    x = (x | (x >> 10)) & 0xFFFu;
+    y = (y | (y >> 5)) & 0x3Fu;
+    return x | (y << 12);
+}
+
+DEV u32 mirrored(u32 x) { return ((x & 0x9249u) << 2) | ((x >> 2) & 0x9249u) | (x & 0x12492u); }   // the first and third of those files change places
+
+DEV u32 file_kind(u32 own, u32 other, int f) {   // what the pawns do on one of them, as file_kind() in rows.h
+    const u32 o = own & (0x9249u << f), e = other & (0x9249u << f);
+    return !o ? (e ? 2 : 0) : !e ? 1 : (o << 3) & e ? 3 : e > (o & (0u - o)) ? 4 : 5;
+}
+
+// rec: records of 32 bytes. view_slot [2n]: the slots of White's views, then of Black's. small: Tables, then rays [8][64]. codes, moves and book: see lists.py.
+// lists [slots][32]: the rows of a view's men in the board table as places in a tile (64 bytes a row) without its own king, first those with an even number or first those
+// with an odd one by the slot, so that neighbouring slots differ in it, then zeros.
+// uses [slots][96]: its rows of the relation table in four parts. First those with a place below HOT as places in a tile, ordered by parity as in lists, then those with a
+// place below MID and those with one below 65536, by their place, then the others by their place less 65536. Zeros fill up the first three to a multiple of four.
+// counts [slots]: where the four parts end, a byte each.
+extern "C" __global__ __launch_bounds__(WARPS * 32, 2) void make_lists(const u32* rec, const int* view_slot, const u32* small, const u32* codes, const u16* moves, const uint2* book, u16* lists,
+                                                                       u16* uses, u32* counts, int n) {
+    __shared__ Tables table;
+    __shared__ Work room[WARPS];
+    __shared__ u32 taken;
+    const int tid = threadIdx.x, lane = tid & 31;
+    const u32 me = 1u << lane, before = me - 1u;
+    const int part = imin(lane >> 2, 3) * 8;   // lanes 0 to 11 fill up the first three parts, four lanes each
+    Work& W = room[tid >> 5];
+    for (int i = tid; i < (int)(sizeof(Tables) / 4); i += WARPS * 32) ((u32*)&table)[i] = small[i];
+    if (tid == 0) taken = 0;
+    __syncthreads();
+    const int first = (int)blockIdx.x * SHARE, end = imin(n, first + SHARE);
+
+    for (;;) {
+        u32 number = 0;
+        if (lane == 0) number = next_number(&taken);
+        const int i = first + (int)of_lane(number, 0);
+        if (i >= end) break;
+
+        // ---- the men: their squares by their order, then every man's word
+        const u32* r = rec + (u64)i * 8;
+        const u32 lo = r[0], hi = r[1], eight = r[2 + (lane >> 3)];
+        const int slot[2] = {view_slot[i], view_slot[n + i]};
+        if (lane < 18) ((uint4*)W.man)[lane] = make_uint4(0u, 0u, 0u, 0u);   // man and knight
+        const int low = bits(lo), men = low + bits(hi), k0 = bits(lo & before), k1 = low + bits(hi & before);
+        if (lo & me) W.square[k0] = (u8)lane;
+        if (hi & me) W.square[k1] = (u8)(lane + 32);
+        together();
+        const bool on = lane < men;
+        const int s = on ? W.square[lane] : 0;
+        const u32 code = on ? (eight >> (4 * (lane & 7))) & 15u : 15u;
+        const u32 white_king = those(code == 5), black_king = those(code == 11), left = those(!(s & 4));
+        const int mw = (left & white_king) != 0, mb = (left & black_king) != 0;   // a king on files a to d: his view is mirrored
+        const uint4 kind = table.kind[code];
+        const u32 where = (u32)s * 0x04010001u ^ ((mw ? 7u : 0u) | (mb ? 63u : 56u) << 16);
+        const u32 own = kind.x ^ where, seen = kind.y ^ where;
+        if (on) W.man[s + 1] = seen;
+
+        // ---- the board table's rows
+        const u32 even = those(on && !(s & 1)), odd = those(on && (s & 1)), alike = s & 1 ? odd : even;
+        const int rank = bits(alike & before), evens = bits(even);
+#pragma unroll
+        for (int v = 0; v < 2; ++v) {
+            const u32 king = v ? black_king : white_king;
+            const int begins = (slot[v] ^ (slot[v] >> 1) ^ (v ? mb : mw)) & 1;   // whether men on odd or on even squares come first
+            const int ahead = (begins ? men - evens : evens) - (((begins ? odd : even) & king) != 0);
+            int j = rank - ((alike & before & king) != 0) + ((s & 1) != begins ? ahead : 0);
+            u32 row = v ? (own >> 10) & 0xFFC0u : own << 6;
+            if (king & me) { j = men - 1; row = 0; }
+            if (!on) { j = lane; row = 0; }
+            lists[(u64)slot[v] * 32 + j] = (u16)row;
+        }
+
+        // ---- pairs of men one of which attacks the other: the man before me on my rank, the nearest ones below me, and what four knights jump to
+        const bool jumps = own & KNIGHT;
+        const int j = bits(those(jumps) & before);
+        if (jumps && j < 4) W.knight[j] = own;
+        together();
+        const u32 left_one = of_lane(seen, (lane + 31) & 31);
+        const bool told = on && lane && (s ^ (left_one >> 26)) < 8 && ((own | left_one) & (s - (int)(left_one >> 26) == 1 ? NEAR_LINE : FAR_LINE));
+        u32 lower[3];
+        bool tells[3];
+#pragma unroll
+        for (int d = 0; d < 3; ++d) {
+            const uint2 ray = table.below[d][s];
+            const u32 u = ray.y & hi, l = ray.x & lo;
+            const int cell = highest(u ? u : l) + (u ? 33 : 1);
+            lower[d] = W.man[cell];
+            const bool next = cell == s + (d == 0 ? -7 : d == 1 ? -6 : -8);
+            tells[d] = cell && ((own | lower[d]) & (d == 0 ? (next ? NEAR_LINE : FAR_LINE) : (next ? NEAR_DIAGONAL : FAR_DIAGONAL)));
+        }
+        const u32 knight = W.knight[lane >> 3], target = W.man[table.jump[knight >> 26][lane & 7]];
+        const bool hits = knight && target && !((target & KNIGHT) && target < knight);   // of two knights the one on the lower square tells
+        const u32 mine = (u32)told + tells[0] + tells[1] + tells[2] + hits + kind.z, up_to = up_to_here(mine), total = of_lane(up_to, 31), pieces = total >> 8;
+        u32 to = (up_to - mine) & 255u, np = total & 255u;
+        if (to < PAIRS) {
+            if (told) W.pair[to++] = make_uint2(own, left_one);
+#pragma unroll
+            for (int d = 0; d < 3; ++d)
+                if (tells[d]) W.pair[to++] = make_uint2(own, lower[d]);
+            if (hits) W.pair[to] = make_uint2(knight, target);
+        }
+        for (u32 more = those(jumps && j >= 4); more; more &= more - 1) {   // a fifth knight and further ones
+            const u32 k = of_lane(own, highest(more & (0u - more))), t = lane < 8 ? W.man[table.jump[k >> 26][lane]] : 0u;
+            const u32 found = those(t && !((t & KNIGHT) && t < k));
+            to = np + bits(found & before);
+            if ((found & me) && to < PAIRS) W.pair[to] = make_uint2(k, t);
+            np += bits(found);
+        }
+        np = np < PAIRS ? np : PAIRS;
+
+        // ---- both sides' pawns as boards, who is passed, and the counts that the balance needs
+        const u32 pawns_w = those(code == 0), pawns_b = those(code == 6);
+        const u32 wl = those((lo & me) && (pawns_w >> (k0 & 31) & 1u)), wh = those((hi & me) && (pawns_w >> (k1 & 31) & 1u));
+        const u32 bl = those((lo & me) && (pawns_b >> (k0 & 31) & 1u)), bh = those((hi & me) && (pawns_b >> (k1 & 31) & 1u));
+        const bool black = code == 6, pawn = black || code == 0;
+        const uint2 ahead = table.ahead[black][s];
+        const bool passed = pawn && !((ahead.x & (black ? wl : bl)) | (ahead.y & (black ? wh : bh)));
+        const u32 light = (u32)(s ^ (s >> 3)) & 1u;
+        const u32 pawn_sums = over_all(pawn ? (kind.w << (s & 4)) + (passed ? kind.w << 16 : 0u) : light ? kind.w : 0u);
+        const u32 queen_w = those(code == 4) != 0, queen_b = those(code == 10) != 0;
+
+        // ---- keys: lanes 0 to 5 have the windows of White's view, 6 its balance and 7 its balance in the coarse form, 8 to 15 the same of Black's view
+        const int item = lane & 7;
+        const bool v = lane & 8;
+        const int m = v ? mb : mw;
+        const u32 order = v ? 0x00010203u : 0x03020100u;   // Black counts the ranks from the other end
+        const int shift = 8 + (m ? 5 - item : item);
+        u32 a = three_files(__byte_perm(v ? bh : wl, 0u, order), __byte_perm(v ? bl : wh, 0u, order), shift & 31);
+        u32 b = three_files(__byte_perm(v ? wh : bl, 0u, order), __byte_perm(v ? wl : bh, 0u, order), shift & 31);
+        if (m) { a = mirrored(a); b = mirrored(b); }
+        u32 key_lo = (a << 18) | b, key_hi = ((u32)item << 4) | (a >> 14);
+        {
+            const u32 two = ((pieces >> 1) | (pieces >> 2) | (pieces >> 3)) & 0x111111u;   // knights, bishops and rooks: none, one, or two and more
+            const u32 few = (pieces & 0x111111u & ~two) | (two << 1);
+            const u32 six = (few & 0x003003u) | ((few >> 2) & 0x00C00Cu) | ((few >> 4) & 0x030030u);
+            const u32 sides = v ? (six >> 12) | ((six & 63u) << 6) : (six & 63u) | ((six >> 6) & 0xFC0u);
+            const u32 rest = (v ? queen_b | (queen_w << 1) : queen_w | (queen_b << 1)) | (u32)((pieces & 0x0F00F0u) == 0x010010u && ((pawn_sums >> 20) & 15u) == 1u) << 2;
+            const u32 four = ((pawn_sums >> 2) | (pawn_sums >> 3)) & 0x1111u;   // pawns by side and half of the board, up to four
+            u32 halves = (pawn_sums & 0x3333u & ~(four * 3u)) | (four << 2);
+            if (v) halves = (halves >> 8) | ((halves & 255u) << 8);
+            if (m) halves = ((halves >> 4) & 0x0F0Fu) | ((halves & 0x0F0Fu) << 4);
+            const u32 pw = (u32)imin((int)((pawn_sums >> 16) & 15u), 2), pb = (u32)imin((int)((pawn_sums >> 24) & 15u), 2);
+            const u32 many = (pawn_sums & 0x0F0Fu) + ((pawn_sums >> 4) & 0x0F0Fu);
+            const u32 both = v ? (many >> 8) | ((many & 15u) << 4) : (many & 15u) | ((many >> 4) & 0xF0u);
+            const u32 exact = sides | (halves << 12) | ((v ? pb : pw) << 28) | ((v ? pw : pb) << 30);
+            const u32 coarse = sides | (both << 12) | (u32)(!(pawn_sums & 0x0F0Fu) || !(pawn_sums & 0xF0F0u)) << 20;
+            if (item == 6) { key_lo = exact; key_hi = 0x60u | rest; }
+            if (item == 7) { key_lo = coarse; key_hi = 0x70u | rest; }
+        }
+
+        // ---- the book. A shape that is not in it has a coarse row by what the pawns do on each file, a balance the coarse one or the last
+        const u32 h = key_lo * BOOK_A + key_hi * BOOK_B;
+        const uint2 e = book[((h * BOOK_C >> (32 - BOOK_BITS)) + moves[h >> (32 - MOVE_BITS)]) & ((1u << BOOK_BITS) - 1u)];
+        u32 found = e.x == key_lo && (e.y & 255u) == key_hi ? e.y >> 8 : 0u;
+        if (those(!found && item < 7)) {
+            const u32 second = of_partner(found, 1);
+            const u32 file = file_kind(a, b, 0) * 36 + file_kind(a, b, 1) * 6 + file_kind(a, b, 2);
+            if (!found && item < 7) found = item == 6 && second ? second : codes[item == 6 ? LAST_BALANCE : FIRST_COARSE + item * 216 + file];
+        }
+
+        // ---- passed pawns from their fifth rank on: two of them at a time, eight lanes for each of the squares before it and at the end of its file
+        const u32 far = those(passed && (black ? s < 32 : s >= 32));
+        if (far) {
+            const u32 king_w = of_lane(own, highest(white_king)) >> 26, king_b = of_lane(own, highest(black_king)) >> 26;
+            const int d = lane & 7;
+            const int step = (int)((0x07090801u >> (8 * (d & 3))) & 255u) * (d & 4 ? -1 : 1);   // right, up, up right, up left and their opposites
+            const u32 slides = d & 2 ? FAR_DIAGONAL : FAR_LINE, reaches = !(d & 2) ? NEAR_LINE : d & 4 ? NEAR_DIAGONAL : NEAR_OTHER_WAY;
+            for (u32 rest = far; rest;) {
+                const u32 one = rest & (0u - rest), left_over = rest ^ one, two = left_over & (0u - left_over), my = lane & 16 ? two : one;
+                rest = left_over ^ two;
+                const u32 p = of_lane(own, highest(my ? my : one));
+                const int q = (int)(p >> 26), c = (int)(p >> 6) & 1, f = q & 7;   // c: whose pawn it is, 1 for Black's
+                const int next = c ? q - 8 : q + 8, last = c ? f : f + 56, at = lane & 8 ? last : next;
+                const uint2 ray = ((const uint2*)(small + sizeof(Tables) / 4))[d * 64 + at];
+                const u32 l = ray.x & lo, u = ray.y & hi;
+                const int cell = d & 4 ? highest(u ? u : l) + (u ? 33 : 1) : highest(l ? l & (0u - l) : u & (0u - u)) + (!l && u ? 33 : 1);
+                const u32 x = W.man[cell], y = W.man[table.jump[at][d]];
+                const bool hit = (x && (int)(x >> 6 & 1u) != c && (x & (cell == at + 1 + step ? reaches : slides))) || ((y & KNIGHT) && (int)(y >> 6 & 1u) != c);
+                const u32 hits = those(hit) >> (lane & 16);
+                const u32 man = W.man[next + 1], enemy = c ? pieces & 0xFFFu : pieces >> 12;
+                const int state = man ? ((int)(man >> 6 & 1u) != c ? 3 : 2) : (hits & 255u) != 0;
+                const int force = (enemy & 0xF00u) || (c ? queen_w : queen_b) ? 2 : enemy & 0x0FFu ? 1 : 0;
+                int row = ((((c ? 7 - (q >> 3) : q >> 3) - 4) * 4 + imin(f, 7 - f)) * 4 + state) * 2 + ((hits >> 8 & 255u) != 0);
+                row = (row * 6 + imin(imax(king_steps((int)(c ? king_w : king_b), last) - 1, 0), 5)) * 3 + imin(imax(king_steps((int)(c ? king_b : king_w), next) - 1, 0), 2);
+                row = row * 3 + force;
+                const u32 rw = (u32)(row + c * PASSED_ONE_SIDE), rb = (u32)(row + (1 - c) * PASSED_ONE_SIDE);
+                const u32 to = np + (lane >> 4);
+                if (!(lane & 15) && my && to < PAIRS) W.pair[to] = make_uint2((768u + (rw >> 10)) | (768u + (rb >> 10)) << 16, (rw & 1023u) | (rb & 1023u) << 16);
+                np = (u32)imin((int)(np + 1 + (two != 0)), PAIRS);
+            }
+        }
+        together();
+
+        // ---- the relation table's rows. Four sums run over the lanes at once, a byte each, and give every row its place in its part
+        const int rounds = (int)(np + 38) >> 5;   // of 32 rows, the first one with the seven rows from the book
+        u32 entry[2][3] = {{0, 0, 0}, {0, 0, 0}}, sum[2][3], all[2] = {0, 0};
+        const u32 of_black = of_partner(found, 8);
+#pragma unroll
+        for (int k = 0; k < 3; ++k) {
+            if (k >= rounds) break;
+            const u32 x = (u32)(k * 32 + lane - 7);
+            if (x < np) {
+                const uint2 p = W.pair[x];
+                entry[0][k] = codes[((p.x << 10) & 0xFFC00u) | (p.y & 1023u)];
+                entry[1][k] = codes[((p.x >> 6) & 0xFFC00u) | ((p.y >> 16) & 1023u)];
+            }
+            if (k == 0 && lane < 7) { entry[0][0] = found; entry[1][0] = of_black; }
+#pragma unroll
+            for (int w = 0; w < 2; ++w) {
+                const u32 t = up_to_here((entry[w][k] >> COUNTED) << (entry[w][k] >> 16 & 31u));
+                sum[w][k] = all[w] + t;
+                all[w] += of_lane(t, 31);
+            }
+        }
+#pragma unroll
+        for (int w = 0; w < 2; ++w) {
+            const u32 n0 = all[w] & 255u, n1 = (all[w] >> 8) & 255u;
+            const u32 many = (n0 + n1) | ((all[w] >> 8) & 0xFFFF00u), full = (many + 0x030303u) & 0xFCFCFCu, ends = (full * 0x010101u) & 0xFFFFFFu;
+            const u32 start = ((slot[w] ^ (slot[w] >> 1)) & 1 ? n1 : n0 << 8) | (ends << 16);
+            u16* out = uses + (u64)slot[w] * 96;
+#pragma unroll
+            for (int k = 0; k < 3; ++k) {
+                if (k >= rounds) break;
+                const u32 x = entry[w][k];
+                if (x >> COUNTED) out[(((sum[w][k] + start) >> (x >> 16 & 31u)) & 255u) - 1u] = (u16)x;
+            }
+            if ((u32)(lane & 3) < (((full - many) >> part) & 3u)) out[((ends >> part) & 255u) - 1u - (lane & 3)] = 0;
+            u32 end4 = ends >> 16;
+            if (those((entry[w][0] | entry[w][1] | entry[w][2]) & LAST_PART)) {
+#pragma unroll
+                for (int k = 0; k < 3; ++k) {
+                    const u32 last = those(entry[w][k] & LAST_PART);
+                    if (last & me) out[end4 + bits(last & before)] = (u16)entry[w][k];
+                    end4 += bits(last);
+                }
+            }
+            if (lane == 0) counts[slot[w]] = ends | (end4 << 24);
+        }
+    }
+}

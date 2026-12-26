@@ -2,8 +2,7 @@
 //
 // A view has one row a man, about 20 of the 768 rows of its block, so the sums are taken row by row and never as a matrix product.
 // What makes that fast is where the numbers lie. A block's rows for 32 lanes in 16 bits are 48 KB, the shared memory of one
-// multiprocessor. forward() adds up every view's rows from there, one tile of 32 lanes after the other, and relations() does the same for
-// the most used rows of the relation table. backward() turns the work round: a tile's gradient is added up in shared memory by atomic adds, and the
+// multiprocessor. forward() adds up every view's rows from there, one tile of 32 lanes after the other. backward() turns the work round: a tile's gradient is added up in shared memory by atomic adds, and the
 // multiprocessor that holds it updates the tile's weights at once, so the gradient never travels to the card's memory.
 //
 // Shared memory has 32 banks of 4 bytes, and words that a warp asks for at once are only fast if they lie in different ones. A row fills half of them. So one half of the
@@ -14,7 +13,8 @@
 // the forward pass reads. Two lanes share a word V = b * 65536 + a with a signed, so that sums of words are the two sums, exact as long
 // as each fits in 16 bits, which is how the engine adds them. Gradients are whole numbers as well, in a unit of each lane's own,
 // rounded up or down at random so that nothing is lost on average. Whole numbers give the same sum in any order.
-// All products with the second layer run on the tensor cores in half precision with sums in full precision.
+// All products with the second layer run on the tensor cores in half precision with sums in full precision. So do the rows that many views of a block have, up to 64 of them, as the product
+// of a table of zeros and ones with the rows: eight rows cost there what half a row a view costs one by one. The others stay in the views' lists.
 typedef unsigned long long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -25,10 +25,10 @@ typedef unsigned char u8;
 #error "SLOTS: places for views, 16 a group"
 #endif
 #ifndef FW
-#define FW 32    // warps in a block of forward(), each of them takes two groups
+#define FW 16    // warps in a block of forward(), each of them takes four groups
 #endif
 #ifndef BW
-#define BW 16    // warps in a block of backward()
+#define BW 12    // warps in a block of backward()
 #endif
 #ifndef WIN
 #define WIN 1024 // groups before the 16-bit sums are moved into 32 bits. A gradient has about 2.5 units, so 16,384 of them stay far below the limit
@@ -48,14 +48,8 @@ typedef unsigned char u8;
 #define BLOCKS 96
 #define TWORDS (ROWS * 16)   // words of a tile
 #define OUTS 9
+#define DENSE 64             // rows of a block that go over the tensor cores at most, eight at a time
 #define KING_ROW(b) (640 + ((31 - ((b) & 31)) >> 2) * 8 + 4 + ((31 - ((b) & 31)) & 3))   // the view's own king stands on this one square of its block, in every view
-#ifndef RS
-#define RS 64    // places for a view's relation rows that are not among the most used
-#endif
-#ifndef RH
-#define RH 64    // places for those that are
-#endif
-
 DEV int imin(int a, int b) { return a < b ? a : b; }
 DEV int imax(int a, int b) { return a > b ? a : b; }
 
@@ -69,6 +63,7 @@ DEV void mma8(float& d0, float& d1, float& d2, float& d3, u32 a0, u32 a1, u32 b0
 // Two half floats in a word
 DEV u32 add2(u32 a, u32 b) { u32 r; asm("add.f16x2 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b)); return r; }
 DEV u32 mul2(u32 a, u32 b) { u32 r; asm("mul.f16x2 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b)); return r; }
+DEV u32 halves(float a, float b) { u32 r; asm("{\n.reg .b16 l, h;\ncvt.rn.f16.f32 l, %1;\ncvt.rn.f16.f32 h, %2;\nmov.b32 %0, {l, h};\n}" : "=r"(r) : "f"(a), "f"(b)); return r; }
 DEV u32 sub2_unit(u32 a, u32 b) { u32 r; asm("sub.sat.f16x2 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b)); return r; }   // cut off at 0 and 1
 DEV float lower(u32 a) { float f; asm("{\n.reg .b16 l, h;\nmov.b32 {l, h}, %1;\ncvt.f32.f16 %0, l;\n}" : "=f"(f) : "r"(a)); return f; }
 DEV float upper(u32 a) { float f; asm("{\n.reg .b16 l, h;\nmov.b32 {l, h}, %1;\ncvt.f32.f16 %0, h;\n}" : "=f"(f) : "r"(a)); return f; }
@@ -81,14 +76,9 @@ DEV u32 joined(u32 low, u32 high, u32 by) { return __funnelshift_rc(low, high, b
 DEV int low(u32 v) { return (int)(short)(u16)v; }                       // the two sums in a word
 DEV int high(u32 v) { return (int)(v - (u32)low(v)) >> 16; }
 DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
-DEV u32 cut(u32 v) { return RELMAX ? word(imin(imax(low(v), -RELMAX), RELMAX), imin(imax(high(v), -RELMAX), RELMAX)) : v; }
-DEV uint4 cut4(const uint4& a) { return make_uint4(cut(a.x), cut(a.y), cut(a.z), cut(a.w)); }
 
-// The activation. u is a word plus 0x80008000, so its halves are the two sums counted from -32768. As the low bits of a float of 6144 they are steps of 1/2048,
-// so one addition gives c = clamp(x / 2048, 0, 1) without an error.
-DEV float root_low(u32 u) { return add_unit(__uint_as_float((u & 0xFFFFu) | 0x45C00000u), -6160.f); }
-DEV float root_high(u32 u) { return add_unit(__uint_as_float(joined(u, 0x45C0u, 16)), -6160.f); }
-
+// The activation c = clamp(x / 2048, 0, 1). u is a word plus 0x80008000, so its halves are two sums counted from -32768. As the low bits of a float of 6144 they are steps of 1/2048,
+// so an addition gives them as floats without an error.
 DEV u32 squares(float a, float b) {   // c * c in whole steps of 1/127, two half floats. The sums leave 1024 + n in 16 bits, which is a half float's own pattern
     const u32 x = __float_as_uint(fmaf(a * a, 127.f, 8388608.f + 25600.f)), y = __float_as_uint(fmaf(b * b, 127.f, 8388608.f + 6400.f));
     return add2((y << 16) + x, 0xE400E400u);
@@ -100,11 +90,14 @@ DEV u32 codes(float a, float b, float c, float d) {   // four roots in steps of 
     return (((w << 8) + z) << 16) + ((y << 8) + x);   // 181 = 256 - 0x4B takes away what the exponent of x leaves in the upper byte
 }
 
-DEV u32 activate(u32 u, u32 v, u32& hu, u32& hv) {   // two lanes of two views: the activations of each, and the four roots' bytes
-    const float a = root_low(u), b = root_high(u), c = root_low(v), d = root_high(v);
+DEV u32 two_of(u32 mask, int k) { return (mask << (14 - k)) & 0x40004000u; }   // bit k of both halves as half floats, 2.0 or 0.0
+
+DEV u32 activate(u32 u, u32 v, const float* d, u32& hu, u32& hv) {   // two lanes of two views: the activations of each, and the four roots' bytes. d: a part of the four sums, 1.0 at the activation's limit
+    const float a = add_unit(__uint_as_float((u & 0xFFFFu) | 0x45C00000u) - 6160.f, d[0]), b = add_unit(__uint_as_float(joined(u, 0x45C0u, 16)) - 6160.f, d[1]);
+    const float c = add_unit(__uint_as_float((v & 0xFFFFu) | 0x45C00000u) - 6160.f, d[2]), e = add_unit(__uint_as_float(joined(v, 0x45C0u, 16)) - 6160.f, d[3]);
     hu = squares(a, b);
-    hv = squares(c, d);
-    return codes(a, b, c, d);
+    hv = squares(c, e);
+    return codes(a, b, c, e);
 }
 
 DEV void add4(uint4& a, const uint4& x) { a.x += x.x; a.y += x.y; a.z += x.z; a.w += x.w; }
@@ -121,62 +114,27 @@ DEV void add_rows(uint4& a, const char* tile, u32 o) {   // two rows, the places
     a.x += x.x + y.x; a.y += x.y + y.y; a.z += x.z + y.z; a.w += x.w + y.w;
 }
 
-DEV void add_relations(uint4& a, const uint4* tab, const int4& r) {   // four rows of the relation table
-    uint4 x = tab[(size_t)r.x * 32], y = tab[(size_t)r.y * 32], z = tab[(size_t)r.z * 32], w = tab[(size_t)r.w * 32];
-    a.x += x.x + y.x; a.y += x.y + y.y; a.z += x.z + y.z; a.w += x.w + y.w;
-    a.x += z.x + w.x; a.y += z.y + w.y; a.z += z.z + w.z; a.w += z.w + w.w;
-}
-
 extern __shared__ uint4 shared4[];
 
-// The relation rows' sums of all views, a tile of 32 lanes after the other, so that the second level cache holds the tile's more used rows. The HOT most
-// used ones come from shared memory. hot [768]: their numbers, place 0 is for "none". lists2 [SLOTS][RH / 2]: a view's hot rows as places in the tile, two a word, hcnt how
-// many words, rows [SLOTS][RS] the others, filled up to whole fours with the row of zeros, rcnt how many. Out: xr [8][SLOTS][16] summable words.
-extern "C" __global__ __launch_bounds__(FW * 32) void relations(const uint4* rhi, const int* hot, const int* groups, const uint4* lists2, const u8* hcnt, const int4* rows, const u8* rcnt, uint4* xr) {
-    const int each = 256;   // groups a block takes
-    int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, q = lane >> 2, s = lane & 3, n = groups[BLOCKS];
-    if ((int)blockIdx.x * each >= n) return;
-    for (int i = tid; i < ROWS * 4; i += FW * 32) shared4[i] = i < 4 ? make_uint4(0u, 0u, 0u, 0u) : rhi[(size_t)hot[i >> 2] * 32 + t * 4 + (i & 3)];
-    __syncthreads();
-    const char* tile = (const char*)(shared4 + s);
-    const uint4* tab = rhi + t * 4 + s;
-    for (int k = tid >> 5; k < each; k += FW) {
-        int g = blockIdx.x * each + k;
-        if (g >= n) break;
-        size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
-        uint4 a0 = make_uint4(0u, 0u, 0u, 0u), a1 = a0;
-        const uint4 *l0 = lists2 + v0 * (RH / 8), *l1 = lists2 + v1 * (RH / 8);
-        const int4 *r0 = rows + v0 * (RS / 4), *r1 = rows + v1 * (RS / 4);
-        int h0 = hcnt[v0], h1 = hcnt[v1], c0 = rcnt[v0], c1 = rcnt[v1];
-        for (int j = 0, m = imax(h0, h1); j < m; j += 4) {
-            if (j < h0) { uint4 o = l0[j >> 2]; add_rows(a0, tile, o.x); if (j + 1 < h0) add_rows(a0, tile, o.y); if (j + 2 < h0) add_rows(a0, tile, o.z); if (j + 3 < h0) add_rows(a0, tile, o.w); }
-            if (j < h1) { uint4 o = l1[j >> 2]; add_rows(a1, tile, o.x); if (j + 1 < h1) add_rows(a1, tile, o.y); if (j + 2 < h1) add_rows(a1, tile, o.z); if (j + 3 < h1) add_rows(a1, tile, o.w); }
-        }
-        for (int j = 0, m = imax(c0, c1); j < m; j += 4) {
-            if (j < c0) add_relations(a0, tab, r0[j >> 2]);
-            if (j < c1) add_relations(a1, tab, r1[j >> 2]);
-        }
-        xr[((size_t)t * SLOTS + v0) * 4 + s] = cut4(a0);
-        xr[((size_t)t * SLOTS + v1) * 4 + s] = cut4(a1);
-    }
-}
-
-// One block of threads takes up to 2 FW groups of one table block through all lanes. A thread keeps 8 lanes of two views.
+// One block of threads takes up to 4 FW groups of one table block through all lanes. A thread keeps 8 lanes of two views.
 //   hi [96][32][768][16] words, bias [32][16] words, ustart [97] units and bg [97] groups before each table block,
-//   gmen, gkind: a group's most men and its kind (half * 8 + bucket), lists [SLOTS][16]: a view's rows as places in the tile, two a word, without its king,
+//   most, gkind: how many rows the longest list of a group has and the group's kind (half * 8 + bucket), lists [SLOTS][16]: a view's rows as places in the tile, two a word, without its king
+//   and without the dense ones, dense [96][DENSE] and sets [96]: a block's dense rows and how many times eight they are, mask [SLOTS][4]: which of them a view has, see sort_out(),
 //   xr [8][SLOTS][16]: its relation rows' sums, w2f [16][32][32][8]: the second layer's weights as the tensor cores want them,
 //   cc [32][SLOTS / 16][8][16] words out: the roots' bytes, a word holds two lanes of view q in its lower half and those of view q + 8 in the upper one,
 //   zs [SLOTS][16] out: a view's share of the second layer's sums, times 127 already taken out.
-extern "C" __global__ __launch_bounds__(FW * 32) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* gmen,
-                                                              const int* gkind, const uint4* lists, const uint4* w2f, uint4* cc, float2* zs) {
+extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* most,
+                                                              const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs) {
     int unit = blockIdx.x;
     if (unit >= ustart[BLOCKS]) return;
     int b = block_of(ustart, unit), king = KING_ROW(b) * 4;
     int tid = threadIdx.x, lane = tid & 31, q = lane >> 2, s = lane & 3;
-    int first = bg[b] + (unit - ustart[b]) * (2 * FW) + (tid >> 5), end = bg[b + 1];
-    float z[2][8];
+    int first = bg[b] + (unit - ustart[b]) * (4 * FW) + (tid >> 5), end = bg[b + 1];
+    const int many = sets[b];
+    u32* const w16 = (u32*)(shared4 + ROWS * 4);   // the dense rows' weights as the tensor cores want them, four words a thread for each set
+    float z[4][8];
 #pragma unroll
-    for (int k = 0; k < 2; ++k)
+    for (int k = 0; k < 4; ++k)
 #pragma unroll
         for (int i = 0; i < 8; ++i) z[k][i] = 0.f;
     const char* tile = (const char*)(shared4 + s);
@@ -185,8 +143,14 @@ extern "C" __global__ __launch_bounds__(FW * 32) void forward(const uint4* hi, c
         for (int i = tid; i < ROWS * 4; i += FW * 32) shared4[i] = src[i];
         if (tid < 4) shared4[tid] = make_uint4(0u, 0u, 0u, 0u);   // row 0, a pawn on the first rank, stands for "no man"
         __syncthreads();
+        for (int i = tid; i < many * 128; i += FW * 32) {   // set i / 128, thread i / 4 % 32, word j: lane 8 * (q / 2) + 2 * j + q % 2 of the rows 2s and 2s + 1 of the set
+            const int l = i >> 2, q1 = l >> 2 & 7, at = (q1 >> 1) * 4 + (i & 3), r = b * DENSE + (i >> 7) * 8 + (l & 3) * 2;
+            const u32 x = ((const u32*)shared4)[dense[r] * 16 + at], y = ((const u32*)shared4)[dense[r + 1] * 16 + at];
+            w16[i] = halves((float)(q1 & 1 ? high(x) : low(x)) * (1.f / 4096.f), (float)(q1 & 1 ? high(y) : low(y)) * (1.f / 4096.f));   // half of the weight, since a one is 2.0
+        }
+        __syncthreads();
 #pragma unroll
-        for (int k = 0; k < 2; ++k) {
+        for (int k = 0; k < 4; ++k) {
             int g = first + k * FW;
             if (g >= end) continue;
             size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
@@ -194,7 +158,7 @@ extern "C" __global__ __launch_bounds__(FW * 32) void forward(const uint4* hi, c
             a0.x += bw.x + 0x80008000u; a0.y += bw.y + 0x80008000u; a0.z += bw.z + 0x80008000u; a0.w += bw.w + 0x80008000u;
             uint4 a1 = a0;
             const uint4 *l0 = lists + v0 * 4, *l1 = lists + v1 * 4;
-            for (int j = 0, n = gmen[g] >> 1; j < n; j += 4) {
+            for (int j = 0, n = (most[g] + 1) >> 1; j < n; j += 4) {
                 uint4 o0 = l0[j >> 2], o1 = l1[j >> 2];
                 add_rows(a0, tile, o0.x);
                 add_rows(a1, tile, o1.x);
@@ -206,12 +170,26 @@ extern "C" __global__ __launch_bounds__(FW * 32) void forward(const uint4* hi, c
                 add4(a0, xr[((size_t)t * SLOTS + v0) * 4 + s]);
                 add4(a1, xr[((size_t)t * SLOTS + v1) * 4 + s]);
             }
+            float d[4][4];   // the dense rows' part: words 4s + j of view q, then of view q + 8
+#pragma unroll
+            for (int j = 0; j < 4; ++j) d[j][0] = d[j][1] = d[j][2] = d[j][3] = 0.f;
+            const u32 m0 = mask[v0 * 4 + s], m1 = mask[v1 * 4 + s];
+#pragma unroll
+            for (int i = 0; i < DENSE / 8; ++i) {
+                if (i >= many) break;
+                const uint4 w = ((const uint4*)w16)[i * 32 + lane];
+                const u32 x0 = two_of(m0, i), x1 = two_of(m1, i);
+                mma8(d[0][0], d[0][1], d[0][2], d[0][3], x0, x1, w.x);
+                mma8(d[1][0], d[1][1], d[1][2], d[1][3], x0, x1, w.y);
+                mma8(d[2][0], d[2][1], d[2][2], d[2][3], x0, x1, w.z);
+                mma8(d[3][0], d[3][1], d[3][2], d[3][3], x0, x1, w.w);
+            }
             u32 h0[4], h1[4];
             uint4 c;
-            c.x = activate(a0.x, a1.x, h0[0], h1[0]);
-            c.y = activate(a0.y, a1.y, h0[1], h1[1]);
-            c.z = activate(a0.z, a1.z, h0[2], h1[2]);
-            c.w = activate(a0.w, a1.w, h0[3], h1[3]);
+            c.x = activate(a0.x, a1.x, d[0], h0[0], h1[0]);
+            c.y = activate(a0.y, a1.y, d[1], h0[1], h1[1]);
+            c.z = activate(a0.z, a1.z, d[2], h0[2], h1[2]);
+            c.w = activate(a0.w, a1.w, d[3], h0[3], h1[3]);
             cc[(((size_t)t * (SLOTS / 16) + g) * 8 + q) * 4 + s] = c;
             const uint4* f = w2f + ((size_t)(gkind[g] * TILES + t) * 32 + lane) * 2;
             uint4 f0 = f[0], f1 = f[1];
@@ -225,7 +203,7 @@ extern "C" __global__ __launch_bounds__(FW * 32) void forward(const uint4* hi, c
         __syncthreads();
     }
 #pragma unroll
-    for (int k = 0; k < 2; ++k) {
+    for (int k = 0; k < 4; ++k) {
         int g = first + k * FW;
         if (g >= end) continue;
         size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
@@ -266,17 +244,34 @@ DEV void split(int wa, int wb, u32& hi, u32& lo) {   // two weights into the sum
     lo = ((u32)(wa - (ha << 16)) & 0xFFFFu) | (u32)(wb - (hb << 16)) << 16;
 }
 
-// Half of the rows have no view in a batch, and backward() leaves those alone, although their momentum would still move them. mark_rows() says which rows a batch uses, a bit each:
-// used [96][24], zero before. The view's own king is in no list, so a block that has views gets its row here.
-extern "C" __global__ __launch_bounds__(1024) void mark_rows(const int* bg, const u16* lists, u32* used) {
+// What the kernels need beside the lists. Half of the rows have no view in a batch, and backward() leaves those alone, although their momentum would still move them: used [96][24], zero
+// before, gets a bit for each row that a batch uses. The view's own king is in no list, so a block that has views gets its row here.
+// And the dense rows leave the lists, in place: dplace [96][768] is a row's number among its block's dense ones plus 1, or 0. mask [SLOTS][4]: dense row 8k + 2s + h is bit k + 16h of word s.
+// most, zero before: how many rows the longest list of a group still has. slot_view: -1 for a slot without a view, whose list is an old one.
+extern "C" __global__ __launch_bounds__(1024) void sort_out(const int* bg, const int* slot_view, const u8* dplace, u16* lists, u32* mask, u32* used, int* most) {
     __shared__ u32 bits[BLOCKS * 24];
     const int tid = threadIdx.x, slots = bg[BLOCKS] * 16;
     for (int i = tid; i < BLOCKS * 24; i += 1024) bits[i] = 0u;
     __syncthreads();
     for (int v = blockIdx.x * 1024 + tid; v < slots; v += gridDim.x * 1024) {
         const int b = block_of(bg, v >> 4);
-        const u16* l = lists + (size_t)v * 32;
-        for (int j = 0; j < 32 && l[j]; ++j) atomicOr(bits + b * 24 + (l[j] >> 11), 1u << ((l[j] >> 6) & 31));
+        u16* l = lists + (size_t)v * 32;
+        u32 m[4] = {0u, 0u, 0u, 0u};
+        int j = 0, n = 0;
+        for (; j < 32 && l[j]; ++j) {
+            const u32 o = l[j], row = o >> 6, d = dplace[b * ROWS + row];
+            atomicOr(bits + b * 24 + (row >> 5), 1u << (row & 31));
+            if (d) {
+                const u32 r = d - 1u, x = 1u << ((r >> 3) + (r & 1u) * 16u);
+#pragma unroll
+                for (u32 s = 0; s < 4; ++s) m[s] |= s == ((r >> 1) & 3u) ? x : 0u;
+            } else {
+                l[n++] = (u16)o;
+            }
+        }
+        for (int i = n; i < j; ++i) l[i] = 0;
+        ((uint4*)mask)[v] = make_uint4(m[0], m[1], m[2], m[3]);
+        if (slot_view[v] >= 0) atomicMax(most + (v >> 4), n);
     }
     __syncthreads();
     for (int i = tid; i < BLOCKS * 24; i += 1024)
@@ -343,22 +338,24 @@ DEV void put_w2(float* o, float* d, int q, int s) {   // one warp's share of a k
 }
 
 // Two lanes (2w and 2w + 1) of two views on their way back. x: the four roots' bytes as forward() left them. f: the second layer's weights of these lanes, z0 and z1: the
-// gradient at its outputs 0 to 7 and 8, all as the tensor cores want them, so that f * z times a root is the gradient in the lane's units over 8192. t0 and t1: the
-// same gradient turned round for the second layer's own weights, whose sums are d. a and b: the two views' words.
-DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b) {
+// gradient at its outputs 0 to 7 and 8, all as the tensor cores want them, so that f * z times a root is the gradient in the lane's units over 1024. t0 and t1: the
+// same gradient turned round for the second layer's own weights, whose sums are d. a and b: the two views' words. n0, n1: the same numbers as half floats, a lane's for both views.
+DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1) {
     const u32 y0 = (x & 0x00FF00FFu) | 0x64006400u, y1 = ((x >> 8) & 0x00FF00FFu) | 0x64006400u;   // 1024 + root, lane 2w of both views and lane 2w + 1
     const u32 k0 = add2(y0, 0xE400E400u), k1 = add2(y1, 0xE400E400u);
     const u32 s0 = mul2(k0, sub2_unit(0x64FF64FFu, y0)), s1 = mul2(k1, sub2_unit(0x64FF64FFu, y1));   // a lane at its limit, root 255, has no slope
     float e0 = 0.f, e1 = 0.f, e2 = 0.f, e3 = 0.f;
     mma8(e0, e1, e2, e3, f.x, f.y, z0);
     mma8(e0, e1, e2, e3, f.z, f.w, z1);
-    // rounded up or down at random: v + 6144 + u with u from 0 to 1 in steps of 1/2048, in units of 1/8192, is cut off at 8192 and rounded down
+    // rounded up or down at random: v + 512 + u with u from 0 to 1 in steps of 2^-14, in units of 1/1024, is cut off at 0 and 1024 and rounded down
     r = r * 1664525u + 1013904223u;
-    const float u0 = __uint_as_float(joined(r, 0x7E800u, 21)), u1 = __uint_as_float(((r >> 8) & 2047u) | 0x3F400000u);
-    const u32 v0 = __float_as_uint(add_down(fma_unit(e0, lower(s0), u0), 1024.f)), v1 = __float_as_uint(add_down(fma_unit(e1, upper(s0), u1), 1024.f));
-    const u32 v2 = __float_as_uint(add_down(fma_unit(e2, lower(s1), u0), 1024.f)), v3 = __float_as_uint(add_down(fma_unit(e3, upper(s1), u1), 1024.f));
-    a = (v2 << 16) + v0 - 0x5C801800u;   // both halves have 6144 too much, and the lower one a float's exponent
-    b = (v3 << 16) + v1 - 0x5C801800u;
+    const float u0 = __uint_as_float(joined(r, 0xFC00u, 18)), u1 = __uint_as_float(((r >> 4) & 16383u) | 0x3F000000u);
+    const u32 v0 = __float_as_uint(add_down(fma_unit(e0, lower(s0), u0), 8192.f)), v1 = __float_as_uint(add_down(fma_unit(e1, upper(s0), u1), 8192.f));
+    const u32 v2 = __float_as_uint(add_down(fma_unit(e2, lower(s1), u0), 8192.f)), v3 = __float_as_uint(add_down(fma_unit(e3, upper(s1), u1), 8192.f));
+    a = (v2 << 16) + v0 - 0x48000200u;   // both halves have 512 too much, and the lower one a float's exponent
+    b = (v3 << 16) + v1 - 0x48000200u;
+    n0 = add2((v1 << 16) + v0 + 0x1E006400u, 0xE600E600u);   // 1536 + n as the pattern of a half float, less 1536
+    n1 = add2((v3 << 16) + v2 + 0x1E006400u, 0xE600E600u);
     const u32 h0 = mul2(k0, k0), h1 = mul2(k1, k1);
     mma8(d[0], d[1], d[2], d[3], h0, h1, t0);
     mma8(d[4], d[5], d[6], d[7], h0, h1, t1);
@@ -377,8 +374,8 @@ DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's
 //   gzh [SLOTS][16] half floats: the gradient of the second layer's sums times a factor S. w2b [16][32][32][8]: its weights times what turns a lane's gradient into the lane's units,
 //   gain [1024]: a lane's unit. gx [GT][SLOTS][16] words out: gradients for the relation table. dw2 [16][1024][9] out, dbias [1024] out in units.
 // A warp takes a group, eight views at a time. A thread has four lanes of two of them, so a warp has two sets of 16 lanes and every product has lanes for its rows and views for its columns.
-extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* gmen, const int* gkind,
-                                                               const uint4* lists, const u32* cc, const u32* gzh, const uint4* w2b, const float* gain, u32* gx, float* dw2, int* dbias,
+extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* most, const int* gkind,
+                                                               const uint4* lists, const int* dense, const int* sets, const u32* mask, const u32* cc, const u32* gzh, const uint4* w2b, const float* gain, u32* gx, float* dw2, int* dbias,
                                                                const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed) {
     const int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31, king = KING_ROW(b);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3;
@@ -391,6 +388,13 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
     int kind = -1, moved = 0;
     u32 r = mixed((u32)seed * 0x9E3779B1u + (u32)(unit * (BW * 32) + tid)) | 1u;
     uint4 f0 = make_uint4(0u, 0u, 0u, 0u), f1 = f0;
+    const int many = sets[b];
+    const u32 half = q & 1 ? 0x7632u : 0x5410u;
+    float e[2][DENSE / 8][4];   // the dense rows' sums: the thread's two lanes of each half of the tile by the rows 2s and 2s + 1 of each set
+#pragma unroll
+    for (int k = 0; k < DENSE / 8; ++k)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) e[0][k][i] = e[1][k][i] = 0.f;
     float d[16];
 #pragma unroll
     for (int j = 0; j < 16; ++j) d[j] = 0.f;
@@ -409,7 +413,7 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
         }
         u32 kings0 = 0u, kings1 = 0u;   // the view's own king is in every view, so its row's sum is taken in registers
         for (int g = from + warp, to = imin(from + WIN, g1); g < to; g += BW) {
-            const int k1 = gkind[g], words = gmen[g] >> 1;
+            const int k1 = gkind[g], words = (most[g] + 1) >> 1;
             if (k1 != kind) {
                 if (kind >= 0) put_w2(room->w2 + ((kind >> 3) * 4 + (kind & 7) - low_bucket) * (32 * OUTS), d, q, s);
                 kind = k1;
@@ -420,14 +424,23 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
             const u32 *c = cc + ((size_t)t * (SLOTS / 16) + g) * 128 + s * 16 + q, *z = gzh + ((size_t)g * 16 + (q >> 1) + (q & 1) * 8) * 8 + s;
             const u16* zt = (const u16*)gzh + ((size_t)g * 16 + s) * 16 + q;
             const uint4* l = lists + ((size_t)g * 16 + s) * 4;
+            const u32* ms = mask + ((size_t)g * 16 + s) * 4 + (q >> 1);
             u32 first[4], second[4];   // a view's word for the half of a row that this thread adds to first, and its other one
 #pragma unroll
             for (int h = 0; h < 2; ++h) {   // the thread's own views are h * 4 + s and the one 8 places behind it
                 const u32 x0 = c[h * 64], x1 = c[h * 64 + 8], z0 = z[h * 32], z1 = z[h * 32 + 4];
                 const u32 t0 = zt[h * 64] | (u32)zt[h * 64 + 128] << 16, t1 = zt[h * 64 + 8] | (u32)zt[h * 64 + 136] << 16;
-                u32 a0, a1, e0, e1;
-                two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0);
-                two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1);
+                u32 a0, a1, e0, e1, n0, n1, n2, n3;
+                two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1);
+                two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1, n2, n3);
+                const u32 m = __byte_perm(ms[h * 16], ms[h * 16 + 32], half);   // row 8k + q of both views in the bits k of the two halves
+#pragma unroll
+                for (int k = 0; k < DENSE / 8; ++k) {
+                    if (k >= many) break;
+                    const u32 x = two_of(m, k);
+                    mma8(e[0][k][0], e[0][k][1], e[0][k][2], e[0][k][3], n0, n1, x);
+                    mma8(e[1][k][0], e[1][k][1], e[1][k][2], e[1][k][3], n2, n3, x);
+                }
                 kings0 += a0 + e0;
                 kings1 += a1 + e1;
                 if (t < GT) {
@@ -459,6 +472,18 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
         }
         atomicAdd(room->sum + king * 16 + q, kings0);
         atomicAdd(room->sum + king * 16 + 8 + q, kings1);
+#pragma unroll
+        for (int k = 0; k < DENSE / 8; ++k) {   // a one was 2.0, so the sums are twice what they should be
+            if (k >= many) break;
+            const int *at = dense + b * DENSE + k * 8 + 2 * s, r0 = at[0] * 16 + q, r1 = at[1] * 16 + q;
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                float* x = e[i][k];
+                atomicAdd(room->sum + r0 + i * 8, word((int)(x[0] * 0.5f), (int)(x[2] * 0.5f)));
+                atomicAdd(room->sum + r1 + i * 8, word((int)(x[1] * 0.5f), (int)(x[3] * 0.5f)));
+                x[0] = x[1] = x[2] = x[3] = 0.f;
+            }
+        }
         __syncthreads();
     }
     if (kind >= 0) put_w2(room->w2 + ((kind >> 3) * 4 + (kind & 7) - low_bucket) * (32 * OUTS), d, q, s);
