@@ -21,6 +21,7 @@ SOURCE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rows.h")
 CAP = 96   # places for a view's relation rows, 67 are the most seen so far
 ATTACKS, PAIRS, COARSE_SHAPES, PASSED_ONE_SIDE = 54472, 1488, 1296, 5184
 FIRST_SHAPE = ATTACKS + PAIRS
+FAMILIES = {"attacks": (0, ATTACKS), "pairs": (ATTACKS, FIRST_SHAPE)}   # rows of the relation table by what they tell
 
 PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = range(6)
 DIAGONALS, STRAIGHTS = ((1, 1), (-1, 1), (-1, -1), (1, -1)), ((1, 0), (0, 1), (-1, 0), (0, -1))   # steps in files and ranks

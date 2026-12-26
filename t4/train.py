@@ -2,9 +2,13 @@
 trains until its time is up, saves and starts the next one. The last one writes the engine's file and puts it there too.
 
     python t4/train.py t4/runs/V2.json --data FOLDER [--work DIR] [--minutes M]        FOLDER holds the held-out sets, M minutes of training end this job, else its time does
+    python t4/train.py t4/runs/lane2.txt --data FOLDER                                  the first run of a list that is not over
     python t4/train.py t4/runs/V2.json --data FOLDER --minutes 4 --steps 300 --save-now
 
-The second line tries everything once under the name V2-test: it begins from the network, trains a whole short run, saves, loads the state into a second trainer, compares both, writes the
+A list, a lane, has the name of a run on each line. Every job of it takes the first one that is not over, and the last job of a run starts the next, until all are over. So a card works through its
+lane by itself, and a line that is added while it does is taken up by a later job. A run whose losses go astray counts as over, with a note in the store in place of its network.
+
+The third line tries everything once under the name V2-test: it begins from the network, trains a whole short run, saves, loads the state into a second trainer, compares both, writes the
 engine's file and reads it back. It starts no other job.
 
 A run whose file says `engine` true is a finishing run (step.py has more on that). The engine reads the network in whole numbers and rounds after every layer. Such a run computes just
@@ -17,11 +21,12 @@ source's share of the weight over its share of the rows, a game's record also 1 
 checks weigh nothing and are left out by the feeder.
 
 What a run file says beside the recipe: `start` is a network file, `over` being the size of its values over those that it had in training, or {"run": NAME}, the end of another run out
-of the store. As long as that one is not over, this one does nothing. `then` names the run that this one's last job starts, by the script t4/ci/NAME.sh, or is null.
-`go_on` false lets the chain end, a job that finds it does nothing. ring: places on the card for a source's records, draws: how often one is drawn before
-another takes its place, fill: the part of every ring that has to be full before the first step. choose: steps between two looks for the most used relation rows. look: steps between two
+of the store. As long as that one is not over, this one does nothing. `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the
+network does without, `small` a form of the small layers for experiments, see step.py. `go_on` false lets the chain end, a job that finds it does nothing. ring: places on the card for
+a source's records, draws: how often one is drawn before another takes its place, fill: the part of every ring that has to be full before the first step. choose: steps between two looks for the most used relation rows. look: steps between two
 readings of the held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves."""
 import argparse
+import glob
 import json
 import math
 import os
@@ -46,7 +51,8 @@ from step import BETAS, EPS, Step
 HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
-REST = ("what", "go_on", "engine", "then", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
+REST = ("what", "go_on", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
+MAY = ("without", "small")
 
 
 class Broken(Exception):
@@ -63,22 +69,29 @@ def file_of(name):
     return os.path.join(HERE, "runs", f"{name}.json")
 
 
-def script_of(name):
-    """What a job has to run, from the repository's folder"""
-    return f"t4/ci/{name}.sh"
+def next_in(lane):
+    """The file of the first run in a list that is not over, or None"""
+    with open(lane, encoding="utf-8") as f:
+        names = [line.split("#")[0].strip() for line in f]
+    return next((file_of(name) for name in names if name and not store.steps(f"{name}-net")), None)
 
 
 def read_run(path):
     with open(path, encoding="utf-8") as f:
         run = json.load(f)
-    odd = sorted(set(run) ^ {*RECIPE, *REST})
+    if "like" in run:
+        run = {**read_run(file_of(run.pop("like"))), **run}
+    odd = sorted((set(run) ^ {*RECIPE, *REST}) - {*MAY})
     if odd:
         raise SystemExit(f"{path}: {', '.join(odd)}: missing, or not known")
     if run["eps"] != EPS or tuple(run["betas"]) != BETAS:
         raise SystemExit(f"{path}: the kernels are made for eps {EPS} and betas {BETAS}")
-    if run["then"] and not (os.path.exists(file_of(run["then"])) and os.path.exists(os.path.join(os.path.dirname(HERE), script_of(run["then"])))):
-        raise SystemExit(f"{path}: {run['then']} is to follow, and it needs {file_of(run['then'])} and {script_of(run['then'])}")   # better now than after the last step
     return run
+
+
+def awaited(name):
+    """Whether another run begins at this one's end. The last state of a run is saved for that alone"""
+    return any(read_run(path)["start"].get("run") == name for path in glob.glob(file_of("*")))
 
 
 def shares(run):
@@ -89,7 +102,7 @@ def shares(run):
 
 def recipe(run):
     """What makes a run the one it is: a state that was saved under another recipe is refused"""
-    return {**{k: run[k] for k in RECIPE}, **({"engine": True} if run["engine"] else {}), "sources": {kind: list(s) for kind, s in shares(run).items()}}
+    return {**{k: run[k] for k in RECIPE}, **{k: run[k] for k in ("engine", *MAY) if run.get(k)}, "sources": {kind: list(s) for kind, s in shares(run).items()}}
 
 
 def base(run, folder):
@@ -138,10 +151,7 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        if run["engine"]:
-            S = Step(self.net, run["positions"], engine=True)
-        else:
-            S = Step(self.net, run["positions"])
+        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"))
         S.schedule(run["lr"], self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done)
         S.choose(self.sets["TREE"][:run["positions"]])
         return S
@@ -282,21 +292,34 @@ class Job:
             if self.trouble:
                 raise RuntimeError(f"step {step:,} is not saved, so no other job is started: {self.trouble}") from self.trouble
 
-    def next_job(self, name):
-        """A job that goes on with this run, or that begins the one after it"""
+    def next_job(self):
+        """A job that goes on with this run or with its lane"""
         if not store.TOKEN or not os.environ.get("RUN"):
             say("this is no job of GitLab, so none follows")
             return
-        ahead = [step for step, _ in store.steps(name) if name != self.name or step > self.S.done]
+        ahead = [step for step, _ in store.steps(self.name) if step > self.S.done]
         if ahead:
-            say(f"another job of {name} has saved step {ahead[0]:,} already, so this one starts none")
+            say(f"another job has saved step {ahead[0]:,} already, so this one starts none")
             return
-        store.next_job(run=os.environ["RUN"] if name == self.name else script_of(name), ref=os.environ["REF"])
+        store.next_job(run=os.environ["RUN"], ref=os.environ["REF"])
+
+    def note(self, name, text):
+        """A short text in the place of the run's network, which also says that the run is over"""
+        with open(self.path(name), "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+        if store.TOKEN:
+            store.put(f"{self.name}-net", self.S.done, name, self.path(name))
 
     def finish(self):
         """The engine's file of the weights as they are, its values' size left as trained, and its held-out losses by the engine's own arithmetic. Both go into the store.
         Gives the losses as trained and the file's"""
         S, path, trained, engine, apart = self.S, self.path(f"{self.name}.nnue"), {}, {}, {}
+        if self.run.get("small"):   # the engine cannot read these small layers yet
+            trained = {tag: heldout.measure(rec, S.values(rec)) for tag, rec in self.sets.items()}
+            text = "\n".join([f"{self.name}, {S.done:,} steps", *(heldout.text(f"{tag} as trained", r) for tag, r in trained.items())])
+            print(text, flush=True)
+            self.note("heldout.txt", text)
+            return trained, trained
         clipped = files.write(path, network(self.net, *S.tables(), S.tail.state()))
         E = Reference(files.read(path), rows=S.rows)
         for tag, rec in self.sets.items():
@@ -306,11 +329,9 @@ class Job:
                  *(heldout.text(f"{tag} the file", r) for tag, r in engine.items()),
                  "the largest distance between a trainer's value and the file's, in centipawns: " + ", ".join(f"{tag} {x:.3g}" for tag, x in apart.items())]
         print("\n".join(lines), flush=True)
-        with open(self.path("heldout.txt"), "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
         if store.TOKEN:
             store.put(f"{self.name}-net", S.done, f"{self.name}.nnue", path)
-            store.put(f"{self.name}-net", S.done, "heldout.txt", self.path("heldout.txt"))
+        self.note("heldout.txt", "\n".join(lines))
         return trained, engine
 
     def close(self):
@@ -400,7 +421,13 @@ def main():
     a.add_argument("--steps", type=int)
     a.add_argument("--save-now", action="store_true")
     a = a.parse_args()
-    run, test = read_run(a.run), a.save_now
+    path, lane = a.run, a.run.endswith(".txt")
+    if lane:
+        path = next_in(a.run)
+        if not path:
+            say(f"every run of {a.run} is over")
+            return 0
+    run, test = read_run(path), a.save_now
     if a.steps and not test:
         raise SystemExit("--steps makes another run out of this one, so it goes with --save-now alone")
     if test:
@@ -408,7 +435,7 @@ def main():
         for s in run["sources"].values():
             s["ring"] //= 10
     elif not run["go_on"]:
-        say(f"{run['name']} rests: go_on is false in {a.run}")
+        say(f"{run['name']} rests: go_on is false in {path}")
         return 0
     say(f"{time.strftime('%Y-%m-%d', time.gmtime())}, {run['name']}: {run['what']}")
     say(f"{torch.cuda.get_device_name(0)}, PyTorch {torch.__version__}, {os.cpu_count()} processors. This job began {(START - store.began()) / 60:.1f} minutes ago")
@@ -427,10 +454,18 @@ def main():
             return 0
     if done < job.steps:
         job.start_feeding(done)
-    job.begin(done, other)
-    if done < job.steps:
-        job.S.timer.on = test
-        job.train()
+    try:
+        job.begin(done, other)
+        if done < job.steps:
+            job.S.timer.on = test
+            job.train()
+    except Broken as e:
+        if not lane:
+            raise
+        say(f"THE RUN ENDS: {e}. This state is not saved")
+        job.note("broken.txt", str(e))
+        job.next_job()
+        return 1
     if test:
         parts = job.S.timer.report()
         job.S.timer.on = False
@@ -440,15 +475,13 @@ def main():
         say(f"{torch.cuda.max_memory_allocated() / 1e9:.1f} GB of the card at most, {(time.time() - START) / 60:.1f} minutes")
         say("TRAIN_TEST FAILED: " + "; ".join(bad) if bad else "TRAIN_TEST PASSED")
         return int(bool(bad))
-    if done < job.steps:
+    if done < job.steps and (job.S.done < job.steps or awaited(job.name)):
         job.keep(wait=True)
-    if job.S.done < job.steps:
-        job.next_job(job.name)
-    else:
+    if job.S.done == job.steps:
         job.finish()
         say(f"{job.name} is over after {job.steps:,} steps")
-        if run["then"]:
-            job.next_job(run["then"])
+    if job.S.done < job.steps or (lane and next_in(a.run)):
+        job.next_job()
     job.close()
     return 0
 

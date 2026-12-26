@@ -3,7 +3,6 @@
   "what": "20,000 steps that fit V2's end to the engine's whole numbers. Both tables stand still, the small layers and the first layer's bias train with all of the engine's rounding, on V2's mix of positions",
   "go_on": true,
   "engine": true,
-  "then": null,
 
   "steps": 20000,
   "positions": 131072,

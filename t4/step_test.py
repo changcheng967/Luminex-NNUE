@@ -11,6 +11,8 @@ import net as files   # noqa: E402
 import sample   # noqa: E402
 from board import BLOCKS, LANES, ROWS   # noqa: E402
 from ref import Reference   # noqa: E402
+from rows import FAMILIES   # noqa: E402
+from smalls import FORMS   # noqa: E402
 from step import BETAS, EPS, Step   # noqa: E402
 
 bad = []
@@ -85,6 +87,27 @@ check("the table's gradient", near(mo, m) < 0.08 and float((G != 0).float().mean
 big = G.abs() > 2e-6
 check("the table's step", near(moved[big], step[big]) < 0.03 and int(big.sum()) > 10000, f"{near(moved[big], step[big]):.1e} for the {int(big.sum())} largest gradients")
 
+# the forms of smalls.py begin where the network stands, and what they share with it has the same gradient
+wn, kn = S.shares(few, w)
+S.load_net(net)
+_, o, (gz, value, l1, l2, small) = S.forward(few, w)
+for form in FORMS:
+    gz2, value2, m1, m2, small2 = Step(net, 1024, small=form).tail.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn)
+    if small2["b3"].shape[1] == 64:   # what a unit's two sums learn is together what its one sum learns
+        small2.update({k: small2[k][:, :32] + small2[k][:, 32:] for k in ("W3", "b3")})
+    small2["W3"] = small2["W3"][:, :, :8]
+    off, same = float((value2 - value).abs().mean()), max(near(gz2, gz), *(near(small2[k], small[k]) for k in small))
+    check(f"small layers, {form}", off < (1e-3 if form == "sides" else 5) and same < (1e-4 if form == "sides" else 0.2) and abs(float(m2.sum() / l2.sum()) - 1) < 1e-5,
+          f"values {off:.2e} centipawns from today's form, gradients {same:.1e}")
+
+P = files.read(files.fetch("/tmp/net"))   # a network without a family of rows is the one whose rows are nought
+P.rel[slice(*FAMILIES["pairs"])] = 0
+P = files.scale(P, 1 / 0.9685)
+a, b = Step(net, N, without=["pairs"]).values(few), Step(P, N).values(few)
+check("a family left out", float((a - b).abs().max()) < 1e-3 and float((a - S.values(few)).abs().mean()) > 0.5, f"{float((a - b).abs().max()):.1e} centipawns from the network whose rows are nought, "
+      f"{float((a - S.values(few)).abs().mean()):.1f} from the whole one")
+del P, a, b
+
 batch = sample.batch(N)
 S = Step(net, N)
 S.choose(batch)
@@ -98,6 +121,16 @@ for i in range(264):   # from step 200 on the rows that a batch does not use wai
         print(f"step {i}: loss {float(l):.6f}")
 t = S.timer.report()
 print("milliseconds on a training batch: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
+for form in FORMS:
+    S = Step(net, N, small=form)
+    S.choose(batch)
+    S.schedule(lr=1e-5, steps=100000)
+    for i in range(24):
+        S.timer.on = i >= 4
+        with S.timer("a step"):
+            S.train(batch, one)
+    t = S.timer.report()
+    print(f"with the small layers' form {form}: tail {t['tail']:.2f} ms, {1000 / t['a step']:.1f} steps a second")
 print("memory at most", torch.cuda.max_memory_allocated() // 2 ** 20, "MiB")
 print("ALL CHECKS PASS" if not bad else "FAILED: " + ", ".join(bad), flush=True)
 sys.exit(bool(bad))

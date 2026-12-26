@@ -6,7 +6,10 @@
 
 Step(net, 131072, engine=True) is for the end of a run, when the network is fitted to the engine's whole numbers. The forward pass is the engine's own arithmetic then, to the last bit, on
 the numbers that net.write() puts into the file. Both tables are rounded once and stand still, and the small layers and the first layer's bias learn to live with all the rounding: their
-gradients pass it as if it were not there."""
+gradients pass it as if it were not there.
+
+Step(net, 131072, without=("pairs",)) leaves families of relation rows out, by their names in rows.FAMILIES: no view has them and their weights are nought. small names a form of the small layers
+that smalls.py knows, for experiments: such a network has no file for the engine yet."""
 import math
 import os
 
@@ -18,7 +21,8 @@ from lists import Lists
 from net import rounded
 from pairs import ROWS as NREL
 from pairs import USES, Pairs
-from rows import SOURCE, Rows
+from rows import FAMILIES, SOURCE, Rows
+from smalls import Small
 from tail import Tail, whole
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,14 +50,16 @@ def both_tables(hi, lo, rhi, rlo):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None):
         self.N, self.dev, self.timer, self.engine = positions, dev, Timer(), engine
         self.timer.on = False
         rows = Rows(net.pawn, net.baln, dev)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board, self.tail = Board(positions, dev, out=0, options=STILL) if engine else Board(positions, dev), Tail(dev, steps127, engine)
+        self.board, self.tail = Board(positions, dev, out=0, options=STILL) if engine else Board(positions, dev), Small(small, dev) if small else Tail(dev, steps127, engine)
         S = self.board.slots
         self.rows, self.lists, self.relation = rows, Lists(rows, S), Pairs(S, self.timer, options=STILL if engine else ())
+        self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
+        self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind = 0, True, False
         self.load_net(net)
 
@@ -68,7 +74,7 @@ class Step:
         for part in (self.board.mo, self.board.ve, self.board.mx, self.board.last):
             part.zero_()
         self.behind = False
-        self.relation.load(fine(net.rel.to(self.dev), 16 * 65536))   # the file's step is 1/128
+        self.relation.load(fine(net.rel.to(self.dev), 16 * 65536).index_fill(0, self.lists.none, 0))   # the file's step is 1/128
         bias = net.bias.to(self.dev)
         self.tail.load(dict(W2=net.W2, b2=net.b2, W3=net.W3, b3=net.b3, Wo=net.Wo, bo=net.bo, draw=net.Wd, draw_b=net.bd, draw_p=net.pd, bias=bias.float() / (1.0 if bias.is_floating_point() else 2048.0)))
         self.refresh()

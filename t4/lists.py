@@ -2,6 +2,7 @@
 
     L = Lists(rows, slots)          rows.Rows of the network, the board's number of places for views
     L.arrange(place, mid)           int32 [NREL] and a number, place and mid of pairs.Pairs: where each relation row lies in the table. Again after every new order
+    L.none = rows                   int64: rows that no view has from the next arrange() on
     L(rec, view_slot)               fills L.lists int16 [slots, 32], L.uses int16 [slots, 96] and L.counts int32 [slots], see lists.h. Nothing waits for the card"""
 import os
 
@@ -131,13 +132,14 @@ class Lists:
         self.k = self.mod.kernel("make_lists", carveout="shared")
         zero = lambda t, *s: torch.zeros(s, dtype=t, device=dev)   # noqa: E731
         self.lists, self.uses, self.counts = zero(torch.int16, slots, 32), zero(torch.int16, slots, USES), zero(torch.int32, slots)
+        self.none = zero(torch.int64, 0)
         self.arrange(torch.arange(1, NREL + 1, dtype=torch.int32, device=dev))
 
     def arrange(self, place, mid=MID):
         p = torch.cat((place.int(), place.new_zeros(1).int()))   # the last one for no row
         part = torch.where(p < HOT, p & 1, torch.where(p < mid, 2, 3))
         code = torch.where(p < 65536, torch.where(p < HOT, p << 6, p) | part << 19 | 1 << 22, p - 65536 | 1 << 21).int()
-        code[-1] = 0
+        code[-1] = code[self.none] = 0
         self.codes = code[self.row].contiguous()
         self.book[:, 1] = self.book_hi | code[self.book_row] << 8
 

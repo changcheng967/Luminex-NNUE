@@ -1,0 +1,8 @@
+{
+  "like": "K0",
+  "name": "P0",
+  "what": "K0 without the rows for pairs of pawns in contact. The pawn shapes hold the exact pawns of three neighbouring files, so every such pair as well",
+  "without": [
+    "pairs"
+  ]
+}

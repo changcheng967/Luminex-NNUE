@@ -1,0 +1,6 @@
+# what the second card works through, one run a line. Short runs that ask one thing each, all against K0
+K0
+P0
+T1
+T2
+T3
