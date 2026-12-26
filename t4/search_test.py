@@ -31,7 +31,7 @@ def run(lines, visits, trees=64, length=40, begin=0, value=lambda mask: np.zeros
         legal = s.move[:n] >= 0
         s.p[:n] = legal / legal.sum(1, keepdims=True)
         s.tell()
-    return [dict(zip(search.HEAD, x.split("\t"))) for x in s.lines().splitlines()]
+    return sorted((dict(zip(search.HEAD, x.split("\t"))) for x in s.lines().splitlines()), key=lambda x: (int(x["game"]), int(x["ply"])))
 
 
 def men(mask):
@@ -56,7 +56,7 @@ a = run(["r1b1kbnr/pppp1ppp/2n5/4p1q1/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 1"],
 check(a[0]["best"] == "f3g5", f"a queen for nothing: {a[0]['best']} with {a[0]['best_share']}")
 game = START + "\te2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 e8g8 c2c3 d7d5 e4d5 f6d5 f3e5 c6e5 e1e5 c7c6"
 a = run([game], 100, trees=4, length=8)
-check([int(x["ply"]) for x in sorted(a, key=lambda x: int(x["ply"]))] == list(range(23)), f"{len(a)} positions of a game of 22 plies, each once")
+check([int(x["ply"]) for x in a] == list(range(23)), f"{len(a)} positions of a game of 22 plies, each once")
 check(all(int(x["visits"]) >= 100 for x in a), "each has its visits")
 real = {int(x["ply"]): x["played"] for x in a}
 check(all(real[k] == m for k, m in enumerate(game.split("\t")[1].split())) and real[22] == "-", "and the game's own move")

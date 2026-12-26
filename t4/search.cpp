@@ -394,7 +394,7 @@ void report(Search& S, const Tree& t)
         line_of += (far ? " " : "") + text_of(t.edge[size_t(best)].move);
         k = t.edge[size_t(best)].child;
     }
-    S.out += "\t" + (line_of.empty() ? "-" : line_of) + "\n";
+    S.out += "\t" + (line_of.empty() ? "-" : line_of) + "\t" + fen_of(r.b) + "\n";
 }
 
 // Goes on to the next position of the stretch with what stands below the game's move, or to another stretch. False: nothing is left

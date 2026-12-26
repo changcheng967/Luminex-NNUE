@@ -1,11 +1,11 @@
 """Leela's search over all positions of whole games: what each of them was worth, which move was the best one and what the move was worth that was played.
 
-    python t4/search.py [--visits 400] [--trees 512] [--length 40] [--begin 0] [--minutes 165] [--package ask]
+    python t4/search.py [--visits 400] [--trees 256] [--length 12] [--begin 0] [--minutes 165] [--package ask]
 
 The games come from the store, package `ask`, file games.tsv.gz: a line with the names of the columns, of which `start` (a FEN) and `moves` (as UCI writes them) are read. The answers go into the
 package `answers`, file answers.tsv.gz, with the columns of HEAD: game (its line, from 0 on), ply (0 is the start), side to move, visits, W, D and L for the side to move after the search, the
 same three as the network gives them at one look, then for the best move, the second one and the one that was played: the move, its visits, its share of them, W, D and L for the side
-that makes it, and its chance by the network alone. At last the main line. nan stands where a move got no visit.
+that makes it, and its chance by the network alone. At last the main line and the position. nan stands where a move got no visit.
 
 The tree is search.cpp's. Each position is seen with the game's moves before it. Two groups of trees take turns, so the card never waits for the processor."""
 import argparse
@@ -22,7 +22,7 @@ import numpy as np
 import feed
 import store
 
-HEAD = "game ply side visits W D L look_W look_D look_L".split() + [f"{a}{b}" for a in ("best", "second", "played") for b in ("", "_visits", "_share", "_W", "_D", "_L", "_chance")] + ["line"]
+HEAD = "game ply side visits W D L look_W look_D look_L".split() + [f"{a}{b}" for a in ("best", "second", "played") for b in ("", "_visits", "_share", "_W", "_D", "_L", "_chance")] + ["line", "fen"]
 SOFT = 1.359   # the policy's temperature
 
 _LIB = None
@@ -131,7 +131,7 @@ def search(lines, judge, visits, trees, length, begin, until, tell=30):
 def main():
     import leela
     a = argparse.ArgumentParser()
-    for name, x in (("visits", 400), ("trees", 512), ("length", 40), ("begin", 0), ("minutes", 165)):
+    for name, x in (("visits", 400), ("trees", 256), ("length", 12), ("begin", 0), ("minutes", 165)):
         a.add_argument("--" + name, type=int, default=x)
     a.add_argument("--package", default="ask")
     a = a.parse_args()
