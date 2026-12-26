@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-# The next job of the runs in t4/runs/lane2.txt
+# One job of the runs in t4/runs/lane2.txt
 exec bash t4/ci/train.sh lane2
