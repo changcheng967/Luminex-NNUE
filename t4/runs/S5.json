@@ -1,0 +1,9 @@
+{
+  "like": "K0",
+  "name": "S5",
+  "what": "K0 whose positions after a random move are all one quiet move off our own games",
+  "random": 0,
+  "more": [
+    "step"
+  ]
+}

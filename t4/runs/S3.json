@@ -1,0 +1,38 @@
+{
+  "like": "K0",
+  "name": "S3",
+  "what": "K0 with half of its searched positions out of our own engine's searches in place of Stockfish's",
+  "more": [
+    "tree"
+  ],
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0319,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0131,
+      "weight": 0.005,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.135,
+      "weight": 0.045,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

@@ -9,6 +9,9 @@ and d drawn, for the side to move. best is the place in `moves` of the move that
 The network is BT4-1024x15x32h-swa-6147500 of the Leela Chess Zero project, which gives it to everybody under the Open Database License. How a position becomes its input and how its layers
 follow each other is written after lc0 v0.32.1 (src/neural/encoder.cc, src/neural/onnx/converter.cc). leela_test.py compares what comes out with lc0's own values.
 
+The project's smaller networks, taught by its large ones, have an older form: a square is told by what a queen or a knight could reach from it, and there is no layer for the whole board before the first
+round of attention. Judge reads both forms. teachers.py says how far they are from BT4 and how much faster.
+
 A position comes alone, without the moves before it, as lc0 takes one from a FEN: the seven boards that the input wants besides are the same one again. search.cpp writes them as they were."""
 import gzip
 import hashlib
@@ -25,35 +28,48 @@ import torch
 import torch.nn.functional as F
 
 NAME = "BT4-1024x15x32h-swa-6147500.pb.gz"
-URL = "https://storage.lczero.org/files/networks-contrib/big-transformers/" + NAME
-SIZE, SHA256 = 335897546, "66e6c1b5"
-EPS = 1e-3   # of all norms
+FROM = "https://storage.lczero.org/files/networks-contrib/"
+NETS = {NAME: (FROM + "big-transformers/" + NAME, 335897546, "66e6c1b5"),   # address, bytes, how its sum begins
+        "t3-512x15x16h-distill-swa-2767500.pb.gz": (FROM + "t3-512x15x16h-distill-swa-2767500.pb.gz", 153072487, ""),
+        "t1-256x10-distilled-swa-2432500.pb.gz": (FROM + "t1-256x10-distilled-swa-2432500.pb.gz", 37118673, "")}
+EPS = 1e-3   # of the norms in BT4, and of those that shape the attention in all networks. The other ones of the older form have a millionth
+ACT = {0: F.relu, 1: F.mish}, {1: F.mish, 2: F.relu, 7: F.silu, 8: lambda x: F.relu(x).square()}   # the format's numbers for the usual activation, and for one that is named
 # what a man's four bits stand for: twice the type and 1 for Black, but 12 is a pawn after its double step, 13 and 14 are rooks of White and Black that may castle and 15 is Black's king with
 # Black to move. Here 0 to 5 are White's pawn, knight, bishop, rook, queen and king, 6 to 11 Black's, 12 nobody
 START = "ffff00000000ffff2d844ad200000000111111113e955be3"   # the usual start of a game as a row has it
 MAN = [0, 6, 1, 7, 2, 8, 3, 9, 4, 10, 5, 11, 0, 3, 9, 11, 12]
 
 
-def fetch(folder):
-    """The network's file, from the project's own store"""
-    path = os.path.join(folder, NAME)
+def fetch(folder, name=NAME):
+    """A network's file, from the project's own store"""
+    path, (url, size, begins) = os.path.join(folder, name), NETS[name]
     for k in range(5):
         try:
             if not os.path.exists(path):
-                q = urllib.request.Request(URL, headers={"User-Agent": "binpack-feed/1"})   # the store turns Python's own name away
+                q = urllib.request.Request(url, headers={"User-Agent": "binpack-feed/1"})   # the store turns Python's own name away
                 with urllib.request.urlopen(q, timeout=120) as r, open(path + ".part", "wb") as f:
                     shutil.copyfileobj(r, f, 1 << 22)
                 os.replace(path + ".part", path)
             with open(path, "rb") as f:
                 got = hashlib.file_digest(f, "sha256").hexdigest()
-            if os.path.getsize(path) == SIZE and got.startswith(SHA256):
+            if os.path.getsize(path) == size and got.startswith(begins):
+                if not begins:
+                    print(f"[leela] {name} has the sum {got}", flush=True)
                 return path
             os.remove(path)
             print(f"[leela] a file with the sum {got[:16]} came, not the known one", flush=True)
         except OSError as e:
             print(f"[leela] {type(e).__name__} {str(e)[:80]}, again in {5 * 2 ** k} s", flush=True)
         time.sleep(5 * 2 ** k)
-    raise RuntimeError(f"{NAME} did not come")
+    raise RuntimeError(f"{name} did not come")
+
+
+def reach():
+    """How the older form tells one square from another: -1 for itself, 1 for those that a queen or a knight could reach from it on an empty board. (64, 64)"""
+    a = torch.arange(64)
+    x, y = ((a & 7)[:, None] - (a & 7)[None]).abs(), ((a >> 3)[:, None] - (a >> 3)[None]).abs()
+    out = ((x == 0) | (y == 0) | (x == y) | (x * y == 2)).float()
+    return out - 2 * torch.eye(64)
 
 
 def varint(b, at):
@@ -123,12 +139,12 @@ def unpacked(mask, clock, kind):
     return x
 
 
-def norm(x, by):
-    return F.layer_norm(x, x.shape[-1:], *by, EPS)
+def norm(x, by, eps=EPS):
+    return F.layer_norm(x, x.shape[-1:], *by, eps)
 
 
-def wide(x, by):
-    return F.linear(F.mish(F.linear(x, *by[0])), *by[1])
+def wide(x, by, act=F.mish):
+    return F.linear(act(F.linear(x, *by[0])), *by[1])
 
 
 class Judge:
@@ -151,15 +167,20 @@ class Judge:
             bias = get(m, n + 1)
             return self.put(get(m, n).view(len(bias), -1).squeeze(1)), self.put(bias)
 
-        w = inside(message(b, 0, len(b)), 10)
-        if 37 not in w or 44 not in w or 45 not in w:
-            raise ValueError(f"not a network of BT4's form, it has the fields {sorted(w)}")
-        self.place, self.embed, self.embed_norm, self.embed_norm2 = pair(w, 37), pair(w, 25), pair(w, 39), pair(w, 42)
+        net = message(b, 0, len(b))
+        w, form = inside(net, 10), {k: v[0] for k, v in inside(net, 4, 2).items()}
+        new = form.get(10) == 2   # with a layer for the whole board
+        if form.get(1) != 1 or form.get(3) not in (6, 7) or form.get(4) != 3 or form.get(5) != 2 or form.get(10) not in (1, 2) or 27 not in w or 1 in w:
+            raise ValueError(f"not a network of a known form: {form}, with the fields {sorted(w)}")
+        usual = ACT[0][form.get(7, 0)]
+        self.act, self.act_small, self.act_wide = usual, ACT[1].get(form.get(8, 0), usual), ACT[1].get(form.get(9, 0), usual)
+        self.eps, self.embed, self.heads = EPS if new else 1e-6, pair(w, 25), w[28][0]
+        self.place, self.reach = pair(w, 37) if new else None, None if new else self.put(reach())
         size = len(self.embed[1])
         self.times, self.plus = (self.put(get(w, n).view(size, 64).T) for n in (33, 34))
-        ffn = inside(w, 41)
-        self.embed_wide = pair(ffn, 1), pair(ffn, 3)
-        self.heads = w[28][0]
+        if new:
+            ffn = inside(w, 41)
+            self.embed_norm, self.embed_wide, self.embed_norm2 = pair(w, 39), (pair(ffn, 1), pair(ffn, 3)), pair(w, 42)
         self.squares = self.put(get(w, 35).view(4096, -1))
         self.layers = []
         for place in w[27]:
@@ -170,11 +191,15 @@ class Judge:
                 qkv=(torch.cat([q[0], k[0], v[0]]), torch.cat([q[1], k[1], v[1]])), out=pair(a, 7), norm1=pair(e, 2), wide=(pair(ffn, 1), pair(ffn, 3)), norm2=pair(e, 5),
                 small=self.put(get(s, 1).view(-1, size)), s1=pair(s, 2), s1_norm=pair(s, 4), s2=pair(s, 6), s2_norm=pair(s, 8)))
         self.alpha = (2 * len(self.layers)) ** -0.25
-        v = inside(w, 44, 1)   # the head that learned who wins
-        self.value = pair(v, 1), pair(v, 3), pair(v, 5)
-        heads = inside(w, 45)
-        p = inside(heads, 3)
-        self.policy, self.promote = (pair(heads if 1 in heads else p, 1), pair(p, 3), pair(p, 5)), self.put(get(p, 7).view(4, -1))
+        if 44 in w:
+            v = inside(w, 44, 1)   # the head that learned who wins
+            self.value = pair(v, 1), pair(v, 3), pair(v, 5)
+            heads = inside(w, 45)
+            p = inside(heads, 3)
+            self.policy, self.promote = (pair(heads if 1 in heads else p, 1), pair(p, 3), pair(p, 5)), self.put(get(p, 7).view(4, -1))
+        else:   # one head of each kind
+            self.value = pair(w, 29), pair(w, 7), pair(w, 9)
+            self.policy, self.promote = (pair(w, 4), pair(w, 17), pair(w, 19)), self.put(get(w, 22).view(4, -1))
         self.run = torch.compile(self.body) if fuse else self.body
 
     def put(self, x):
@@ -183,29 +208,32 @@ class Judge:
     def body(self, x):
         """The state of the 64 squares behind the last layer"""
         n = len(x)
-        place = F.linear(x[:, :, :12].reshape(n, 768), *self.place).view(n, 64, -1)
-        x = norm(F.mish(F.linear(torch.cat([x, place], 2), *self.embed)), self.embed_norm) * self.times + self.plus
-        x = norm(x + self.alpha * wide(x, self.embed_wide), self.embed_norm2)
+        if self.place:
+            place = F.linear(x[:, :, :12].reshape(n, 768), *self.place).view(n, 64, -1)
+            x = norm(self.act(F.linear(torch.cat([x, place], 2), *self.embed)), self.embed_norm) * self.times + self.plus
+            x = norm(x + self.alpha * wide(x, self.embed_wide, self.act), self.embed_norm2)
+        else:
+            x = self.act(F.linear(torch.cat([x, self.reach.expand(n, 64, 64)], 2), *self.embed)) * self.times + self.plus
         for a in self.layers:
             s = F.linear(x, a.small).reshape(n, -1)   # from the whole board: which squares each head looks at, whatever stands there
-            s = norm(F.silu(F.linear(s, *a.s1)), a.s1_norm)
-            s = norm(F.silu(F.linear(s, *a.s2)), a.s2_norm).view(n, self.heads, -1)
+            s = norm(self.act_small(F.linear(s, *a.s1)), a.s1_norm)
+            s = norm(self.act_small(F.linear(s, *a.s2)), a.s2_norm).view(n, self.heads, -1)
             s = F.linear(s, self.squares).view(n, self.heads, 64, 64)
             q, k, v = F.linear(x, *a.qkv).view(n, 64, 3, self.heads, -1).permute(2, 0, 3, 1, 4)
             y = F.scaled_dot_product_attention(q, k, v, attn_mask=s).transpose(1, 2).reshape(n, 64, -1)
-            x = norm(x + self.alpha * F.linear(y, *a.out), a.norm1)
-            x = norm(x + self.alpha * wide(x, a.wide), a.norm2)
+            x = norm(x + self.alpha * F.linear(y, *a.out), a.norm1, self.eps)
+            x = norm(x + self.alpha * wide(x, a.wide, self.act_wide), a.norm2, self.eps)
         return x
 
     def said(self, x, moves=True):
         """Won, drawn and lost for the side to move. With moves also how much the network likes each way from square to square, 64 for each square, and behind them 192 promotions: from
         file, to file, then queen, rook or bishop. A knight is the plain way"""
         n = len(x)
-        v = F.mish(F.linear(x, *self.value[0])).reshape(n, -1)
-        v = F.linear(F.mish(F.linear(v, *self.value[1])), *self.value[2]).float().softmax(1)
+        v = self.act(F.linear(x, *self.value[0])).reshape(n, -1)
+        v = F.linear(self.act(F.linear(v, *self.value[1])), *self.value[2]).float().softmax(1)
         if not moves:
             return v, None
-        e = F.mish(F.linear(x, *self.policy[0]))
+        e = self.act(F.linear(x, *self.policy[0]))
         q, k = F.linear(e, *self.policy[1]), F.linear(e, *self.policy[2])
         way = (q @ k.transpose(1, 2)).float() / math.sqrt(q.shape[-1])
         last = F.linear(k[:, 56:], self.promote).float()
