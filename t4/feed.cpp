@@ -209,7 +209,7 @@ struct Chances {   // which positions stay: by the size of the label and the num
 struct Snap {   // a position that waits to become a record
     v4u planes;
     u64 all;
-    u64 tail;   // the record's bytes 24 to 27, then its cell of the table, then whether the move takes a man
+    u64 tail;   // the record's bytes 24 to 27, then its cell of the table, then whether the move takes a man, then whether it is a position behind an answer
 };
 constexpr int BATCH = 256;
 
@@ -218,6 +218,7 @@ struct Reader {   // what a thread needs to read chunks
     u64 state = 0;           // of the generator that lets positions stay, one step a position as in the former trainer's thin.cpp
     u64 dice = 1;            // of the one that shuffles
     unsigned split = 0;      // positions of fewer men go into the second block
+    bool answers = false;    // or the positions behind the best answers to those read, see answer()
     bool ordered = false;    // for the checks: as they come, not shuffled
     Block* into[2] = {};     // null when they are not wanted
     u64 raw = 0, marked = 0, kept = 0;
@@ -240,8 +241,9 @@ template <bool Every> static __attribute__((noinline)) void settle(Reader& R, co
             tail |= check ? 1ull << 18 : (tail >> 40 & 1) << 17;
         else if (check)
             continue;
-        ++R.kept;
-        Block* b = R.into[(tail >> 24 & 255) < R.split];
+        const bool answered = tail >> 41 & 1;
+        R.kept += !answered;
+        Block* b = R.into[(tail >> 24 & 255) < R.split || answered];
         if (!b)
             continue;
         // a record's code is the type, and 6 more for Black: the sum in four bit planes, a bit for every man
@@ -435,6 +437,47 @@ static __attribute__((noinline)) const u8* follow(Reader& R, Snap*& last, Game g
     return text > end ? nullptr : text;
 }
 
+// Whether the side to move, White or Black, can take a man for nothing or for one that is worth less than he is, or can promote a pawn
+template <bool White> static bool pending(const Game& g)
+{
+    constexpr unsigned WORTH[8] = {1, 3, 3, 5, 9, 100, 0, 0};
+    const u64 all = g.us | g.them, t0 = g.planes[0], t1 = g.planes[1], t2 = g.planes[2];
+    const u64 pawns = ~(t0 | t1 | t2) & all, knights = t0 & ~(t1 | t2), bishops = t1 & ~(t0 | t2), rooks = t0 & t1, queens = t2 & ~t0, kings = t0 & t2;
+    const u64 last = pawns & g.us & (White ? RANK << 48 : RANK << 8);
+    const u64 push = White ? last << 8 : last >> 8, take = White ? (last & ~FILE_A) << 7 | (last & ~FILE_H) << 9 : (last & ~FILE_A) >> 9 | (last & ~FILE_H) >> 7;
+    if ((push & ~all) | (take & g.them))
+        return true;
+    for (u64 b = g.them & ~kings; b; b &= b - 1) {
+        const unsigned s = first(b), victim = unsigned(t0 >> s & 1) | unsigned(t1 >> s & 1) << 1 | unsigned(t2 >> s & 1) << 2;
+        const u64 by = seen(s, all, rooks | queens, bishops | queens) | (TAB.leap[0][s] & knights) | (TAB.leap[1][s] & kings)
+                     | (pawns & ((TAB.pawn[!White][s] & g.us) | (TAB.pawn[White][s] & g.them)));   // White's pawns stand where a black one on s would take
+        const u64 mine = by & g.us;
+        if (!mine)
+            continue;
+        const unsigned least = mine & pawns ? PAWN : mine & knights ? KNIGHT : mine & bishops ? BISHOP : mine & rooks ? ROOK : mine & queens ? QUEEN : KING;
+        if (!(by & g.them) || WORTH[least] < WORTH[victim])
+            return true;
+    }
+    return false;
+}
+
+// The other side of a mistake. A position one random move off a game comes with the best answer to that move, and this is the position behind the answer, from the side that made the
+// mistake. A best answer keeps the value, so the label is known: the one before it with the sign turned (a backup of one ply, Samuel 1959). Like all others it has to be quiet
+template <bool White, bool Every> static __attribute__((noinline)) Snap* answer(Reader& R, Snap* out, Game g)
+{
+    if (g.score == SKIP)
+        return out;
+    make<White>(g, R.at);
+    if (pending<!White>(g))
+        return out;
+    g.score = -g.score;
+    g.to = 0;
+    Snap* const next = enter<Every>(*R.odds, out, R.state, R.marked, g, !White);
+    if (next != out)
+        out->tail |= 1ull << 41;
+    return next;
+}
+
 // Reads a chunk: positions of 32 bytes, each followed by the number of moves that go on from it and by these moves. The 40 bytes after
 // its end must be readable. False: the data are broken
 template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* end)
@@ -466,7 +509,7 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
         out = enter<Every>(*R.odds, out, R.state, R.marked, g, (about & 0x3FFF) >= ALONE ? white : white | 8 | result << 4);
         R.raw += 1 + plies;
         p += 34;
-        if (plies) {
+        if (plies || R.answers) {
             for (u64 m = all; m; m &= m - 1) {
                 const unsigned s = first(m);
                 R.at[s] = u8((t0 >> s & 1) | (t1 >> s & 1) << 1 | (t2 >> s & 1) << 2 | (black >> s & 1) << 3);
@@ -484,7 +527,10 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
             const unsigned flags = white | 8 | result << 4, reply = !white | 8 | (2 - result) << 4;
             if (!g.to)
                 return false;
-            p = white ? follow<true, Every>(R, out, g, p, end, plies, flags, reply) : follow<false, Every>(R, out, g, p, end, plies, flags, reply);
+            if (!plies)
+                out = white ? answer<true, Every>(R, out, g) : answer<false, Every>(R, out, g);
+            else
+                p = white ? follow<true, Every>(R, out, g, p, end, plies, flags, reply) : follow<false, Every>(R, out, g, p, end, plies, flags, reply);
             if (!p)
                 return false;
         }
@@ -898,7 +944,7 @@ struct Outlet {   // one kind of record that the trainer asks for
     double net = 0, dec = 0;   // seconds that fill() waited for the connections and for the decoders
 };
 
-constexpr int SOURCES = 3, OUTLETS = 4;
+constexpr int SOURCES = 3, OUTLETS = 5;
 
 struct Settings {
     double window, start, rate, apart, split;
@@ -974,7 +1020,7 @@ public:
             bytes += slots * ROOM;
         }
         window_open(folder, bytes);
-        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}};
+        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}};
         for (int k = 0; k < OUTLETS; ++k) {
             outlet[k].source = &source[FROM[k][0]];
             outlet[k].side = FROM[k][1];
@@ -1319,6 +1365,7 @@ private:
                 if (got[j])
                     got[j]->n = got[j]->at = 0;
             }
+            R->answers = got[1] && &s == &source[2];
             const bool good = data && read_chunk<false>(*R, data, data + n);
             const double u = now();
             lk.lock();
@@ -1421,7 +1468,7 @@ void* feed_open(const char* files, const double* set, const void* chances, u64 s
     return f.release();
 }
 
-// kind: 0 games, 1 searched positions with 13 men and more, 2 with fewer, 3 those after a random move
+// kind: 0 games, 1 searched positions with 13 men and more, 2 with fewer, 3 those after a random move, 4 those behind the best answer to it
 i64 feed_fill(void* h, int kind, void* to, i64 n, double patience)
 {
     auto* f = static_cast<Feeder*>(h);
@@ -1435,7 +1482,7 @@ void feed_close(void* h) { delete static_cast<Feeder*>(h); }
 // ---- for feed_test.py
 
 // One chunk without its header. mode 0: as the feeder reads it, 1: the same in the file's order, 2: every position but the marked ones in
-// the file's order. Records of fewer men than `split` go to the second buffer. counts: positions read, marked ones left out, kept. Gives
+// the file's order, 5: as 1, with the positions behind the answers. Records of fewer men than `split` go to the second buffer, or those positions. counts: positions read, marked ones left out, kept. Gives
 // the records of the first buffer, -1 for broken data
 i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mode, int split, void* out, void* out2, i64 room, i64* counts)
 {
@@ -1448,6 +1495,7 @@ i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mod
     R->dice = mix(*state);
     R->split = unsigned(split);
     R->ordered = mode != 0;
+    R->answers = mode == 5;
     R->into[0] = &a;
     R->into[1] = &b;
     const bool good = mode == 2 ? read_chunk<true>(*R, copy.data(), copy.data() + n) : read_chunk<false>(*R, copy.data(), copy.data() + n);

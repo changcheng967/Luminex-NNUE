@@ -282,6 +282,74 @@ def equality(data, tool, folder, odds):
     return quiet
 
 
+def seers(board, square, black):
+    """The men of one side that look at a square, by their types. board: square to (type, whether he is Black's)"""
+    out, x, y = [], square % 8, square // 8
+    there = lambda dx, dy: board.get(8 * (y + dy) + x + dx) if 0 <= x + dx < 8 and 0 <= y + dy < 8 else None   # noqa: E731
+    for dx in (-1, 1):
+        if there(dx, 1 if black else -1) == (0, black):
+            out.append(0)
+    for dx, dy in ((1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)):
+        if there(dx, dy) == (1, black):
+            out.append(1)
+    for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)):
+        for k in range(1, 8):
+            man = there(k * dx, k * dy)
+            if not (0 <= x + k * dx < 8 and 0 <= y + k * dy < 8) or man:
+                break
+        if man and man[1] == black and (man[0] == 4 or man[0] == (2 if dx and dy else 3) or (man[0] == 5 and k == 1)):
+            out.append(man[0])
+    return out
+
+
+def answered(row):
+    """The record of the position behind the best answer that a row of 34 bytes names, or None if that is not quiet. Square by square"""
+    squares = [s for s in range(64) if int.from_bytes(row[:8].tobytes(), "big") >> s & 1]
+    codes = [int(row[8 + k // 2]) >> 4 * (k % 2) & 15 for k in range(len(squares))]
+    white = 15 not in codes
+    plain = {12: None, 13: (3, False), 14: (3, True), 15: (5, True)}   # a pawn after its double step, rooks that may castle, Black's king with Black to move
+    board = {s: (plain[c] or (0, s // 8 == 4)) if c > 11 else (c >> 1, bool(c & 1)) for s, c in zip(squares, codes)}
+    move, score = int(row[24]) << 8 | int(row[25]), int(row[26]) << 8 | int(row[27])
+    score = score >> 1 ^ -(score & 1)
+    a, b, kind = move >> 8 & 63, move >> 2 & 63, move >> 14
+    man = board.pop(a)
+    if kind == 2:
+        rook, way = board.pop(b), 1 if b > a else -1
+        board[a + 2 * way], board[a + way] = man, rook
+    elif kind == 0:
+        board[b] = man
+    else:
+        raise ValueError("a best answer that promotes or takes en passant")
+    us, king = white, next(s for s, m in board.items() if m == (5, white))   # Black is to move now if White was, so `us` says whether they are Black
+    worth = (1, 3, 3, 5, 9, 100)
+    if seers(board, king, not us):
+        return None
+    for s, (t, black) in board.items():
+        if black != us and t != 5:
+            mine = seers(board, s, us)
+            if mine and (not seers(board, s, not us) or min(worth[m] for m in mine) < worth[t]):
+                return None
+        if (t, black) == (0, us) and s // 8 == (1 if us else 6):
+            to = s - 8 if us else s + 8
+            if to not in board or any(board.get(to + d, (0, us))[1] != us for d in (-1, 1) if 0 <= s % 8 + d < 8):
+                return None
+    men, packed = sorted(board), bytearray(16)
+    for k, s in enumerate(men):
+        packed[k // 2] |= board[s][0] + 6 * board[s][1] << 4 * (k % 2)
+    return sum(1 << s for s in men).to_bytes(8, "little") + bytes(packed) + (-score).to_bytes(2, "little", signed=True) + bytes([not white, len(men)]) + np.float32(1).tobytes()
+
+
+def answers(data, odds):
+    """The positions behind the best answers to random moves"""
+    at, n = chunks(data)[0]
+    n = min(n, 6000 * 34)
+    c, st, rows = np.zeros(4, np.int64), np.array([7], np.uint64), data[at:at + n].reshape(-1, 34)
+    k = LIB.feed_decode(data[at:].ctypes.data, n, odds, st.ctypes.data, 5, 0, OUT[0].ctypes.data, OUT[1].ctypes.data, ROOM, c.ctypes.data)
+    want = [r for r in map(answered, rows) if r]
+    same("behind the best answers", OUT[1][:c[3]].copy(), np.frombuffer(b"".join(want), np.uint8).reshape(-1, 32))
+    check("behind the best answers, the others stay as they are", k == c[2] == len(rows), f"{k:,} of {len(rows):,}, and {c[3] / len(rows):.1%} have a quiet position behind the answer")
+
+
 # ---------------------------------------------------------------- 4
 
 def speed(data, tool, folder, odds):
@@ -556,6 +624,7 @@ def main():
         quiet = {"games": 0.8315}   # of the old runs, if part 3 cannot run
         data = None
         steps = [("2 chunks from the net", lambda: samples()), ("3 the same records as the old tool", lambda: equality(data, tool, folder, odds) if tool else quiet),
+                 ("", lambda: answers(data["random"], one)),
                  ("4 speed of the decoder", lambda: speed(data, tool, folder, odds)), ("5 the held-out sets", lambda: held_out(odds["games"])), ("6 Hugging Face and the disk", site),
                  ("", net_speed), ("", lambda: disk_speed(folder)), ("7 as a trainer uses it", lambda: as_a_trainer(folder, quiet["games"]))]
         for name, step in steps:

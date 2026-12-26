@@ -1,0 +1,35 @@
+{
+  "like": "K0",
+  "name": "R1",
+  "what": "K0 with both sides of a mistake: 3 percent of the weight on positions after a random move and 3 on those behind the best answer to it, from the side that made it",
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.09,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.09,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

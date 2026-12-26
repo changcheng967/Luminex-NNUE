@@ -6,13 +6,14 @@
     print(feed)                                         what came, what stayed and what was waited for
     feed.close()
 
-Four kinds of records, quiet positions alone (the best move takes nothing and the side to move is not in check), none that its maker marks
+Five kinds of records, quiet positions alone (the best move takes nothing and the side to move is not in check), none that its maker marks
 as one to skip:
     games   Leela's games of 17 months, thinned by a table of chances. Bytes 28 to 31 hold 1 over the chance as a float
     sfm     positions from inside Stockfish's search with Leela's values, 13 men and more
     sfe     the same with 12 men and fewer
     rm      positions one random move off Leela's games
-The last three have the weight 1.0 there, where binpack2lcr.cpp writes a hash that nobody needs any more, and bits 3 to 5 of byte 26 stay
+    rr      the positions behind the best answer to that move, from the side that made the mistake. They come with rm's files alone, not with those in MORE, whose moves say nothing
+The last four have the weight 1.0 there, where binpack2lcr.cpp writes a hash that nobody needs any more, and bits 3 to 5 of byte 26 stay
 clear, because nobody knows the result of a game that was not played. All other bytes are what binpack2lcr.cpp writes.
 
 WHAT IS NEVER READ: the last 36 MiB of January 2026 (its last 32 MiB, from the start of a chunk on, are the held-out set DISJOINT) and file 000
@@ -53,16 +54,16 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITE = "https://huggingface.co"
-KINDS = ("games", "sfm", "sfe", "rm")
+KINDS = ("games", "sfm", "sfe", "rm", "rr")
 SOURCES = ("games", "searched", "random")
-SOURCE = {"games": "games", "sfm": "searched", "sfe": "searched", "rm": "random"}
+SOURCE = {"games": "games", "sfm": "searched", "sfe": "searched", "rm": "random", "rr": "random"}
 WEIGHT = {"sfm": 0.02, "sfe": 0.01, "rm": 0.045}                              # shares of the weight before captures and checks fall out, the games have the rest
-CHUNK = {"games": 105_000, "sfm": 16_300, "sfe": 14_500, "rm": 30_800}         # about how many records a chunk gives
+CHUNK = {"games": 105_000, "sfm": 16_300, "sfe": 14_500, "rm": 30_800, "rr": 15_000}         # about how many records a chunk gives
 
 WINDOW = {"games": 9.0e9, "searched": 6.0e9, "random": 5.4e9}                  # bytes on the disk. All files after a random move fit
 RATE = {"games": 8e6, "searched": 3e6, "random": 0.0}                          # bytes a second once the window has been filled
 MEMORY = {"games": 3.0e9, "searched": 1.5e9, "random": 1.0e9}                  # the same without a disk
-RING = {"games": 100e6, "sfm": 20e6, "sfe": 20e6, "rm": 20e6}                  # records on the card, see THE WINDOW
+RING = {"games": 100e6, "sfm": 20e6, "sfe": 20e6, "rm": 20e6, "rr": 10e6}                  # records on the card, see THE WINDOW
 
 # bytes of the files, December 2026. A file that has another size by now is left out, with a message
 T91 = {"2025-11": 3906715062, "2025-12": 7666258506, "2026-01": 5051528565, "2026-02": 2439059849, "2026-03": 1316671715, "2026-04": 1119953825,
@@ -242,7 +243,7 @@ class Feed:
                 window = {k: v * max(free, 1e9) / want for k, v in window.items()}
         if window["random"] < 1.06 * sum(f[3] for f in listed if f[0] == "random"):   # it cannot hold them all, so they have to come and go
             rate["random"] = max(rate["random"], 1e6)
-        apart = {"games": ring["games"] / CHUNK["games"], "searched": max(ring["sfm"] / CHUNK["sfm"], ring["sfe"] / CHUNK["sfe"]), "random": ring["rm"] / CHUNK["rm"]}
+        apart = {"games": ring["games"] / CHUNK["games"], "searched": max(ring["sfm"] / CHUNK["sfm"], ring["sfe"] / CHUNK["sfe"]), "random": max(ring["rm"] / CHUNK["rm"], ring["rr"] / CHUNK["rr"])}
         sets = np.array([[window[s], window[s], rate[s], apart[s], 13 if s == "searched" else 0] for s in SOURCES], dtype=np.float64)
         odds = table(odds)
         self.h = lib.feed_open("\n".join(line(f) for f in listed).encode(), sets.ctypes.data, odds, int(seed) & (1 << 64) - 1,
