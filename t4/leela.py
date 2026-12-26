@@ -158,7 +158,7 @@ class Judge:
         ffn = inside(w, 41)
         self.embed_wide = pair(ffn, 1), pair(ffn, 3)
         self.heads = w[28][0]
-        self.look = self.put(get(w, 35).view(4096, -1))
+        self.squares = self.put(get(w, 35).view(4096, -1))
         self.layers = []
         for place in w[27]:
             e = message(b, *place)
@@ -188,7 +188,7 @@ class Judge:
             s = F.linear(x, a.small).reshape(n, -1)   # from the whole board: which squares each head looks at, whatever stands there
             s = norm(F.silu(F.linear(s, *a.s1)), a.s1_norm)
             s = norm(F.silu(F.linear(s, *a.s2)), a.s2_norm).view(n, self.heads, -1)
-            s = F.linear(s, self.look).view(n, self.heads, 64, 64)
+            s = F.linear(s, self.squares).view(n, self.heads, 64, 64)
             q, k, v = F.linear(x, *a.qkv).view(n, 64, 3, self.heads, -1).permute(2, 0, 3, 1, 4)
             y = F.scaled_dot_product_attention(q, k, v, attn_mask=s).transpose(1, 2).reshape(n, 64, -1)
             x = norm(x + self.alpha * F.linear(y, *a.out), a.norm1)
