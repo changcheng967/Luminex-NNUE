@@ -19,6 +19,7 @@ import bz2
 import ctypes
 import os
 import queue
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -109,7 +110,9 @@ def pgns(test, k=0, parts=1):
         if test in [s for s, _ in store.steps("pgn")]:
             store.get("pgn", test, "games.tar", path)
         else:
-            urllib.request.urlretrieve(f"{SERVER}/{test}/", path)
+            with urllib.request.urlopen(urllib.request.Request(f"{SERVER}/{test}/", headers={"User-Agent": "luminex-nnue/1"}), timeout=300) as r, open(path + ".part", "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            os.replace(path + ".part", path)
             if store.TOKEN:
                 store.put("pgn", test, "games.tar", path)
     with tarfile.open(path) as t:
