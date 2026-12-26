@@ -111,7 +111,7 @@ def pgns(test, k=0, parts=1):
         if test in [s for s, _ in store.steps("pgn")]:
             store.get("pgn", test, "games.tar", path)
         else:
-            with urllib.request.urlopen(urllib.request.Request(f"{SERVER}/{test}/", headers={"User-Agent": "luminex-nnue/1"}), timeout=300) as r, open(path + ".part", "wb") as f:
+            with urllib.request.urlopen(urllib.request.Request(f"{SERVER}/{test}/", headers={"User-Agent": "binpack-feed/1"}), timeout=300) as r, open(path + ".part", "wb") as f:
                 shutil.copyfileobj(r, f, 1 << 20)
             os.replace(path + ".part", path)
             if store.TOKEN:

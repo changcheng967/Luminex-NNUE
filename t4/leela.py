@@ -39,7 +39,8 @@ def fetch(folder):
     for k in range(5):
         try:
             if not os.path.exists(path):
-                with urllib.request.urlopen(URL, timeout=120) as r, open(path + ".part", "wb") as f:
+                q = urllib.request.Request(URL, headers={"User-Agent": "binpack-feed/1"})   # the store turns Python's own name away
+                with urllib.request.urlopen(q, timeout=120) as r, open(path + ".part", "wb") as f:
                     shutil.copyfileobj(r, f, 1 << 22)
                 os.replace(path + ".part", path)
             with open(path, "rb") as f:
@@ -49,7 +50,7 @@ def fetch(folder):
             os.remove(path)
             print(f"[leela] a file with the sum {got[:16]} came, not the known one", flush=True)
         except OSError as e:
-            print(f"[leela] {type(e).__name__}, again in {5 * 2 ** k} s", flush=True)
+            print(f"[leela] {type(e).__name__} {str(e)[:80]}, again in {5 * 2 ** k} s", flush=True)
         time.sleep(5 * 2 ** k)
     raise RuntimeError(f"{NAME} did not come")
 
