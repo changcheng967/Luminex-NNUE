@@ -24,7 +24,7 @@ from pairs import ROWS as NREL
 from pairs import USES, Pairs
 from rows import FAMILIES, SOURCE, Rows
 from smalls import Small
-from tail import QUICK, Tail, whole
+from tail import L2, QUICK, B, Tail, whole
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRAW, BETAS, EPS = 1e-3, (0.9, 0.999), 2e-7
