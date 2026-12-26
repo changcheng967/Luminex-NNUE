@@ -73,6 +73,16 @@ constexpr u64 GOLD = 0x9E3779B97F4A7C15;   // the step of the splitmix64 generat
 constexpr int SKIP = 32002;                // the score of a position that its maker marks as one to leave out
 constexpr unsigned ALONE = 8000;           // plies from here on mark positions that have no game and no result: 9999 one from inside a search or off a game, 8000 and 8001 one of a group
 
+// xushawn's sf-searchtree-moveidx writes the ply 9000 and more by the move that led to a position: eight times its place among the parent's moves (0 the root, 1 the first move, 2 the second and
+// third, 3 the fourth to eighth, 4 later ones, 5 a null move, 6 ProbCut's) and 1 for a capture. Of these only the ones after a move that hardly was the best one are read: from the fourth
+// move on, and captures that came second or third. There our networks are furthest from Leela
+constexpr unsigned PLACED = 9000;
+constexpr bool unwanted(unsigned ply)
+{
+    const unsigned place = (ply - PLACED) >> 3;
+    return ply - PLACED < 64 && !(place == 3 || place == 4 || (place == 2 && (ply & 1)));
+}
+
 enum : unsigned { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NOBODY = 7, BLACK = 8 };   // a man is a type, and 8 for Black
 enum : unsigned { PLAIN, TWICE, PASSANT, CASTLE };                                    // a move, a pawn's double step, a capture en passant, castling
 
@@ -495,6 +505,12 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
         const u64 t0 = b[1] | (more & b[0]), t1 = (b[2] & ~more) | rook_w | rook_b, t2 = (b[3] & ~more) | king_b;
         const u64 black = (b[0] & ~more) | (more & b[1]) | (more & ~b[1] & ~b[0] & ~(RANK << 24));
         const unsigned move = be16(p + 24), about = be16(p + 28), plies = be16(p + 32), white = !king_b;
+        if (!Every && unwanted(about & 0x3FFF)) {
+            ++R.raw;
+            ++R.marked;
+            p += 34;
+            continue;
+        }
         const int won = unzip(about >> 14);   // the game's result for the side to move
         const unsigned result = won > 0 ? 2 : won < 0 ? 0 : 1;
         Game g;
@@ -944,7 +960,7 @@ struct Outlet {   // one kind of record that the trainer asks for
     double net = 0, dec = 0;   // seconds that fill() waited for the connections and for the decoders
 };
 
-constexpr int SOURCES = 3, OUTLETS = 5;
+constexpr int SOURCES = 4, OUTLETS = 6;
 
 struct Settings {
     double window, start, rate, apart, split;
@@ -979,7 +995,7 @@ public:
 
     void open(const char* files, const Settings* set, const Chances& odds, u64 seed, int decoders, int connections, u64 stretch, const std::string& folder)
     {
-        static const char* const NAMES[SOURCES] = {"games", "searched", "random"};
+        static const char* const NAMES[SOURCES] = {"games", "searched", "random", "extra"};
         odds_ = odds;
         plain_.chance[0] = ~0u;   // everything that is quiet stays, with the weight 1
         const float one = 1;
@@ -1020,7 +1036,7 @@ public:
             bytes += slots * ROOM;
         }
         window_open(folder, bytes);
-        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}};
+        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}};
         for (int k = 0; k < OUTLETS; ++k) {
             outlet[k].source = &source[FROM[k][0]];
             outlet[k].side = FROM[k][1];
@@ -1451,7 +1467,7 @@ void* feed_chances(const u8* label, const u8* men, const u32* chance, const floa
 
 void feed_chances_free(void* c) { delete static_cast<Chances*>(c); }
 
-// files: a line for each, its fields between tabs: source (0 games, 1 searched, 2 random), name, address, bytes, bytes that may be read, sum.
+// files: a line for each, its fields between tabs: source (0 games, 1 searched, 2 random, 3 extra), name, address, bytes, bytes that may be read, sum.
 // set: for each source the window's bytes, the bytes that come at full speed, the bytes a second after them, the chunks between two readings
 // of the same one, and the number of men under which a record goes to the second kind. An empty folder keeps the window in memory
 void* feed_open(const char* files, const double* set, const void* chances, u64 seed, int decoders, int connections, u64 stretch, const char* folder)
@@ -1468,7 +1484,7 @@ void* feed_open(const char* files, const double* set, const void* chances, u64 s
     return f.release();
 }
 
-// kind: 0 games, 1 searched positions with 13 men and more, 2 with fewer, 3 those after a random move, 4 those behind the best answer to it
+// kind: 0 games, 1 searched positions with 13 men and more, 2 with fewer, 3 those after a random move, 4 those behind the best answer to it, 5 those of further sets
 i64 feed_fill(void* h, int kind, void* to, i64 n, double patience)
 {
     auto* f = static_cast<Feeder*>(h);

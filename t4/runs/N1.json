@@ -1,7 +1,7 @@
 {
   "like": "K0",
   "name": "N1",
-  "what": "K0 with positions of further kinds beside those after a random move: after one of the three best quiet moves, two random moves, a random move and its best answer",
+  "what": "K0 with 1.5 percent of the weight on further kinds of positions: after one of the three best quiet moves, two random moves, a random move and its best answer",
   "more": [
     "siblings",
     "candidates"
@@ -24,9 +24,15 @@
       "draws": 4
     },
     "rm": {
-      "rows": 0.18,
-      "weight": 0.06,
+      "rows": 0.135,
+      "weight": 0.045,
       "ring": 20000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
       "draws": 4
     }
   }

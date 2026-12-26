@@ -251,7 +251,7 @@ def digest(rec):
 
 def equality(data, tool, folder, odds):
     quiet = {}
-    for name in feed.SOURCES:
+    for name in ("games", "searched", "random"):
         table = feed.chances() if name == "games" else (np.zeros(1501, np.uint8), np.zeros(64, np.uint8), np.array([2 ** 32 - 1], np.uint32), np.ones(1, np.float32))
         split = 13 if name == "searched" else 0
         ref, text = reference(data[name], tool, folder, 1)
@@ -348,6 +348,14 @@ def answers(data, odds):
     want = [r for r in map(answered, rows) if r]
     same("behind the best answers", OUT[1][:c[3]].copy(), np.frombuffer(b"".join(want), np.uint8).reshape(-1, 32))
     check("behind the best answers, the others stay as they are", k == c[2] == len(rows), f"{k:,} of {len(rows):,}, and {c[3] / len(rows):.1%} have a quiet position behind the answer")
+    late, _ = pull(next(f for f in feed.files(more=["late"]) if f[1] == "late_0"), 0, 2 << 20)
+    at, n = chunks(late)[0]
+    rows = late[at:at + n].reshape(-1, 34)
+    mark = (rows[:, 28].astype(int) << 8 | rows[:, 29]) & 0x3FFF
+    place = mark - 9000 >> 3
+    want = rows[(place == 3) | (place == 4) | ((place == 2) & (mark & 1 == 1))]
+    k = LIB.feed_decode(late[at:].ctypes.data, n, odds, st.ctypes.data, 1, 0, OUT[0].ctypes.data, OUT[1].ctypes.data, ROOM, c.ctypes.data)
+    check("after late moves and bad captures alone", k == len(want) > 1000 and np.array_equal(OUT[0][:k, :8], want[:, 7::-1]) and c[0] - c[1] == k, f"{k:,} of {len(rows):,} in a search")
 
 
 # ---------------------------------------------------------------- 4
@@ -390,9 +398,9 @@ def held_out(odds):
 # ---------------------------------------------------------------- 6
 
 def site():
-    listed, there = feed.files(), {}
-    for name, folder in (("xushawn/t91-lgs", "binpacks/v6-bt4"), ("xushawn/test80-bt4-relabel", ""), ("xushawn/sf-searchtree-bt4", ""), ("xushawn/t80-randmove", "")):
-        with urllib.request.urlopen(urllib.request.Request(f"{feed.SITE}/api/datasets/{name}/tree/main/{folder}?limit=1000", headers=AGENT), timeout=60) as r:
+    listed, there = feed.files(more=list(feed.MORE), older=1e12), {}
+    for name in sorted({f[2].split("/datasets/")[1].split("/resolve/")[0] for f in listed}):
+        with urllib.request.urlopen(urllib.request.Request(f"{feed.SITE}/api/datasets/{name}/tree/main?recursive=true&limit=1000", headers=AGENT), timeout=60) as r:
             there.update({f"{feed.SITE}/datasets/{name}/resolve/main/{e['path']}": e["size"] for e in json.load(r) if e["type"] == "file"})
     bad = [f"{f[1]} {f[3]:,} and there {there.get(f[2])}" for f in listed if there.get(f[2]) != f[3]]
     check("all files are there with the known sizes", not bad, f"{len(listed)} files" if not bad else ", ".join(bad[:5]))
@@ -476,7 +484,7 @@ def look(kind, rec, share, quiet):
         check("games: weights and results", good and abs(back / quiet - 1) < 0.03,
               f"{share:.4f} stay, their weights together {back:.4f} of the positions read, {quiet:.4f} of part 3's were quiet")
     else:
-        low, high = {"sfm": (13, 32), "sfe": (2, 12), "rm": (2, 32)}[kind]
+        low, high = {"sfm": (13, 32), "sfe": (2, 12)}.get(kind, (2, 32))
         good = low <= men.min() and men.max() <= high and (weights(rec) == 1).all() and not (flags & 56).any()
         check(f"{kind}: men, weights and results", good, f"{men.min()} to {men.max()} men")
     white = (flags & 1) == 1
@@ -514,8 +522,8 @@ def spin(seconds):
 def as_a_trainer(folder, quiet):
     alone = spin(1.0)
     t = time.time()
-    f = feed.Feed(seed=time.time_ns(), folder=folder)
-    many = {"games": 1 << 20, "sfm": 1 << 17, "sfe": 1 << 17, "rm": 1 << 18}
+    f = feed.Feed(seed=time.time_ns(), folder=folder, listed=feed.files(more=["late"]))
+    many = {"games": 1 << 20, "sfm": 1 << 17, "sfe": 1 << 17, "rm": 1 << 18, "rr": 1 << 17, "ex": 1 << 17}
     view, first = {}, {}
     for k, n in many.items():
         raw = np.empty(32 * n + 32, np.uint8)
@@ -548,7 +556,7 @@ def as_a_trainer(folder, quiet):
     print(f, flush=True)
     for k in feed.KINDS:
         look(k, view[k], f.share(k), quiet)
-    own = {k: ROWS[k] * f.factor(k, ROWS[k], 131072) * float(weights(view[k]).astype(np.float64).mean()) for k in feed.KINDS}
+    own = {k: ROWS[k] * f.factor(k, ROWS[k], 131072) * float(weights(view[k]).astype(np.float64).mean()) for k in tuple(ROWS)}
     want = {"games": 0.925 * quiet, "sfm": 0.02, "sfe": 0.01, "rm": 0.045}
     own, want = ({k: v / sum(d.values()) for k, v in d.items()} for d in (own, want))
     check("the shares of the loss's weight", all(abs(own[k] / want[k] - 1) < 0.03 for k in own), ", ".join(f"{k} {own[k]:.2%} ({want[k]:.2%} in the old run)" for k in own))
@@ -556,15 +564,15 @@ def as_a_trainer(folder, quiet):
     pace = {"games": 0.775 * 3e6, "sfm": 0.0637 * 3e6 / 4, "sfe": 0.0263 * 3e6 / 4, "rm": 0.135 * 3e6 / 4}
     say("at the pace of 3 million rows a second for 12 s: a new record for every row of games, one for four rows of the others, and a Python loop beside it")
     a, cpu, begun = f.stats(), usage(), time.time()
-    *rate, beside = together([lambda k=k: pour(k, begun + 12, pace[k]) for k in feed.KINDS] + [lambda: spin(11.0)])
+    *rate, beside = together([lambda k=k: pour(k, begun + 12, pace[k]) for k in tuple(ROWS)] + [lambda: spin(11.0)])
     s, wall = f.stats(), time.time() - begun
-    net, dec = ({k: s[k][w] - a[k][w] for k in feed.KINDS} for w in ("network", "decoders"))
-    held = all(r > 0.93 * pace[k] or net[k] > 0.5 for k, r in zip(feed.KINDS, rate))   # a slow network is no fault of the feeder's
+    net, dec = ({k: s[k][w] - a[k][w] for k in tuple(ROWS)} for w in ("network", "decoders"))
+    held = all(r > 0.93 * pace[k] or net[k] > 0.5 for k, r in zip(tuple(ROWS), rate))   # a slow network is no fault of the feeder's
     check("the pace is held" + (", but for waiting on the network" if max(net.values()) > 0.5 else ""), held,
-          ", ".join(f"{k} {r / 1e6:.3f}M of {pace[k] / 1e6:.3f}M" for k, r in zip(feed.KINDS, rate)))
+          ", ".join(f"{k} {r / 1e6:.3f}M of {pace[k] / 1e6:.3f}M" for k, r in zip(tuple(ROWS), rate)))
     came = sum(s[x]["bytes"] - a[x]["bytes"] for x in feed.SOURCES) / wall / 1e6
     say(f"  {(usage() - cpu - 11.0) / wall:.2f} processors for the feeder with {came:.0f} MB a second from the net, seconds waited for the network and the "
-        f"decoders: {', '.join(f'{k} {net[k]:.1f} and {dec[k]:.1f}' for k in feed.KINDS)}")
+        f"decoders: {', '.join(f'{k} {net[k]:.1f} and {dec[k]:.1f}' for k in tuple(ROWS))}")
     say(f"  a Python loop: {alone[0] / 1e3:.0f}K rounds a second and {alone[1]:.1f} ms at the longest halt alone, {beside[0] / 1e3:.0f}K and {beside[1]:.1f} ms beside the feeder")
     print(f, flush=True)
     t = time.time()

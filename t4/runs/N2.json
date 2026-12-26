@@ -1,0 +1,38 @@
+{
+  "like": "K0",
+  "name": "N2",
+  "what": "K0 with 1.5 percent of the weight on positions inside a search after a late move or a bad capture, where the shipped network is furthest from Leela",
+  "more": [
+    "late"
+  ],
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.135,
+      "weight": 0.045,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

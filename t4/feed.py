@@ -6,14 +6,15 @@
     print(feed)                                         what came, what stayed and what was waited for
     feed.close()
 
-Five kinds of records, quiet positions alone (the best move takes nothing and the side to move is not in check), none that its maker marks
+Six kinds of records, quiet positions alone (the best move takes nothing and the side to move is not in check), none that its maker marks
 as one to skip:
     games   Leela's games of 17 months, thinned by a table of chances. Bytes 28 to 31 hold 1 over the chance as a float
     sfm     positions from inside Stockfish's search with Leela's values, 13 men and more
     sfe     the same with 12 men and fewer
     rm      positions one random move off Leela's games
-    rr      the positions behind the best answer to that move, from the side that made the mistake. They come with rm's files alone, not with those in MORE, whose moves say nothing
-The last four have the weight 1.0 there, where binpack2lcr.cpp writes a hash that nobody needs any more, and bits 3 to 5 of byte 26 stay
+    rr      the positions behind the best answer to that move, from the side that made the mistake
+    ex      positions of the sets in MORE that a run asks for
+The last five have the weight 1.0 there, where binpack2lcr.cpp writes a hash that nobody needs any more, and bits 3 to 5 of byte 26 stay
 clear, because nobody knows the result of a game that was not played. All other bytes are what binpack2lcr.cpp writes.
 
 WHAT IS NEVER READ: the last 36 MiB of January 2026 (its last 32 MiB, from the start of a chunk on, are the held-out set DISJOINT) and file 000
@@ -54,26 +55,28 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITE = "https://huggingface.co"
-KINDS = ("games", "sfm", "sfe", "rm", "rr")
-SOURCES = ("games", "searched", "random")
-SOURCE = {"games": "games", "sfm": "searched", "sfe": "searched", "rm": "random", "rr": "random"}
+KINDS = ("games", "sfm", "sfe", "rm", "rr", "ex")
+SOURCES = ("games", "searched", "random", "extra")
+SOURCE = {"games": "games", "sfm": "searched", "sfe": "searched", "rm": "random", "rr": "random", "ex": "extra"}
 WEIGHT = {"sfm": 0.02, "sfe": 0.01, "rm": 0.045}                              # shares of the weight before captures and checks fall out, the games have the rest
-CHUNK = {"games": 105_000, "sfm": 16_300, "sfe": 14_500, "rm": 30_800, "rr": 15_000}         # about how many records a chunk gives
+CHUNK = {"games": 105_000, "sfm": 16_300, "sfe": 14_500, "rm": 30_800, "rr": 15_000, "ex": 30_800}         # about how many records a chunk gives
 
-WINDOW = {"games": 9.0e9, "searched": 6.0e9, "random": 5.4e9}                  # bytes on the disk. All files after a random move fit
-RATE = {"games": 8e6, "searched": 3e6, "random": 0.0}                          # bytes a second once the window has been filled
-MEMORY = {"games": 3.0e9, "searched": 1.5e9, "random": 1.0e9}                  # the same without a disk
-RING = {"games": 100e6, "sfm": 20e6, "sfe": 20e6, "rm": 20e6, "rr": 10e6}                  # records on the card, see THE WINDOW
+WINDOW = {"games": 9.0e9, "searched": 6.0e9, "random": 5.4e9, "extra": 0.0}                  # bytes on the disk. All files after a random move fit
+RATE = {"games": 8e6, "searched": 3e6, "random": 0.0, "extra": 0.0}                          # bytes a second once the window has been filled
+MEMORY = {"games": 3.0e9, "searched": 1.5e9, "random": 1.0e9, "extra": 0.5e9}                  # the same without a disk
+RING = {"games": 100e6, "sfm": 20e6, "sfe": 20e6, "rm": 20e6, "rr": 10e6, "ex": 10e6}                  # records on the card, see THE WINDOW
 
 # bytes of the files, December 2026. A file that has another size by now is left out, with a message
 T91 = {"2025-11": 3906715062, "2025-12": 7666258506, "2026-01": 5051528565, "2026-02": 2439059849, "2026-03": 1316671715, "2026-04": 1119953825,
        "2026-05": 1571867246, "2026-06": 1446321586, "2026-07": 1526376947, "2026-08": 432909354, "2026-10": 334927808}
 T80 = {"2024-01": 9253615038, "2024-02": 8325815095, "2024-03": 10555979821, "2024-04": 14818926227, "2024-05": 10646987310, "2024-06": 9516044713}
-MORE = {   # further positions with Leela's values that may join those after a random move, each a row of its own: about 40 and 21 million
+MORE = {   # further sets of positions with Leela's values, each position a row of its own: about 40, 21 and 20 million
     "siblings": (("sibling-groups-bt4", "sibling-groups-3cand-quiet.0.binpack", 1358376498),),   # after one of the three best quiet moves
     "candidates": (("nnue-candidate-data", "parents/one-random-move-ltc-and-tree-parents.binpack", 252629380), ("nnue-candidate-data", "parents/random-move-then-best-reply.binpack", 127402714),
                    ("nnue-candidate-data", "games/two-random-moves-bt4.binpack", 127042858), ("nnue-candidate-data", "moves/rank2-5-quiet-move.binpack", 117212968),
-                   ("nnue-candidate-data", "parents/old-game-rows-depth6-filtered.binpack", 113288964))}
+                   ("nnue-candidate-data", "parents/old-game-rows-depth6-filtered.binpack", 113288964)),
+    "late": tuple(("sf-searchtree-moveidx", f"sf-searchtree-moveidx-n200k.{k:03d}.relabel-BT4-tf13tune.binpack", size)   # inside a search after a late move or a bad capture, see unwanted() in feed.cpp
+                  for k, size in enumerate((222125854, 251638154, 251856630, 255542560, 224407568, 249352310, 254444802, 253950918)))}
 OLDER = {   # Leela's games of older years. Their labels were made without the right moves before the position, a tenth of them is clearly off, so they are for the first part of a long run alone
     "vondele/linrock_relabel_1": (("test60-2021-11-nov-12tb7p.min-v2", 3424624984), ("test60-2021-12-dec-12tb7p.min-v2", 3214349890), ("test77-2021-12-dec-16tb7p.v6-dd.min", 18385327867),
                                   ("test78-2022-01-to-05-jantomay-16tb7p.v6-dd.min", 21492671398), ("test78-2022-06-to-09-juntosep-16tb7p.v6-dd.min", 10632973051),
@@ -161,7 +164,7 @@ def files(site=SITE, more=(), older=0, seed=0):
         older -= size
     for name in more:
         for k, (dataset, path, size) in enumerate(MORE[name]):
-            add("random", f"{name}_{k}", f"xushawn/{dataset}", path, size)
+            add("extra", f"{name}_{k}", f"xushawn/{dataset}", path, size)
     return out
 
 
@@ -234,7 +237,8 @@ class Feed:
         lib = library()
         window, rate, ring = ({**a, **(b or {})} for a, b in ((MEMORY if folder is None else WINDOW, window), (RATE, rate), (RING, ring)))
         listed = files() if listed is None else listed
-        window["random"] = max(window["random"], 1.08 * sum(f[3] for f in listed if f[0] == "random")) if folder is not None else window["random"]
+        if folder is not None:   # the further sets fit in whole
+            window["extra"] = max(window["extra"], 1.08 * sum(f[3] for f in listed if f[0] == "extra"))
         if folder is not None:
             os.makedirs(folder, exist_ok=True)
             free, want = shutil.disk_usage(folder).free - 4e9, sum(window.values())
@@ -243,7 +247,8 @@ class Feed:
                 window = {k: v * max(free, 1e9) / want for k, v in window.items()}
         if window["random"] < 1.06 * sum(f[3] for f in listed if f[0] == "random"):   # it cannot hold them all, so they have to come and go
             rate["random"] = max(rate["random"], 1e6)
-        apart = {"games": ring["games"] / CHUNK["games"], "searched": max(ring["sfm"] / CHUNK["sfm"], ring["sfe"] / CHUNK["sfe"]), "random": max(ring["rm"] / CHUNK["rm"], ring["rr"] / CHUNK["rr"])}
+        apart = {"games": ring["games"] / CHUNK["games"], "searched": max(ring["sfm"] / CHUNK["sfm"], ring["sfe"] / CHUNK["sfe"]), "random": max(ring["rm"] / CHUNK["rm"], ring["rr"] / CHUNK["rr"]),
+                 "extra": ring["ex"] / CHUNK["ex"]}
         sets = np.array([[window[s], window[s], rate[s], apart[s], 13 if s == "searched" else 0] for s in SOURCES], dtype=np.float64)
         odds = table(odds)
         self.h = lib.feed_open("\n".join(line(f) for f in listed).encode(), sets.ctypes.data, odds, int(seed) & (1 << 64) - 1,
