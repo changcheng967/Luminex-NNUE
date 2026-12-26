@@ -20,6 +20,7 @@ import torch
 
 SETS = {"DISJOINT": ("jantail.000.lcr", 336261, "5acfc7d39cbabda89caaaa28da4b89c9d15e9b80143efa1d9251ade191ebf844"),
         "TREE": ("tree.000.lcr", 585979, "ea4d7eee7154399c8c721e377dcc52462cb0ad7c1eb4b7a2422df108882117ba")}
+RULER = {"OWN": ("own20k.lcr", 20000, "d9ae321d5151b59318cd862291b8e46b49f295d173ccd606a665855cd5a61fc4")}   # ends of our engine's own searches with Leela's values, for size() alone
 SCALE, CLIP = 400.0, 1500.0
 WORTH = (1, 3, 3, 5, 9, 0, -1, -3, -3, -5, -9, 0)   # pawns by a man's code, for White
 
@@ -30,10 +31,10 @@ KNOWN = (("Q", "4r1k1/1p3ppp/p7/3Q4/8/1P4P1/P4P1P/3R2K1 w"),                # a 
          ("N", "2r2rk1/pp3ppp/2n1p3/3pP3/3P4/P1N2N2/1P3PPP/2R2RK1 w"))      # a knight up
 
 
-def load(folder, device="cuda"):
+def load(folder, device="cuda", sets=SETS):
     """The sets from a folder: the record file itself, or packed as .xz, or that cut into parts (.xz.aa, .xz.ab and so on). The records' number and sum are checked."""
     out = {}
-    for tag, (name, many, sha256) in SETS.items():
+    for tag, (name, many, sha256) in sets.items():
         path = os.path.join(folder, name)
         parts = [p for p in (path, path + ".xz") if os.path.exists(p)][:1] or sorted(glob.glob(glob.escape(path) + ".xz.*"))
         if not parts:
@@ -82,6 +83,17 @@ def measure(rec, p):
             side = torch.sign(e[m]).double()
             r[name] = float((p[m] * side).mean()), float((t[m] * side).mean())
     return r
+
+
+def size(rec, p):
+    """How large a network's values are: centipawns for a point of Leela's expected score from -1 to 1, by the straight line through the quiet positions that Leela has below 0.6. A search's
+    margins are made for values of one size, so a new network is brought to that of the one before it"""
+    cp, kind = labels(rec)
+    q = cp.double() / 660.6   # the labels' own scale is 660.6 q / (1 - 0.9751875 q^10)
+    q = q * (1 - 0.9751875 * q ** 10)
+    m = (kind == 0) & (q.abs() < 0.6)
+    q, v = q[m] - q[m].mean(), p[m].double()
+    return float((q * v).sum() / (q * q).sum())
 
 
 @torch.no_grad()

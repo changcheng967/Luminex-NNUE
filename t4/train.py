@@ -130,7 +130,7 @@ def card():
 
 class Job:
     def __init__(self, run, data, work, minutes):
-        self.run, self.work, self.minutes, self.until = run, work, minutes, store.began() + 60 * run["minutes"]
+        self.run, self.data, self.work, self.minutes, self.until = run, data, work, minutes, store.began() + 60 * run["minutes"]
         self.name, self.steps, self.recipe, self.shares = run["name"], run["steps"], recipe(run), shares(run)
         self.saver = self.trouble = self.feed = self.rings = self.first = self.last = self.dead = None
         self.path = lambda name: os.path.join(work, name)
@@ -316,8 +316,8 @@ class Job:
             store.put(f"{self.name}-net", self.S.done, name, self.path(name))
 
     def finish(self):
-        """The engine's file of the weights as they are, its values' size left as trained, and its held-out losses by the engine's own arithmetic. Both go into the store.
-        Gives the losses as trained and the file's"""
+        """The engine's file of the weights as they are, its held-out losses by the engine's own arithmetic, and the same file with values of the shipped network's size, ready to play. That one
+        and the losses go into the store. Gives the losses as trained and the file's"""
         S, path, trained, engine, apart = self.S, self.path(f"{self.name}.nnue"), {}, {}, {}
         if self.run.get("small"):   # the engine cannot read these small layers yet
             trained = {tag: heldout.measure(rec, S.values(rec)) for tag, rec in self.sets.items()}
@@ -333,6 +333,10 @@ class Job:
         lines = [f"{self.name}, {S.done:,} steps, sum {files.digest(path)}, weights clipped {clipped}", *(heldout.text(f"{tag} as trained", r) for tag, r in trained.items()),
                  *(heldout.text(f"{tag} the file", r) for tag, r in engine.items()),
                  "the largest distance between a trainer's value and the file's, in centipawns: " + ", ".join(f"{tag} {x:.3g}" for tag, x in apart.items())]
+        ruler, shipped = heldout.load(self.data, sets=heldout.RULER)["OWN"], files.fetch(self.work)
+        k = heldout.size(ruler, Reference(files.read(shipped)).values(ruler, "engine")) / heldout.size(ruler, E.values(ruler, "engine"))
+        files.write(path, files.scale(files.read(path), k))
+        lines.append(f"the file for the engine: its values times {k:.5f} have the shipped network's size, sum {files.digest(path)}")
         print("\n".join(lines), flush=True)
         if store.TOKEN:
             store.put(f"{self.name}-net", S.done, f"{self.name}.nnue", path)
