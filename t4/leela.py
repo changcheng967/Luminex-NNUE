@@ -9,7 +9,7 @@ and d drawn, for the side to move. best is the place in `moves` of the move that
 The network is BT4-1024x15x32h-swa-6147500 of the Leela Chess Zero project, which gives it to everybody under the Open Database License. How a position becomes its input and how its layers
 follow each other is written after lc0 v0.32.1 (src/neural/encoder.cc, src/neural/onnx/converter.cc). leela_test.py compares what comes out with lc0's own values.
 
-A position comes alone, without the moves before it, as lc0 takes one from a FEN: the seven boards that the input wants besides are the same one again."""
+A position comes alone, without the moves before it, as lc0 takes one from a FEN: the seven boards that the input wants besides are the same one again. search.cpp writes them as they were."""
 import gzip
 import hashlib
 import math
@@ -30,6 +30,7 @@ SIZE, SHA256 = 335897546, "66e6c1b5"
 EPS = 1e-3   # of all norms
 # what a man's four bits stand for: twice the type and 1 for Black, but 12 is a pawn after its double step, 13 and 14 are rooks of White and Black that may castle and 15 is Black's king with
 # Black to move. Here 0 to 5 are White's pawn, knight, bishop, rook, queen and king, 6 to 11 Black's, 12 nobody
+START = "ffff00000000ffff2d844ad200000000111111113e955be3"   # the usual start of a game as a row has it
 MAN = [0, 6, 1, 7, 2, 8, 3, 9, 4, 10, 5, 11, 0, 3, 9, 11, 12]
 
 
@@ -104,6 +105,7 @@ def planes(rows, kind):
     x = torch.zeros(n, 64, 112, dtype=kind, device=dev)
     x[:, :, :12] = F.one_hot(man, 13)[:, :, :12].to(kind)
     old = F.one_hot(before, 13)[:, :, :12].to(kind)
+    old[(rows[:, :24] == torch.tensor(list(bytes.fromhex(START)), dtype=torch.uint8, device=dev)).all(1)] = 0   # nothing comes before the usual start
     for k in range(1, 8):
         x[:, :, 13 * k:13 * k + 12] = old
     x[:, :, 104:106] = torch.where(dark, black, white)[:, None].to(kind)
