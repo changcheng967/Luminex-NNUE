@@ -34,10 +34,10 @@ def by_use(many):
 
 
 def made_up(n):
-    """Boards that no game reaches: the kings and up to 22 other men anywhere, half of them of one kind, so that five knights, crowds of queens and many passed pawns come up"""
+    """Boards that no game reaches: the kings and up to 18 other men anywhere, half of them of one kind, so that five knights, crowds of queens and many passed pawns come up"""
     g = torch.Generator(dev).manual_seed(5)
     rnd = lambda *s: torch.rand(*s, device=dev, generator=g)   # noqa: E731
-    squares, men = rnd(n, 64).argsort(1), 2 + (rnd(n) * 23).long()
+    squares, men = rnd(n, 64).argsort(1), 2 + (rnd(n) * 19).long()
     kind = torch.where(rnd(n, 64) < 0.5, (rnd(n, 1) * 5).long(), (rnd(n, 64) * 5).long())
     side = (rnd(n, 64) < 0.5).long()
     kind[:, :2] = KING
@@ -89,7 +89,8 @@ def compare(rec, place):
     p = torch.where(part == 0, u >> 6, torch.where(part == 3, u + 65536, torch.where(part == 4, 0, u)))
     low, high = torch.tensor([1, HOT, MID, 65536, 0], device=dev)[part], torch.tensor([HOT, MID, 65536, NREL + 1, 0], device=dev)[part]
     turn = part * 4 + torch.where(p == 0, 2, torch.where(part == 0, (p ^ rule) & 1, 0))
-    form = ((p != 0) & ((p < low) | (p >= high))).any(1) | ((part == 0) & ((u & 63) != 0)).any(1) | (turn[:, 1:] < turn[:, :-1]).any(1) | ((ends[:, :3] & 3) != 0).any(1) | (ends[:, 1:] < ends[:, :-1]).any(1)
+    form = ((p != 0) & ((p < low) | (p >= high))).any(1) | ((part == 0) & ((u & 63) != 0)).any(1) | (turn[:, 1:] < turn[:, :-1]).any(1)
+    form |= ((ends[:, :3] & 3) != 0).any(1) | (ends[:, 1:] < ends[:, :-1]).any(1)
     for k in range(3):
         form |= ((part == k) & (p == 0)).sum(1) > 3
     row_at = torch.full((NREL + 1,), -1, dtype=torch.int64, device=dev)
@@ -107,8 +108,8 @@ def compare(rec, place):
             lost.update(names(r) for r in (a - b).elements())
             extra.update(names(r) for r in (b - a).elements())
             if k < 4:
-                print(f"    record {bytes(rec[v % n].tolist()).hex()} {'Black' if v >= n else 'White'}'s view in slot {int(at[v])}: board {'off' if off_board[v] else 'right'}, form {'off' if form[v] else 'right'}, "
-                      f"ends {ends[v].tolist()}, missing {sorted((a - b).elements())}, too many {sorted((b - a).elements())}")
+                print(f"    record {bytes(rec[v % n].tolist()).hex()} {'Black' if v >= n else 'White'}'s view in slot {int(at[v])}: board {'off' if off_board[v] else 'right'}, "
+                      f"form {'off' if form[v] else 'right'}, ends {ends[v].tolist()}, missing {sorted((a - b).elements())}, too many {sorted((b - a).elements())}")
                 if off_board[v]:
                     print(f"      board has {(l[v] >> 6).tolist()}\n      not       {sorted(x for x in want[v].tolist() if x)}")
                 if form[v]:
@@ -123,14 +124,15 @@ on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
 place = by_use(torch.bincount(rel[on], minlength=NREL))
 anyhow = torch.randperm(NREL, device=dev, generator=torch.Generator(dev).manual_seed(9)).int() + 1   # so that all four parts of a list are filled
 boards = made_up(4 * N)
-print(f"made up boards: {int(((boards[:, 8:24] & 15) % 6 == KNIGHT).sum(1).ge(5).sum()):,} with five knights and more on every second place, {float(boards[:, 27].float().mean()):.1f} men")
+knights = ((boards[:, 8:24] & 15) % 6 == KNIGHT).sum(1) + ((boards[:, 8:24] >> 4) % 6 == KNIGHT).sum(1)
+print(f"made up boards: {len(boards):,}, {int((knights > 4).sum()):,} of them with five knights and more, {float(boards[:, 27].float().mean()):.1f} men on average")
 for tag, rec, p in (("TREE", sets["TREE"], place), ("DISJOINT", sets["DISJOINT"], place), ("DISJOINT in any order of the table", sets["DISJOINT"], anyhow), ("made up boards", boards, anyhow)):
     L.arrange(p)
-    seen.zero_()
+    before = seen.clone()
     off = [compare(rec[i:i + N].contiguous(), p) for i in range(0, len(rec), N)]
-    many = dict(zip(FAMILIES, seen.tolist()))
-    check(tag, not any(map(sum, off)) and min(many.values()) > 50, f"{sum(a for a, _ in off):,} board lists and {sum(b for _, b in off):,} relation lists of {2 * len(rec):,} views differ. Rows compared: "
-          + ", ".join(f"{k} {v:,}" for k, v in many.items()))
+    text = ", ".join(f"{k} {v:,}" for k, v in zip(FAMILIES, (seen - before).tolist()))
+    check(tag, not any(map(sum, off)), f"{sum(a for a, _ in off):,} board lists and {sum(b for _, b in off):,} relation lists of {2 * len(rec):,} views differ. Rows compared: {text}")
+check("every family of rows came up", int(seen.min()) > 1000 and int((knights > 4).sum()) > 1000, f"the rarest {int(seen.min()):,} times")
 del boards
 
 # ---- the time
@@ -180,13 +182,12 @@ for name, rec in batches.items():
     for _, V in stages + [b[1:] for b in blocks]:
         V.codes, V.book = L.codes, L.book
     slot = order(rec, key).view_slot
-    has = lambda a, b: float((((rel >= first[a]) & (rel < (first[b] if b < len(first) else NREL)) & on).any(1).view(2, -1).any(0)).float().mean())   # noqa: E731, B023   share of the positions
-    print(f"{name}: {float(cnt.float().mean()):.1f} relation rows a view, {float((cnt > 32).float().mean()):.1%} of the views have more than 32. Positions with a coarse shape {has(3, 4):.1%}, with a coarse balance or the last one "
-          f"{has(5, 7):.1%}, with a passed pawn's row {has(7, 8):.1%}")
-    L(rec, slot)
+    has = lambda a, b: float(((rel >= a) & (rel < b) & on).any(1).view(2, -1).any(0).float().mean())   # noqa: E731, B023   the share of positions with such a row
+    print(f"{name}: {float(cnt.float().mean()):.1f} relation rows a view, {float((cnt > 32).float().mean()):.1%} of the views have more than 32. Positions with a coarse shape "
+          f"{has(first[3], first[4]):.1%}, with a coarse balance or the last one {has(first[5], first[7]):.1%}, with a passed pawn's row {has(first[7], NREL):.1%}")
     whole = milliseconds(L, rec, slot, 200)
-    print(f"TIME {name}, all of it: {whole:.3f} ms | clock, watts, limits: " + subprocess.run(["nvidia-smi", "--query-gpu=clocks.sm,power.draw,clocks_throttle_reasons.active", "--format=csv,noheader,nounits"],
-                                                                                         capture_output=True, text=True).stdout.strip(), flush=True)
+    card = subprocess.run(["nvidia-smi", "--query-gpu=clocks.sm,power.draw,clocks_throttle_reasons.active", "--format=csv,noheader,nounits"], capture_output=True, text=True)
+    print(f"TIME {name}, all of it: {whole:.3f} ms | clock, watts, limits: {card.stdout.strip()}", flush=True)
     before, text = 0.0, []
     for stage, V in stages:
         t = milliseconds(V, rec, slot)

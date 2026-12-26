@@ -20,27 +20,6 @@ RARE = 1 << 21   # places for the uses of rows from MID on, four times what a ba
 PARTS = ("hi", "lo", "mo", "ve", "mx")
 
 
-def compact(rel, cnt, place, mid=MID):
-    """The lists that pairs.h reads, from rows' numbers rel int [slots, k] of which the first cnt [slots] count, in plain PyTorch (the trainer's own kernel writes them at once):
-    uses int16 [slots, 96], counts int32 [slots]"""
-    dev, S = rel.device, rel.shape[0]
-    on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
-    p = torch.where(on, place[rel.clamp(max=ROWS - 1).long()], 0)
-    slot = torch.arange(S, device=dev).view(-1, 1)
-    late = ((p ^ slot ^ (slot >> 1)) & 1) == 1   # hot rows of the other parity come second
-    key = torch.where(~on, 8, torch.where(p < HOT, late.int(), torch.where(p < mid, 3, torch.where(p < 65536, 5, 7))))
-    entry, ends, end = [torch.where(p < HOT, p * 64, torch.where(p < 65536, p, p - 65536))], [], 0
-    for part in ((0, 1), (3,), (5,)):   # up to three entries fill each of these up to a multiple of four
-        n = sum((key == k).sum(1) for k in part)
-        end = end + n + -n % 4
-        ends.append(end)
-        key = torch.cat((key, torch.where(torch.arange(3, device=dev) < (-n % 4).view(-1, 1), part[-1] + 1, 8)), 1)
-        entry.append(p.new_zeros(S, 3))
-    entry = torch.gather(torch.cat(entry, 1), 1, torch.sort(key, dim=1, stable=True).indices)[:, :USES]
-    counts = ends[0] | ends[1] << 8 | ends[2] << 16 | (end + (key == 7).sum(1)).clamp(max=USES) << 24
-    return torch.where(entry > 32767, entry - 65536, entry).to(torch.int16).contiguous(), counts.int().contiguous()
-
-
 class Pairs:
     def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID, options=()):
         self.slots, self.dev, self.sw, self.aw, self.mid = slots, dev, sw, aw, mid
@@ -118,9 +97,13 @@ class Pairs:
         torch.cumsum(self.users, 0, dtype=torch.int32, out=self.start)
         self.k_rare(o.bg, uses, counts, self.users, self.start, self.ent, grid=160, block=256)
 
-    def step(self, gx, o, uses, counts, gain, rate, b1, b2, eps, root, seed):
-        with self.timer("pairs add"):
+    def move(self, gx, gain, rate, b1, b2, eps, root, seed):
+        """The optimizer's step after add()"""
+        self.k_step(self.hi, self.lo, self.mo, self.ve, self.mx, self.far, self.near, self.start, self.ent, gx, gain, float(rate), float(b1), float(b2), float(eps), float(root),
+                    (int(seed) * 40503 * 65537 + 12345) % (1 << 30), grid=640, block=256)
+
+    def step(self, gx, o, uses, counts, gain, *how):
+        with self.timer("relation rows' gradients"):
             self.add(gx, o, uses, counts)
-        with self.timer("pairs step"):
-            self.k_step(self.hi, self.lo, self.mo, self.ve, self.mx, self.far, self.near, self.start, self.ent, gx, gain, float(rate), float(b1), float(b2), float(eps), float(root), (int(seed) * 40503 * 65537 + 12345) % (1 << 30),
-                        grid=640, block=256)
+        with self.timer("relation table's step"):
+            self.move(gx, gain, *how)
