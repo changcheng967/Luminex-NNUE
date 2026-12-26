@@ -21,6 +21,11 @@ def whole(w):
     return torch.round(w * s.unsqueeze(-1)).clamp(-127, 127), s, (s * 127.0).reciprocal()
 
 
+def times(a, b):
+    """The product of two stacks of small matrices without cuBLAS, which wants card memory of its own"""
+    return (a.unsqueeze(-1) * b.unsqueeze(-3)).sum(-2)
+
+
 class Muon(torch.optim.AdamW):
     """AdamW for all but the weights `turned`, stacks of matrices. Those follow their momentum with its singular values made nearly equal, so the small directions of a gradient move them as far as the
     large ones do. Muon (Jordan and others 2024) with the scale of Liu and others 2025, whose five rounds by Newton and Schulz these are"""
@@ -40,8 +45,9 @@ class Muon(torch.optim.AdamW):
                 x = x if x.shape[-2] <= x.shape[-1] else x.mT
                 x = x / x.square().sum((-2, -1), keepdim=True).sqrt().clamp(min=1e-30)
                 for _ in range(5):
-                    s = x @ x.mT
-                    x = 3.4445 * x - 4.7750 * (s @ x) + 2.0315 * (s @ (s @ x))
+                    s = times(x, x.mT)
+                    y = times(s, x)
+                    x = 3.4445 * x - 4.7750 * y + 2.0315 * times(s, y)
                 x = x if x.shape == p.shape else x.mT
                 p.mul_(1.0 - group["lr"] * group["weight_decay"]).sub_(x, alpha=0.2 * max(p.shape[-2:]) ** 0.5 * group["lr"])
                 p.grad = None

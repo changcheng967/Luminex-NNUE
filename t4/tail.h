@@ -116,7 +116,7 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         float cp = 300.f * y, t = fminf(fmaxf((float)(short)(x[3] & 0xFFFFull), -clip), clip);
         float ps = logistic(cp * (1.f / 400.f)), e = ps - logistic(t * (1.f / 400.f)), ae = fabsf(e);
         float w = (DECIDED && fminf(fabsf(cp), fabsf(t)) >= DECIDED && cp * t > 0.f ? wn[p] * LESS : wn[p]) * (e > 0.f ? 1.f + UNEVEN : 1.f);
-        if (LEVEL > 0.f && fabsf(cp) < LEVEL) w *= EVEN + (1.f - EVEN) * (fabsf(cp) / LEVEL);
+        if (fabsf(cp) < LEVEL) w *= EVEN + (1.f - EVEN) * (fabsf(cp) / fmaxf(LEVEL, 1.f));
         value[p] = cp;
         const float side = e > 0.f ? 1.f - FLOOR : FLOOR;
         loss[p] = (FLOOR > 0.f ? side * (ae < NEAR ? ae * ae / (2.f * NEAR) : ae - NEAR / 2.f) : ae * ae * ae) * w;
