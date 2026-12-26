@@ -1,4 +1,5 @@
-# what the fourth card works through until the end of December 2026. G0 is the control for G1 on the first card. Against K0: a kind of rows less, a form of the small layers
+# what the fourth card works through until the end of December 2026. G0 is the control for G1 on the first card. Z8 against Z0: twice the rate. Against K0: a kind of rows less, a form of the small layers
 G0
+Z8
 P0
 T2
