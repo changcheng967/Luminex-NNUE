@@ -19,12 +19,19 @@ struct Rows {
     i64 n, room;
 };
 
+// Whether White's or Black's king could be taken. in_check() leaves out the other king
+FN bool hit(u64 all, u64 t0, u64 t1, u64 t2, u64 black, bool white)
+{
+    const u64 mine = white ? all & ~black : black, kings = t0 & t2 & all;
+    return in_check(all, t0, t1, t2, black, white) || (TAB.leap[1][first(kings & mine)] & kings & ~mine);
+}
+
 // The board after a move, and whether it left the mover's king safe
 template <bool White> FN bool tried(Game& g)
 {
     u8 nobody[72];
     make<White>(g, nobody);
-    return !in_check(g.us | g.them, g.planes[0], g.planes[1], g.planes[2], g.planes[3], White);
+    return !hit(g.us | g.them, g.planes[0], g.planes[1], g.planes[2], g.planes[3], White);
 }
 
 // Calls `take` for every move that the men may make, whatever it does to the own king. Promotions come as moves onto the last rank and are the caller's to refuse
@@ -60,7 +67,7 @@ template <bool White, class Take> FN void each_move(const Game& g, Take&& take)
                 bool safe = true;   // the king passes no attacked square. He is not in check, since nobody asks for positions in check
                 for (u64 w = way; w; w &= w - 1) {
                     const u64 to = w & -w, move = from | to;
-                    safe &= !in_check(all ^ move, t0 ^ move, t1, t2 ^ move, White ? g.planes[3] : g.planes[3] ^ move, White);
+                    safe &= !hit(all ^ move, t0 ^ move, t1, t2 ^ move, White ? g.planes[3] : g.planes[3] ^ move, White);
                 }
                 if (safe) {
                     h.to = rook;
