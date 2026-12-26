@@ -14,7 +14,6 @@ from pairs import HOT, ROWS, TILES, Pairs, compact   # noqa: E402
 from step import NREL, Step   # noqa: E402
 
 N, dev, bad = 131072, "cuda", []
-SRC = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pairs.h"), encoding="utf-8").read()
 
 
 def check(name, ok, text=""):
@@ -52,6 +51,18 @@ def uses_of(rec):
     return o, many
 
 
+def list_rare(p):
+    """The uses of the rows from place mid on as pairs, and their number by row, in plain PyTorch. The trainer's own kernel writes them with the lists"""
+    on = torch.arange(S.rel.shape[1], device=dev) < S.cnt.view(-1, 1)
+    place, slot = p.place[S.rel[on].long()], torch.arange(S.rel.shape[0], device=dev, dtype=torch.int32).view(-1, 1).expand_as(on)[on]
+    far = place >= p.mid
+    n = int(far.sum())
+    p.rare[:n] = torch.stack((place[far], slot[far]), 1)
+    p.many.fill_(n)
+    p.users.copy_(torch.bincount(place[far].long() - p.mid + 1, minlength=len(p.users)).int())
+    return p.users.clone()
+
+
 def plain_sums(rel, cnt, gx):
     """The rows' gradients in 32 bits, [TILES, ROWS, 32] by row"""
     on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
@@ -83,12 +94,15 @@ for name, r in batches.items():
     g = torch.round(g * torch.exp(torch.rand((1, S.board.slots, 1), device=dev) * 3 - 1) * 4).clamp(-2047, 2047).int()
     gx = ((g[..., 1::2] << 16) + g[..., 0::2]).int().contiguous()
     del g
+    list_rare(P)
     P.add(gx, o, uses, counts)
     want = plain_sums(S.rel, S.cnt, gx)
     got = lanes(P.far)
     got[:, :HOT] = P.near
-    got = got[:, P.place.long()]
-    check(f"{name}, the rows' gradients", torch.equal(got, want) and int((want != 0).sum()) > 1e6, f"{int((got != want).sum())} of {want.numel():,} sums differ, the largest is {int(want.abs().max()):,}, outside shared memory {int(want[:, P.place.long() >= HOT].abs().max()):,}")
+    row = torch.nonzero(P.place < P.mid).view(-1)
+    got = got[:, P.place[row].long()]
+    check(f"{name}, the gradients of the rows below place {P.mid}", torch.equal(got, want[:, row]) and int((got != 0).sum()) > 1e6,
+          f"{int((got != want[:, row]).sum())} of {got.numel():,} sums differ, the largest is {int(want.abs().max()):,}, outside shared memory {int(want[:, P.place.long() >= HOT].abs().max()):,}")
 
     # the optimizer against the plain formula, from made up moments
     gen = torch.Generator(dev).manual_seed(11)
@@ -99,7 +113,7 @@ for name, r in batches.items():
     x0 = v0 + (torch.rand((ROWS, 256), device=dev, generator=gen) * 300).int()
     P.mo.copy_(P.by_place(pair(mb))); P.ve.copy_(P.by_place(pair(v0))); P.mx.copy_(P.by_place(pair(x0)))
     rate, b1, b2, eps, root = 4.4e-4 / (1 - 0.9 ** 50), 0.9, 0.999, 2e-7, (1 - 0.999 ** 50) ** -0.5
-    P.k_step(P.hi, P.lo, P.mo, P.ve, P.mx, P.far, P.near, gain, rate, b1, b2, eps, root, 777, grid=640, block=256)
+    P.k_step(P.hi, P.lo, P.mo, P.ve, P.mx, P.far, P.near, P.start, P.ent, gx, gain, rate, b1, b2, eps, root, 777, grid=640, block=256)
     m1 = b1 * (mb << 16).view(torch.float32) + (1 - b1) * G
     v1 = b2 * wide(v0) + (1 - b2) * G * G
     mk, vk, xk = (apart(P.by_row(getattr(P, k))) for k in ("mo", "ve", "mx"))
@@ -112,52 +126,26 @@ for name, r in batches.items():
     n = ROWS * 256
     check(f"{name}, the optimizer's step", offw == 0 and offm + offv < 1e-5 * n and not P.far.any() and not P.near.any(),
           f"{offw} weights, {offm} and {offv} moments of {n:,} off, largest difference {float(off.max()):.1f} steps of 2^-27 of ways up to {float(way.abs().max()):.0f}, the sums are {'empty' if not P.far.any() and not P.near.any() else 'NOT empty'} again")
-    del G, m1, v1, mk, vk, xk, lowest, way, off, want, got, mb, v0, x0
+    del G, m1, v1, mk, vk, xk, lowest, way, off, want, got, mb, v0, x0, row
     P.load(w)
     torch.cuda.empty_cache()
 
-    T = Timer()
-    for i in range(24):
-        T.on = i >= 4
-        with T("the views' sums before"):
-            S.board.relations(o, S.rhi, S.hot, S.hcnt, S.cold, S.ccnt)
-        with T("the views' sums"):
-            P.sums(o, uses, counts, xr)
-        with T("adding the gradients"):
-            P.add(gx, o, uses, counts)
-        with T("the optimizer"):
-            P.k_step(P.hi, P.lo, P.mo, P.ve, P.mx, P.far, P.near, gain, 1e-12, b1, b2, eps, root, i, grid=640, block=256)
-    print(f"TIME {name}: " + ", ".join(f"{k} {v:.2f}" for k, v in T.report().items()) + " ms", flush=True)
-
-def timed(q, kernel, uses, counts):
-    T = Timer()
-    for i in range(24):
-        T.on = i >= 4
-        with T("x"):
-            if kernel == "add":
-                q.add(gx, o, uses, counts)
-            else:
+    for mid in (16384, 24576, 32768, 49152):
+        q = Pairs(S.board.slots, mid=mid)
+        for k in ("hi", "lo", "mo", "ve", "mx", "near", "place"):
+            setattr(q, k, getattr(P, k))
+        users, T = list_rare(q), Timer()
+        for i in range(24):
+            T.on = i >= 4
+            q.users.copy_(users)
+            with T("the views' sums"):
                 q.sums(o, uses, counts, xr)
-    P.far.zero_()
-    P.near.zero_()
-    return T.report()["x"]
-
-
-def other(src=SRC, **shape):
-    q = Pairs(S.board.slots, source=src, **shape)
-    for k in ("hi", "lo", "mo", "ve", "mx", "far", "near", "place"):
-        setattr(q, k, getattr(P, k))
-    return q
-
-
-for beyond in (HOT, 8192, 16384, 24576, 32768, 49152, 65536, None):   # where does the second level cache stop helping?
-    u, c = compact(S.rel, S.cnt, P.place, beyond)
-    kept = float((counts >> 16).sum()) if beyond is None else float(many[P.place < beyond].sum()) / total
-    print(f"PART rows up to place {beyond}" + (f", {kept:.1%} of the uses" if beyond else ", all") + f": sums {timed(P, 'sums', u, c):.2f} ms, add {timed(P, 'add', u, c):.2f} ms", flush=True)
-for aw in (8, 16, 24):
-    q = other(aw=aw, sw=max(aw, 16))
-    print(f"PART {aw} warps: add {timed(q, 'add', uses, counts):.2f} ms, {max(aw, 16)} warps: sums {timed(q, 'sums', uses, counts):.2f} ms", flush=True)
-    del q
+            with T("adding the gradients"):
+                q.add(gx, o, uses, counts)
+            with T("the optimizer"):
+                q.k_step(q.hi, q.lo, q.mo, q.ve, q.mx, q.far, q.near, q.start, q.ent, gx, gain, 1e-12, b1, b2, eps, root, i, grid=640, block=256)
+        print(f"TIME {name}, {int(q.many)} uses from place {mid} on ({int(q.many) / total:.1%}): " + ", ".join(f"{k} {v:.2f}" for k, v in T.report().items()) + " ms", flush=True)
+        del q
 print("memory at most", torch.cuda.max_memory_allocated() // 2 ** 20, "MiB")
 print("ALL CHECKS PASS" if not bad else "FAILED: " + ", ".join(bad), flush=True)
 sys.stdout.flush()

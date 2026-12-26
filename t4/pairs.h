@@ -1,10 +1,11 @@
 // The relation table (attacks, pairs of pawns, pawn shapes, balance, passed pawns: 121,724 rows of 256 lanes, 26 of them in a view), for one card of
 // compute capability 7.5: its rows' sums for the forward pass, the gradient of its rows, and its optimizer's step.
 //
-// Use is very uneven. The 1,015 most used rows have three uses of five, the 30,000 most used ones nineteen of twenty. So the table lies in the card's memory in the
+// Use is very uneven. The 1,015 most used rows have half of the uses, the 32,000 most used ones 93 of a hundred. So the table lies in the card's memory in the
 // order of use, one tile of 32 lanes behind the other: [8][NREL + 1][16 words], place 0 the row of zeros, place 1 the most used row. The first HOT places of
-// a tile fill the shared memory of a multiprocessor, and of the others all that matter fit into the second level cache as long as everybody works on one tile.
-// sums() reads that way and add_uses() adds that way, by atomic adds into shared memory and into the cache. Nothing is sorted, and a view's gradient is read once a tile.
+// a tile fill the shared memory of a multiprocessor, and those below MID fit into the second level cache as long as everybody works on one tile.
+// sums() reads that way and add_uses() adds that way, by atomic adds into shared memory and into the cache. A view's gradient is read once a tile for them. The rows from MID
+// on have a few views each, and step_rows() adds those up itself.
 //
 // Words and numbers are board.h's: two lanes a word, V = b * 65536 + a with a signed, gradients in whole numbers. A row outside shared memory has a few hundred
 // uses in a batch at most, so its sums stay far inside 16 bits. The hot rows' sums are 32 bits wide in the end.
@@ -21,6 +22,9 @@ typedef unsigned short u16;
 #endif
 #ifndef HOT
 #define HOT 1016     // places in shared memory, 0 among them
+#endif
+#ifndef MID
+#define MID 32768    // the first place whose uses are listed by row
 #endif
 #ifndef SW
 #define SW 32        // warps in a block of sums()
@@ -97,7 +101,7 @@ DEV void add_one(u32* r, u32 place, u32 x) {
     if (place) atomicAdd(r + (size_t)place * 16, x);   // an entry that only fills up the list is nobody's
 }
 
-// The rows' gradients. gx [8][SLOTS][16]: the views' ones in words. far [8][PLACES][16] words: added to, for the places from HOT on, zero before. near [8][HOT][32]: 32-bit sums of the hot rows,
+// The gradients of the rows below MID. gx [8][SLOTS][16]: the views' ones in words. far [8][MID][16] words: added to, for the places from HOT on, zero before. near [8][HOT][32]: 32-bit sums of the hot rows,
 // added to, zero before. Sixteen threads have a view, a word each, so an add takes two whole rows at a time. The cache likes whole rows, and in shared memory two neighbours'
 // rows lie on different banks, since their lists begin with different parities.
 extern "C" __global__ __launch_bounds__(AW * 32) void add_uses(const u32* gx, const int* groups, const u16* uses, const u32* counts, u32* far, int* near) {
@@ -105,7 +109,7 @@ extern "C" __global__ __launch_bounds__(AW * 32) void add_uses(const u32* gx, co
     for (int i = tid; i < HOT * 4; i += AW * 32) shared4[i] = make_uint4(0u, 0u, 0u, 0u);
     __syncthreads();
     char* const sum = (char*)((u32*)shared4 + w);
-    u32* const tab = far + (size_t)t * (PLACES * 16) + w;
+    u32* const tab = far + (size_t)t * (MID * 16) + w;
     const u32* const mine = gx + (size_t)t * (SLOTS * 16) + w;
     // pairs of slots, 8 a group
     for (int k = (int)((long long)blockIdx.x * n / SMS) * 8 + (tid >> 5), to = (int)(((long long)blockIdx.x + 1) * n / SMS) * 8; k < to; k += AW) {
@@ -127,7 +131,6 @@ extern "C" __global__ __launch_bounds__(AW * 32) void add_uses(const u32* gx, co
             add_one(tab, o.y & 0xFFFFu, x);
             add_one(tab, o.y >> 16, x);
         }
-        for (int j = e.middle; j < e.all; ++j) add_one(tab, l[j] + 65536u, x);
     }
     __syncthreads();
     near += (size_t)t * (HOT * 32);
@@ -158,29 +161,50 @@ DEV int step(int w, u32& m16, u32& v16, u32& x16, float g, const Adam& A, u32 r)
     return imin(imax(w - (__float_as_int(fmaf(d, 134217728.f, 12582912.f)) - 0x4B400000), -LIMIT), LIMIT);
 }
 
-// Every row's step. All parts of the table lie like hi: eight weights of a tile's row at each place of a uint4. near and far are zero again afterwards. gain [256]: a lane's unit
-extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, uint4* far, int4* near, const float* gain, float rate, float b1, float b2, float eps, float root, int seed) {
-    const Adam A = {rate, b1, b2, eps, root};
+// The slots of every row from MID on behind each other: those of place MID + r are ent [start[r] to start[r + 1]). rare: pairs of place and slot, many: how many. users is zero again afterwards.
+extern "C" __global__ void place_uses(const uint2* rare, const int* many, int* users, const int* start, int* ent) {
     const int all = blockDim.x * gridDim.x;
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < TILES * PLACES * 4; i += all) {
-        const int t = i / (PLACES * 4), k = i - t * (PLACES * 4), place = k >> 2;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < *many; i += all) {
+        const uint2 e = rare[i];
+        const int r = (int)e.x - MID, left = atomicAdd(&users[r + 1], -1);
+        ent[start[r] + left - 1] = (int)e.y;
+    }
+}
+
+// Every row's step. All parts of the table lie like hi. A warp has a row, a thread eight lanes of it. near and far are zero again afterwards. gain [256]: a lane's unit
+extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, uint4* far, int4* near, const int* start, const int* ent, const uint4* gx, const float* gain,
+                                     float rate, float b1, float b2, float eps, float root, int seed) {
+    const Adam A = {rate, b1, b2, eps, root};
+    const int lane = threadIdx.x & 31, t = lane >> 2, s = lane & 3, all = gridDim.x * (blockDim.x >> 5);
+    const float* gn = gain + lane * 8;
+    for (int place = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5); place < PLACES; place += all) {
         if (place == 0) continue;
-        const float* gn = gain + t * 32 + (k & 3) * 8;
+        const size_t i = ((size_t)t * PLACES + place) * 4 + s;
         float g[8];
         if (place < HOT) {
-            int4* p = near + (size_t)(t * HOT * 4 + k) * 2;
+            int4* p = near + ((size_t)t * HOT + place) * 8 + s * 2;
             const int4 x = p[0], y = p[1];
             g[0] = (float)x.x; g[1] = (float)x.y; g[2] = (float)x.z; g[3] = (float)x.w; g[4] = (float)y.x; g[5] = (float)y.y; g[6] = (float)y.z; g[7] = (float)y.w;
             p[0] = p[1] = make_int4(0, 0, 0, 0);
         } else {
-            const uint4 x = far[i];
+            uint4 x = make_uint4(0u, 0u, 0u, 0u);
+            if (place < MID) {
+                uint4* p = far + ((size_t)t * MID + place) * 4 + s;
+                x = *p;
+                if (x.x | x.y | x.z | x.w) *p = make_uint4(0u, 0u, 0u, 0u);
+            } else {
+                const uint4* const mine = gx + (size_t)t * (SLOTS * 4) + s;
+                for (int k = start[place - MID], to = start[place - MID + 1]; k < to; ++k) {
+                    const uint4 y = mine[(size_t)ent[k] * 4];
+                    x.x += y.x; x.y += y.y; x.z += y.z; x.w += y.w;
+                }
+            }
             const u32 u[4] = {x.x + 0x80008000u, x.y + 0x80008000u, x.z + 0x80008000u, x.w + 0x80008000u};   // both sums counted from -32768, as the low bits of a float
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 g[2 * j] = __uint_as_float((u[j] & 0xFFFFu) | 0x4B000000u) - 8421376.f;
                 g[2 * j + 1] = __uint_as_float(joined(u[j], 0x4B00u, 16)) - 8421376.f;
             }
-            if (x.x | x.y | x.z | x.w) far[i] = make_uint4(0u, 0u, 0u, 0u);
         }
         const uint4 H = hi[i], L = lo[i], M = mo[i], V = ve[i], X = mx[i];
         u32 h[4] = {H.x, H.y, H.z, H.w}, l[4] = {L.x, L.y, L.z, L.w}, m[4] = {M.x, M.y, M.z, M.w}, v[4] = {V.x, V.y, V.z, V.w}, x[4] = {X.x, X.y, X.z, X.w};

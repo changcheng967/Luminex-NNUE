@@ -14,19 +14,17 @@ import torch
 from cuda import Module, Timer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROWS, TILES, HOT, USES, SMS = 121724, 8, 1016, 96, 40
+ROWS, TILES, HOT, MID, USES, SMS = 121724, 8, 1016, 32768, 96, 40
+RARE = 1 << 21   # places for the uses of rows from MID on, four times what a batch of 131,072 has
 PARTS = ("hi", "lo", "mo", "ve", "mx")
 
 
-def compact(rel, cnt, place, beyond=None):
+def compact(rel, cnt, place):
     """The lists that pairs.h reads, from rows' numbers rel int [slots, k] of which the first cnt [slots] count, in plain PyTorch (the trainer's own kernel writes them at once):
-    uses int16 [slots, 96], counts int32 [slots]. beyond: rows with this place and later ones are left out, for timings"""
+    uses int16 [slots, 96], counts int32 [slots]"""
     dev, S = rel.device, rel.shape[0]
     on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
     p = torch.where(on, place[rel.clamp(max=ROWS - 1).long()], 0)
-    if beyond is not None:
-        on = on & (p < beyond)
-        p = torch.where(on, p, 0)
     hot, middle, far = on & (p < HOT), on & (p >= HOT) & (p < 65536), on & (p >= 65536)
     slot = torch.arange(S, device=dev).view(-1, 1)
     late = ((p ^ slot ^ (slot >> 1)) & 1) == 1   # hot rows of the other parity come second
@@ -43,16 +41,19 @@ def compact(rel, cnt, place, beyond=None):
 
 
 class Pairs:
-    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, source=None, **more):
-        self.slots, self.dev, self.sw, self.aw = slots, dev, sw, aw
+    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID):
+        self.slots, self.dev, self.sw, self.aw, self.mid = slots, dev, sw, aw, mid
         if timer is None:
             timer = Timer()
             timer.on = False
         self.timer = timer
-        self.mod = Module(source or open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, SMS=SMS, SW=sw, AW=aw, **more), "pairs.h")
+        self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw), "pairs.h")
         self.k_sums, self.k_add, self.k_step = self.mod.kernel("sums", HOT * 64, "shared"), self.mod.kernel("add_uses", HOT * 64, "shared"), self.mod.kernel("step_rows", carveout="cache")
+        self.k_place = self.mod.kernel("place_uses", carveout="cache")
         zero = lambda *s: torch.zeros(s, dtype=torch.int32, device=dev)   # noqa: E731
-        self.hi, self.lo, self.mo, self.ve, self.mx, self.far = (zero(TILES, ROWS + 1, 16) for _ in range(6))
+        self.hi, self.lo, self.mo, self.ve, self.mx = (zero(TILES, ROWS + 1, 16) for _ in range(5))
+        self.far, self.rare, self.many = zero(TILES, mid, 16), zero(RARE, 2), zero(1)
+        self.users, self.start, self.ent = zero(ROWS + 2 - mid), zero(ROWS + 2 - mid), zero(RARE)
         self.near = zero(TILES, HOT, 32)
         self.place = torch.arange(1, ROWS + 1, dtype=torch.int32, device=dev)
 
@@ -110,11 +111,14 @@ class Pairs:
         self.k_sums(self.hi, o.bg, uses, counts, xr, grid=self._grid(), block=32 * self.sw)
 
     def add(self, gx, o, uses, counts):
+        """The rows below MID, and the lists of uses of the others, whose pairs of place and slot stand in rare (the first many of them) and whose numbers at users, one place on"""
         self.k_add(gx, o.bg, uses, counts, self.far, self.near, grid=self._grid(), block=32 * self.aw)
+        torch.cumsum(self.users, 0, dtype=torch.int32, out=self.start)
+        self.k_place(self.rare, self.many, self.users, self.start, self.ent, grid=160, block=256)
 
     def step(self, gx, o, uses, counts, gain, rate, b1, b2, eps, root, seed):
         with self.timer("pairs add"):
             self.add(gx, o, uses, counts)
         with self.timer("pairs step"):
-            self.k_step(self.hi, self.lo, self.mo, self.ve, self.mx, self.far, self.near, gain, float(rate), float(b1), float(b2), float(eps), float(root), (int(seed) * 40503 * 65537 + 12345) % (1 << 30),
+            self.k_step(self.hi, self.lo, self.mo, self.ve, self.mx, self.far, self.near, self.start, self.ent, gx, gain, float(rate), float(b1), float(b2), float(eps), float(root), (int(seed) * 40503 * 65537 + 12345) % (1 << 30),
                         grid=640, block=256)
