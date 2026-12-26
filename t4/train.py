@@ -29,8 +29,9 @@ held-out sets, worst: how many times the start's loss they may show. minutes: a 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the
 small layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h. `drawn` lets the run begin from
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
-beginning. `more` lists sets in feed.MORE from which the source `ex` comes, `older` is how many GB of feed.OLDER join the games, other ones in every job. `flat` true keeps the rate where it
-is, so such a run never cools and is there for others to begin from: {"run": NAME, "now": true} as `start` takes its newest saved state."""
+beginning. `more` lists sets in feed.MORE from which the source `ex` comes, `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
+alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+{"run": NAME, "now": true} as `start` takes its newest saved state."""
 import argparse
 import glob
 import json
@@ -59,7 +60,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "gates", "drawn", "warm", "more", "older", "flat")
+MAY = ("without", "small", "decided", "gates", "drawn", "warm", "more", "older", "flat", "t91")
 
 
 class Broken(Exception):
@@ -161,7 +162,7 @@ class Job:
 
         def work():
             try:
-                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed))
+                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91")))
                 self.rings = Rings(feed.fill, {kind: (k, ring[kind], run["sources"][kind]["draws"]) for kind, (k, _) in self.shares.items()}, seed)
                 self.feed = feed
             except Exception as e:

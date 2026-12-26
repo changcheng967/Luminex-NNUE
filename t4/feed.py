@@ -70,6 +70,8 @@ RING = {"games": 100e6, "sfm": 20e6, "sfe": 20e6, "rm": 20e6, "rr": 10e6, "ex": 
 # bytes of the files, December 2026. A file that has another size by now is left out, with a message
 T91 = {"2025-11": 3906715062, "2025-12": 7666258506, "2026-01": 5051528565, "2026-02": 2439059849, "2026-03": 1316671715, "2026-04": 1119953825,
        "2026-05": 1571867246, "2026-06": 1446321586, "2026-07": 1526376947, "2026-08": 432909354, "2026-10": 334927808}
+T91_SEARCH = {"2025-11": 3402787754, "2025-12": 6599604651, "2026-02": 2078105095, "2026-03": 1124221385, "2026-04": 957284675, "2026-05": 1342524564, "2026-06": 1235123802,
+              "2026-07": 1304037582, "2026-08": 369760003, "2026-10": 286341852}   # the same games with the value that Leela's own search gave to the best move
 T80 = {"2024-01": 9253615038, "2024-02": 8325815095, "2024-03": 10555979821, "2024-04": 14818926227, "2024-05": 10646987310, "2024-06": 9516044713}
 MORE = {   # further sets of positions with Leela's values, each position a row of its own: about 40, 21 and 20 million
     "siblings": (("sibling-groups-bt4", "sibling-groups-3cand-quiet.0.binpack", 1358376498),),   # after one of the three best quiet moves
@@ -137,19 +139,23 @@ GAMES3 = """
 """
 
 
-def files(site=SITE, more=(), older=0, seed=0):
+def files(site=SITE, more=(), older=0, seed=0, t91=None):
     """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE. older: bytes of the
-    files in OLDER that join the games, or a little more, others for another seed"""
+    files in OLDER that join the games, or a little more, others for another seed. t91: "bt4" or "search" for the games of test91 alone, without January, under those labels"""
     out = []
 
     def add(source, name, dataset, path, size, end=None, sha256=""):
         out.append((source, name, f"{site}/datasets/{dataset}/resolve/main/{path}", size, size if end is None else end, sha256))
 
-    for ym, size in T91.items():
+    for ym, size in T91_SEARCH.items() if t91 == "search" else ():
+        add("games", f"t91_{ym}", "xushawn/t91-lgs", f"binpacks/base/test91-{ym}-{MONTHS[int(ym[5:]) - 1]}.base.binpack", size)
+    for ym, size in T91.items() if t91 != "search" else ():
+        if t91 and ym == JANUARY:
+            continue
         month = f"{ym}-{MONTHS[int(ym[5:]) - 1]}"
         held = {"end": size - KEPT_BACK, "sha256": JANUARY_SUM} if ym == JANUARY else {}
         add("games", f"t91_{ym}", "xushawn/t91-lgs", f"binpacks/v6-bt4/test91-{month}-150gb6p.v6.relabel-BT4-tf13tune-histfix.binpack", size, **held)
-    for ym, size in T80.items():
+    for ym, size in T80.items() if not t91 else ():
         month = f"{ym}-{MONTHS[int(ym[5:]) - 1]}"
         add("games", f"t80_{ym}", "xushawn/test80-bt4-relabel", f"test80-{month}-2tb7p.min-v2.v6.relabel-BT4-tf13tune-histfix.binpack", size)
     for k, size in enumerate(SEARCHED, 1):   # from 1 on, file 000 is not to be read
