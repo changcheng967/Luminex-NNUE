@@ -1,0 +1,4 @@
+# what the fourth card works through until the end of December 2026. G0 is the control for G1 on the first card. Against K0: a kind of rows less, a form of the small layers
+G0
+P0
+T2

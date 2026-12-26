@@ -1,0 +1,57 @@
+{
+  "name": "Q5",
+  "what": "20,000 steps that fit V5's end to the engine's whole numbers, as Q2 did it for V2, on V5's mix of positions",
+  "engine": true,
+  "steps": 20000,
+  "positions": 131072,
+  "lr": 2e-05,
+  "tail": 4.0,
+  "relation": 0.0,
+  "decay": 0.01,
+  "eps": 2e-07,
+  "betas": [
+    0.9,
+    0.999
+  ],
+  "seed": 4,
+  "start": {
+    "run": "V5"
+  },
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    }
+  },
+  "decoders": 2,
+  "fill": 0.25,
+  "choose": 5000,
+  "look": 2500,
+  "worst": 1.7,
+  "minutes": 170,
+  "save_minutes": 60
+}
