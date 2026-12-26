@@ -530,24 +530,33 @@ struct Lines {
     i64 room;
 };
 
-template <bool White> const u8* tell_game(Lines& lines, Game g, u8* at, const u8* text, const u8* end, unsigned plies, int clock)
+Board board_of(const Game& g, bool white, int clock)
 {
     Board b;
     b.planes = g.planes;
     b.all = g.us | g.them;
     b.still = g.still;
-    b.step = 0;
+    b.step = g.step;
     b.clock = clock;
-    b.white = White;
+    b.back = 0;
+    b.white = white;
+    b.key = key_of(b);
+    return b;
+}
+
+std::string word_of(const Game& g)   // the move that stands in a game
+{
+    const bool pawn = !(g.from & (g.planes[0] | g.planes[1] | g.planes[2])), last = pawn && (g.to & (RANK | RANK << 56));
+    return text_of(code_of(g) | (g.kind == CASTLE ? 2 : g.kind == PASSANT ? 3 : last ? int(g.man & 7) + 3 : 0) << 12);
+}
+
+template <bool White> const u8* tell_game(Lines& lines, Game g, u8* at, const u8* text, const u8* end, unsigned plies, int clock)
+{
+    const Board b = board_of(g, White, clock);
     std::string moves, values;
-    const auto note = [&] {
-        const bool pawn = !(g.from & (g.planes[0] | g.planes[1] | g.planes[2])), last = pawn && (g.to & (RANK | RANK << 56));
-        const int kind = g.kind == CASTLE ? 2 : g.kind == PASSANT ? 3 : last ? int(g.man & 7) + 3 : 0;
-        moves += (moves.empty() ? "" : " ") + text_of(code_of(g) | kind << 12);
-    };
     bool white = White;
     do {
-        note();
+        moves += (moves.empty() ? "" : " ") + word_of(g);
         white ? make<true>(g, at) : make<false>(g, at);
         white = !white;
         if (!(white ? next<true>(g, at, text) : next<false>(g, at, text)) || text + (g.bit >> 3) > end)
@@ -586,6 +595,19 @@ i64 search_games(const u8* chunk, u32 n, char* out, i64 room)
     }
     std::memcpy(out, lines.out.data(), lines.out.size());
     return i64(lines.out.size());
+}
+
+// A row as its position, a tab and its move. Gives the length, -1 for a broken one
+int search_row(const u8* row, char* out)
+{
+    u8 at[72];
+    unsigned plies, clock;
+    Game g;
+    if (!read_head(row, g, at, plies, clock))
+        return -1;
+    const std::string s = fen_of(board_of(g, !(g.us & g.planes[3]), int(clock))) + "\t" + word_of(g);
+    std::memcpy(out, s.data(), s.size());
+    return int(s.size());
 }
 
 // lines: a game each, its start as a FEN, a tab, its moves as UCI writes them. length: positions in a stretch. begin: the first ply that is searched. Null for broken input, see feed_error()

@@ -34,7 +34,7 @@ def library():
         lib = feed.built("search.cpp")
         p, i, n = ctypes.c_void_p, ctypes.c_int, ctypes.c_int64
         for name, res, args in (("search_open", p, [ctypes.c_char_p, i, i, i, i]), ("search_ask", i, [p, p, p, p, p]), ("search_tell", None, [p, p, p, p]), ("search_lines", n, [p, p, n, p]),
-                                ("search_close", None, [p]), ("search_widest", i, []), ("search_perft", n, [ctypes.c_char_p, i]), ("search_games", n, [p, ctypes.c_uint32, p, n]),
+                                ("search_close", None, [p]), ("search_widest", i, []), ("search_perft", n, [ctypes.c_char_p, i]), ("search_games", n, [p, ctypes.c_uint32, p, n]), ("search_row", i, [p, p]),
                                 ("feed_error", ctypes.c_char_p, [])):
             f = getattr(lib, name)
             f.restype, f.argtypes = res, args

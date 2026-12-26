@@ -63,5 +63,15 @@ one, two = curve(cp([with_moves[k][0] for k in keys])), curve(cp([alone[i, 0][0]
 print(f"  {len(keys):,} positions of {len(games)} games. Distance to the sister network's values: with the moves before {np.abs(one - label).mean():.5f}, alone {np.abs(two - label).mean():.5f}, "
       f"agreement {np.corrcoef(one, label)[0, 1]:.5f} and {np.corrcoef(two, label)[0, 1]:.5f}")
 check(np.abs(one - label).mean() < .97 * np.abs(two - label).mean(), "the moves before a position bring the values nearer to hers")
+# the move that the policy likes most, on rows of xushawn's whose move is the favourite of that sister network
+data, rows = score.pull(next(f for f in feed.files() if f[1] == "random_003"), 7), []
+size = int(data[4:8].view("<u4")[0])
+for k in range(3000):
+    n = lib.search_row(data[8 + 34 * k:].ctypes.data, buf.ctypes.data)
+    assert n > 0
+    rows.append(buf[:n].tobytes().decode().split("\t"))
+best = {int(x.split("\t")[0]): x.split("\t")[search.HEAD.index("best")] for x in search.search([r[0] + "\t" for r in rows], judge, 1, 256, 1, 0, time.time() + 300).splitlines()}
+same = np.mean([best[k] == r[1] for k, r in enumerate(rows)])
+check(same > .6, f"both networks name the same best move in {same:.3f} of {len(rows):,} rows")
 print("THE SEARCH ON THE CARD PASSES" if not bad else f"THE SEARCH ON THE CARD FAILS: {bad}", flush=True)
 sys.exit(bool(bad))
