@@ -1,0 +1,6 @@
+{
+  "like": "K0",
+  "name": "E1",
+  "what": "K0 with the optimizer's epsilon five times as large, so that rows with little data move less",
+  "eps": 1e-06
+}

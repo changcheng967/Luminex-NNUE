@@ -52,7 +52,7 @@ from feed import files as feed_files
 from ref import Reference
 from rings import Dry, Rings
 from state import held, load_state, network, read, save, state
-from step import BETAS, EPS, Step
+from step import Step
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
@@ -90,8 +90,6 @@ def read_run(path):
     odd = sorted((set(run) ^ {*RECIPE, *REST}) - {*MAY})
     if odd:
         raise SystemExit(f"{path}: {', '.join(odd)}: missing, or not known")
-    if run["eps"] != EPS or tuple(run["betas"]) != BETAS:
-        raise SystemExit(f"{path}: the kernels are made for eps {EPS} and betas {BETAS}")
     return run
 
 
@@ -158,7 +156,7 @@ class Job:
     def new_step(self, done=0):
         run = self.run
         S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"))
-        S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done)
+        S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done, betas=run["betas"], eps=run["eps"])
         S.choose(self.sets["TREE"][:run["positions"]])
         return S
 

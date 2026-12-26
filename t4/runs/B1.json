@@ -1,0 +1,9 @@
+{
+  "like": "K0",
+  "name": "B1",
+  "what": "K0's positions in twice as many steps of half the size, which takes the card about as long",
+  "steps": 100000,
+  "positions": 65536,
+  "look": 10000,
+  "choose": 10000
+}

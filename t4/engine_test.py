@@ -93,7 +93,7 @@ def the_gradients(S, R, few):
     check(loss > 0 and abs(mine / loss - 1) < 1e-4, f"the loss is {mine:.9f}, the reference's {loss:.9f}")
     S.board.scales(gz, (few[:, 27].long() - 1) >> 2)
     was = S.tables()
-    dw2, dbias = S.board.backward(o, S.lists, gz, o.view_slot.view(2, n), 0.0, *BETAS, EPS, 1.0, 99)
+    dw2, dbias = S.board.backward(o, S.lists.lists, gz, o.view_slot.view(2, n), 0.0, *BETAS, EPS, 1.0, 99)
     W2 = torch.cat((dw2[:8], dw2[8:]), 1)
     worth = R.unit["W2"][(few[:, 27].long() - 1) >> 2]   # the reference's sums are whole numbers here, and the kernel's gradient is by what they are worth
     pairs = [("the second layer's sums", gz[:, :8], g["z"][:, :8] / worth, 1e-3), ("the draw head's", gz[:, 8], g["z"][:, 8], 1e-2)]

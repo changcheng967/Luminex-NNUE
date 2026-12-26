@@ -87,7 +87,7 @@ class Step:
     def settle(self):
         """Every row of the board table as if it had been moved in each step. Before anybody reads the whole table"""
         if self.behind:
-            self.board.catch_up(self.done, self.lr, self.steps, *BETAS, EPS, all_rows=True)
+            self.board.catch_up(self.done, self.lr, self.steps, *self.betas, self.eps, all_rows=True)
             self.behind = False
 
     def refresh(self):
@@ -146,7 +146,7 @@ class Step:
             self.board.sort_out(o, L.lists)
         if self.behind:
             with T("rows that waited"):
-                self.board.catch_up(self.done, self.lr, self.steps, *BETAS, EPS)
+                self.board.catch_up(self.done, self.lr, self.steps, *self.betas, self.eps)
         with T("relation rows"):
             self.relation.sums(o, L.uses, L.counts, self.board.xr)
         with T("forward"):
@@ -168,9 +168,9 @@ class Step:
         return torch.cat(out)
 
     # ---- training
-    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0):
-        self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm = lr, steps, tail, relation, done, warm
-        self.opt = self.tail.optimizer(lr, tail, decay, BETAS, EPS)
+    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS):
+        self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm, self.betas, self.eps = lr, steps, tail, relation, done, warm, tuple(betas), eps
+        self.opt = self.tail.optimizer(lr, tail, decay, self.betas, eps)
         self.base = [g["lr"] for g in self.opt.param_groups]
         self.fresh = True
 
@@ -182,17 +182,17 @@ class Step:
         T, f, t = self.timer, self.factor(), self.done + 1
         r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight)
         n = rec.shape[0]
-        rate, root = self.lr * f / (1.0 - BETAS[0] ** t), (1.0 - BETAS[1] ** t) ** -0.5
+        rate, root, how = self.lr * f / (1.0 - self.betas[0] ** t), (1.0 - self.betas[1] ** t) ** -0.5, (*self.betas, self.eps)
         if self.fresh or t % 8 == 0:   # the lanes' units change slowly, and any of about their size will do
             with T("units"):
                 self.board.scales(gz, (rec[:, 27].long() - 1) >> 2)
             self.fresh = False
         with T("backward"):
             lazy = self.done >= FULL and not self.engine and not self.warm
-            dw2, dbias = self.board.backward(o, self.lists.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, seed * 1000003 + t, self.done, lazy)
+            dw2, dbias = self.board.backward(o, self.lists.lists, gz, o.view_slot.view(2, n), rate, *how, root, seed * 1000003 + t, self.done, lazy)
             self.behind = self.behind or lazy
         if not self.engine:
-            self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[:256], rate * self.rel_mult, *BETAS, EPS, root, seed * 1000003 + t)
+            self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[:256], rate * self.rel_mult, *how, root, seed * 1000003 + t)
         with T("small layers"):
             self.tail.set_grads(grads, dw2, dbias)
             for g, b in zip(self.opt.param_groups, self.base):
