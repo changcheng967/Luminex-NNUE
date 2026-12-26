@@ -232,12 +232,15 @@ struct Reader {   // what a thread needs to read chunks
     unsigned split = 0;      // positions of fewer men go into the second block
     bool answers = false;    // or the positions behind the best answers to those read, see answer()
     bool ordered = false;    // for the checks: as they come, not shuffled
+    bool loud = false;       // only the positions in which the side to move can win something at once, whatever Leela plays there. Else those in which her move takes nothing
     Block* into[2] = {};     // null when they are not wanted
     u64 raw = 0, marked = 0, kept = 0;
     u8 at[72];               // the man on a square, right where one stands
     Snap snap[BATCH + 8];
     Reader() { std::memset(at, NOBODY, sizeof at); }
 };
+
+static bool wins_something(v4 planes, u64 all, bool white);   // see pending()
 
 // Turns the waiting positions into records. Those in check stay out, unless every position is asked for
 template <bool Every> static __attribute__((noinline)) void settle(Reader& R, const Snap* end)
@@ -251,7 +254,7 @@ template <bool Every> static __attribute__((noinline)) void settle(Reader& R, co
         const bool check = in_check(all, t0, t1, t2, black, tail >> 16 & 1);
         if constexpr (Every)
             tail |= check ? 1ull << 18 : (tail >> 40 & 1) << 17;
-        else if (check)
+        else if (check || (R.loud && !wins_something(s->planes, all, tail >> 16 & 1)))
             continue;
         const bool answered = tail >> 41 & 1;
         R.kept += !answered;
@@ -289,7 +292,7 @@ struct Game {
 };
 
 // Puts a position down. It counts from the next one on if it stays, else that one is written over it
-template <bool Every> FN Snap* enter(const Chances& c, Snap* out, u64& state, u64& marked, const Game& g, unsigned flags)
+template <bool Every> FN Snap* enter(const Chances& c, Snap* out, u64& state, u64& marked, const Game& g, unsigned flags, bool loud = false)
 {
     const u64 all = g.us | g.them;
     const bool skip = g.score == SKIP, takes = (g.to & g.them) != 0;
@@ -301,7 +304,7 @@ template <bool Every> FN Snap* enter(const Chances& c, Snap* out, u64& state, u6
     out->tail = (u32(u16(g.score)) | flags << 16 | men << 24) | u64(cell) << 32 | u64(takes) << 40;
     if constexpr (Every)
         return out + !skip;
-    return out + (!skip & !takes & (u32(mix(state) >> 32) < c.chance[cell]));
+    return out + (!skip & (!takes | loud) & (u32(mix(state) >> 32) < c.chance[cell]));
 }
 
 // The square behind a pawn that has just made a double step, if one of the pawns beside it can take there without opening a line onto
@@ -419,6 +422,7 @@ template <bool White, bool Every>
 static __attribute__((noinline)) const u8* follow(Reader& R, Snap*& last, Game g, const u8* text, const u8* end, unsigned plies, unsigned flags, unsigned reply)
 {
     const Chances& odds = *R.odds;
+    const bool loud = R.loud;
     u8* const at = R.at;
     Snap* out = last;
     u64 state = R.state, marked = 0;
@@ -426,13 +430,13 @@ static __attribute__((noinline)) const u8* follow(Reader& R, Snap*& last, Game g
         make<White>(g, at);
         if (!next<!White>(g, at, text)) [[unlikely]]
             return nullptr;
-        out = enter<Every>(odds, out, state, marked, g, reply);
+        out = enter<Every>(odds, out, state, marked, g, reply, loud);
         if (!--plies)
             break;
         make<!White>(g, at);
         if (!next<White>(g, at, text)) [[unlikely]]
             return nullptr;
-        out = enter<Every>(odds, out, state, marked, g, flags);
+        out = enter<Every>(odds, out, state, marked, g, flags, loud);
         if (!--plies)
             break;
         if (text + (g.bit >> 3) > end) [[unlikely]]
@@ -471,6 +475,16 @@ template <bool White> static bool pending(const Game& g)
             return true;
     }
     return false;
+}
+
+static bool wins_something(v4 planes, u64 all, bool white)
+{
+    Game g{};
+    const u64 black = planes[3];
+    g.planes = planes;
+    g.us = white ? all & ~black : black;
+    g.them = all ^ g.us;
+    return white ? pending<true>(g) : pending<false>(g);
 }
 
 // The other side of a mistake. A position one random move off a game comes with the best answer to that move, and this is the position behind the answer, from the side that made the
@@ -524,7 +538,7 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
         g.to = move ? 1ull << (move >> 2 & 63) : 0;
         g.score = unzip(be16(p + 26));
         g.planes = v4{t0, t1, t2, black};
-        out = enter<Every>(*R.odds, out, R.state, R.marked, g, (about & 0x3FFF) >= ALONE ? white : white | 8 | result << 4);
+        out = enter<Every>(*R.odds, out, R.state, R.marked, g, (about & 0x3FFF) >= ALONE ? white : white | 8 | result << 4, R.loud);
         R.raw += 1 + plies;
         p += 34;
         if (plies || (R.answers && (about & 0x3FFF) == SOUGHT)) {
@@ -941,6 +955,7 @@ struct Source {
     bool whole = false;         // the window holds all of it, so it is fetched once
     const Chances* odds = nullptr;
     unsigned split = 0;
+    bool loud = false;
     Traffic traffic;
     // counts
     u64 raw = 0, read = 0, kept = 0, chunks = 0, readings = 0, broken = 0;
@@ -965,7 +980,7 @@ struct Outlet {   // one kind of record that the trainer asks for
 constexpr int SOURCES = 4, OUTLETS = 6;
 
 struct Settings {
-    double window, start, rate, apart, split;
+    double window, start, rate, apart, split, loud;
 };
 
 // A line about a file, its fields between tabs: the source's number, name, address, bytes, bytes that may be read, sum. Gives the source
@@ -1027,6 +1042,7 @@ public:
             s.start = set[k].start;
             s.rate = set[k].rate;
             s.split = unsigned(set[k].split);
+            s.loud = set[k].loud != 0;
             s.odds = k == 0 ? &odds_ : &plain_;
             u64 slots = s.files.empty() ? 0 : std::max<u64>(u64(set[k].window / (1 << 20)), 8);
             const u64 most = total / 1000000 + 2 * s.files.size() + 8;
@@ -1382,6 +1398,7 @@ private:
             const double t = now();
             R->odds = s.odds;
             R->split = s.split;
+            R->loud = s.loud;
             R->raw = R->marked = R->kept = 0;
             for (int j = 0; j < 2; ++j) {
                 R->into[j] = got[j].get();
@@ -1476,7 +1493,7 @@ void feed_chances_free(void* c) { delete static_cast<Chances*>(c); }
 
 // files: a line for each, its fields between tabs: source (0 games, 1 searched, 2 random, 3 extra), name, address, bytes, bytes that may be read, sum.
 // set: for each source the window's bytes, the bytes that come at full speed, the bytes a second after them, the chunks between two readings
-// of the same one, and the number of men under which a record goes to the second kind. An empty folder keeps the window in memory
+// of the same one, the number of men under which a record goes to the second kind, and whether it gives loud positions, see Reader. An empty folder keeps the window in memory
 void* feed_open(const char* files, const double* set, const void* chances, u64 seed, int decoders, int connections, u64 stretch, const char* folder)
 {
     static std::once_flag once;
@@ -1501,6 +1518,23 @@ i64 feed_fill(void* h, int kind, void* to, i64 n, double patience)
 void feed_stats(void* h, double* out) { static_cast<Feeder*>(h)->stats(out); }
 
 void feed_close(void* h) { delete static_cast<Feeder*>(h); }
+
+// out: 1 for each of n records in which the side to move can win something at once
+void feed_loud(const u8* rec, i64 n, u8* out)
+{
+    for (i64 i = 0; i < n; ++i) {
+        u64 w[4], t[4] = {};
+        std::memcpy(w, rec + 32 * i, 32);
+        int k = 0;
+        for (u64 m = w[0]; m; m &= m - 1, ++k) {
+            const unsigned code = unsigned(w[1 + k / 16] >> 4 * (k & 15) & 15), type = code % 6;
+            for (int j = 0; j < 3; ++j)
+                t[j] |= (type >> j & 1) ? m & -m : 0;
+            t[3] |= code > 5 ? m & -m : 0;
+        }
+        out[i] = wins_something(v4{t[0], t[1], t[2], t[3]}, w[0], w[3] >> 16 & 1);
+    }
+}
 
 // ---- for feed_test.py
 

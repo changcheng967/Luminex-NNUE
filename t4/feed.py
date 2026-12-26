@@ -227,7 +227,7 @@ def library():
         for name, res, args in (("feed_error", ctypes.c_char_p, []), ("feed_chances", p, [p, p, p, p, i]), ("feed_chances_free", None, [p]),
                                 ("feed_open", p, [ctypes.c_char_p, p, p, ctypes.c_uint64, i, i, ctypes.c_uint64, ctypes.c_char_p]), ("feed_fill", n, [p, i, p, n, d]),
                                 ("feed_stats", None, [p, p]), ("feed_close", None, [p]), ("feed_decode", n, [p, ctypes.c_uint32, p, p, i, i, p, p, n, p]),
-                                ("feed_bench", d, [p, ctypes.c_uint64, p, i, d, p]), ("feed_pull", n, [ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64, p, n, p])):
+                                ("feed_bench", d, [p, ctypes.c_uint64, p, i, d, p]), ("feed_pull", n, [ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64, p, n, p]), ("feed_loud", None, [p, n, p])):
             f = getattr(lib, name)
             f.restype, f.argtypes = res, args
         _LIB = lib
@@ -249,11 +249,12 @@ class Feed:
     decoders     threads that decode, at a lower priority than the trainer's own
     connections  to Hugging Face, all sources together
     odds         the text of a table of chances for the games
+    loud         the games and the searched positions give those in which the side to move can win something at once, whatever Leela plays there
     listed       other files, a list as files() gives it"""
 
     COUNTS = ("raw", "read", "kept", "chunks", "readings", "broken", "seconds", "disk", "bytes", "requests", "failed", "lost", "full", "slots", "fresh", "passes")
 
-    def __init__(self, seed, folder=tempfile.gettempdir(), window=None, rate=None, ring=None, decoders=2, connections=6, stretch=32 << 20, odds=GAMES3, listed=None):
+    def __init__(self, seed, folder=tempfile.gettempdir(), window=None, rate=None, ring=None, decoders=2, connections=6, stretch=32 << 20, odds=GAMES3, listed=None, loud=False):
         lib = library()
         window, rate, ring = ({**a, **(b or {})} for a, b in ((MEMORY if folder is None else WINDOW, window), (RATE, rate), (RING, ring)))
         listed = files() if listed is None else listed
@@ -269,7 +270,7 @@ class Feed:
             rate["random"] = max(rate["random"], 1e6)
         apart = {"games": ring["games"] / CHUNK["games"], "searched": max(ring["sfm"] / CHUNK["sfm"], ring["sfe"] / CHUNK["sfe"]), "random": max(ring["rm"] / CHUNK["rm"], ring["rr"] / CHUNK["rr"]),
                  "extra": ring["ex"] / CHUNK["ex"]}
-        sets = np.array([[window[s], window[s], rate[s], apart[s], 13 if s == "searched" else 0] for s in SOURCES], dtype=np.float64)
+        sets = np.array([[window[s], window[s], rate[s], apart[s], 13 if s == "searched" else 0, loud and s in ("games", "searched")] for s in SOURCES], dtype=np.float64)
         odds = table(odds)
         self.h = lib.feed_open("\n".join(line(f) for f in listed).encode(), sets.ctypes.data, odds, int(seed) & (1 << 64) - 1,
                                int(decoders), int(connections), int(stretch), (folder or "").encode())
