@@ -66,6 +66,17 @@ REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "wors
 MAY = ("without", "small", "decided", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91")
 
 
+def usual(rec, value, quick):
+    """How far a quick look is from the whole network's value as a rule, for each number of men: [8, 2] a and b in a + b |its own value|, 1.25 times the mean distance, which is about its spread"""
+    out, men = torch.zeros(8, 2, dtype=torch.float64), (rec[:, 27].long() - 1) >> 2
+    for b in range(8):
+        q, v = quick[men == b].double().cpu(), value[men == b].double().cpu()
+        if len(q) > 200:
+            x = torch.linalg.lstsq(torch.stack((torch.ones_like(q), q.abs().clamp(max=1500)), 1), (q - v).abs()[:, None]).solution[:, 0]
+            out[b] = 1.25 * torch.stack((x[0].clamp(min=20), x[1].clamp(min=0)))
+    return out
+
+
 class Broken(Exception):
     """The run is no use any more. Nothing is saved"""
 
@@ -348,6 +359,8 @@ class Job:
         E = Reference(files.read(path), rows=S.rows)
         for tag, rec in self.sets.items():
             mine, its = S.values(rec), E.values(rec, "engine")
+            if S.quick and tag == "TREE":   # positions out of a search, where a quick look is used
+                sure = usual(rec, mine, S.quick_values)
             trained[tag], engine[tag], apart[tag] = heldout.measure(rec, mine), heldout.measure(rec, its), float((mine - its).abs().max())
         lines = [f"{self.name}, {S.done:,} steps, sum {files.digest(path)}, weights clipped {clipped}", *(heldout.text(f"{tag} as trained", r) for tag, r in trained.items()),
                  *(heldout.text(f"{tag} the file", r) for tag, r in engine.items()),
@@ -360,7 +373,8 @@ class Job:
         if store.TOKEN:
             store.put(f"{self.name}-net", S.done, f"{self.name}.nnue", path)
             if S.quick:   # its small layers, whose values get the same size
-                np.savez(self.path("quick.npz"), lanes=S.nest[:2], **{n: getattr(S.quick, n).cpu().numpy() * (k if n in ("Wo", "bo") else 1) for n in QUICK})
+                sure[:, 0] *= k
+                np.savez(self.path("quick.npz"), lanes=S.nest[:2], sure=sure.numpy(), **{n: getattr(S.quick, n).cpu().numpy() * (k if n in ("Wo", "bo") else 1) for n in QUICK})
                 store.put(f"{self.name}-net", S.done, "quick.npz", self.path("quick.npz"))
         self.note("heldout.txt", "\n".join(lines))
         return trained, engine
