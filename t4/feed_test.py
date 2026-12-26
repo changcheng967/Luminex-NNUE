@@ -372,19 +372,22 @@ def behind(data, odds, many=3000):
     i, wrong, moved, same = -1, 0, [0] * 6, 0
     for j, r in enumerate(after[:many]):
         b = men(r)
-        while True:   # a group's own position is the next that differs from its first one by one man's place alone
+        while True:   # a group's own position is the next that differs from its first one by one man's place alone and has its label with the sign turned
             if j % feed.GROUP == 0:
                 i += 1
                 a = men(before[i])
             gone, come = a.keys() - b.keys(), b.keys() - a.keys()
-            if j % feed.GROUP or (len(gone) == len(come) == 1 and all(a[s] == b[s] for s in a.keys() & b.keys())):
+            if j % feed.GROUP or (len(gone) == len(come) == 1 and all(a[s] == b[s] for s in a.keys() & b.keys()) and labels(r[None])[0] == -labels(before[i][None])[0]):
                 break
         if len(gone) != 1 or len(come) != 1 or any(a[s] != b[s] for s in a.keys() & b.keys()):
             wrong += 1
             continue
         (f,), (t,), black = gone, come, not before[i][26] & 1
         good = a[f] == b[t] and a[f][1] == black and goes(a, f, t) and not seers(b, next(s for s, m in b.items() if m == (5, black)), not black) and settled(b, not black)
-        wrong += not good or r[26] != black or r[27] != before[i][27] or labels(r[None])[0] != -labels(before[i][None])[0] or weights(r[None])[0] != -1
+        if not good or r[26] != black or r[27] != before[i][27] or labels(r[None])[0] != -labels(before[i][None])[0] or weights(r[None])[0] != -1:
+            wrong += 1
+            if wrong < 4:
+                say(f"     wrong: {a[f]} from {f} to {t}, {'Black' if black else 'White'} has moved, before it {sorted(a.items())}")
         moved[a[f][0]] += 1
         same += j % feed.GROUP > 0 and np.array_equal(r, after[j - 1])
     check("behind quiet moves", not wrong and len(after) % feed.GROUP == 0 and len(after) > many and min(moved) > 0, f"{len(after) // feed.GROUP:,} of {k:,} have such a group, {wrong} of the first "
