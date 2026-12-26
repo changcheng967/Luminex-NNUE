@@ -10,7 +10,7 @@
 namespace {
 
 constexpr int MOST = 96;       // legal moves that a row may have, a position with more is left out
-constexpr unsigned OFF = 9999; // the ply that says that no game leads here
+constexpr unsigned OFF = 9998; // the ply that says that no game leads here. With 9999, as xushawn's rows have it, the feeder would take the move for the best one that a search has found
 
 struct Rows {
     u8* row;            // 34 bytes each

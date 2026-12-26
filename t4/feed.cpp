@@ -71,7 +71,9 @@ typedef u64 v4u __attribute__((vector_size(32), aligned(8), may_alias));   // th
 constexpr u64 FILE_A = 0x0101010101010101, FILE_H = FILE_A << 7, RANK = 0xFF, NIBBLES = 0x1111111111111111;
 constexpr u64 GOLD = 0x9E3779B97F4A7C15;   // the step of the splitmix64 generator (Steele, Lea and Flood 2014)
 constexpr int SKIP = 32002;                // the score of a position that its maker marks as one to leave out
-constexpr unsigned ALONE = 8000;           // plies from here on mark positions that have no game and no result: 9999 one from inside a search or off a game, 8000 and 8001 one of a group
+constexpr unsigned ALONE = 8000;           // plies from here on mark positions that have no game and no result: 9999 one from inside a search or off a game, 8000 and 8001 one of a group,
+                                           // 9998 and 8100 to 8163 those that our own score.py has made
+constexpr unsigned SOUGHT = 9999;          // the move of such a row is the best one that a search has found
 
 // xushawn's sf-searchtree-moveidx writes the ply 9000 and more by the move that led to a position: eight times its place among the parent's moves (0 the root, 1 the first move, 2 the second and
 // third, 3 the fourth to eighth, 4 later ones, 5 a null move, 6 ProbCut's) and 1 for a capture. Of these only the ones after a move that hardly was the best one are read: from the fourth
@@ -525,7 +527,7 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
         out = enter<Every>(*R.odds, out, R.state, R.marked, g, (about & 0x3FFF) >= ALONE ? white : white | 8 | result << 4);
         R.raw += 1 + plies;
         p += 34;
-        if (plies || R.answers) {
+        if (plies || (R.answers && (about & 0x3FFF) == SOUGHT)) {
             for (u64 m = all; m; m &= m - 1) {
                 const unsigned s = first(m);
                 R.at[s] = u8((t0 >> s & 1) | (t1 >> s & 1) << 1 | (t2 >> s & 1) << 2 | (black >> s & 1) << 3);

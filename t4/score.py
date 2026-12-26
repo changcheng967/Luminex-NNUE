@@ -11,8 +11,8 @@ FROM OUR OWN GAMES, which our server has in public, one file for each test. own.
 king without pawns before him, a pawn far ahead, locked pawns, all with more than twelve men), a part of the other middlegames and few of the rest, and one quiet move off a third of them. A
 unit of work is a test's file or a part of a large one, and a job takes the first ones that the store does not have. Of several cards each has units of its own.
 
-The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9999, Leela's value as the score and her best move. Rows out of
-our own games have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
+The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9998, Leela's value as the score and the move that she likes most.
+Rows out of our own games have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
 A job on Leela's games writes one about every forty minutes, one on our own a file for each unit, so little is lost with it."""
 import argparse
 import bz2
