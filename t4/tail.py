@@ -9,6 +9,7 @@ from cuda import Module
 HERE = os.path.dirname(os.path.abspath(__file__))
 B, L2, L3 = 8, 8, 32
 TAUGHT, FEW = L3 * (L2 + 2), L2 + 3   # tail.h: a bucket's numbers with a gradient, those of the 32 units and the single ones
+QUICK = ("b2", "W3", "b3", "Wo", "bo")   # what a quick look has of its own
 THREADS, BLOCKS = 512, 80             # a block fills half of a multiprocessor or more, and there are 40 of these
 
 
@@ -67,6 +68,12 @@ class Tail:
         groups = [dict(params=[self.bias], lr=lr, weight_decay=0.0), dict(params=[self.W2, self.W3, self.Wo], lr=lr * tail, weight_decay=decay),
                   dict(params=[self.b2, self.b3, self.bo], lr=lr, weight_decay=0.0), dict(params=[self.draw, self.draw_b, self.draw_p], lr=lr * tail, weight_decay=0.0)]
         return torch.optim.AdamW(groups, lr=lr, betas=betas, eps=eps, amsgrad=True, fused=True)
+
+    def begin_as(self, other, rest):
+        """The small layers of a quick look, which gets the sums of the first lanes alone, begin as the whole network's, with the mean of what is missing in the second layer's bias. rest [8, 8]"""
+        for k in QUICK:
+            getattr(self, k).copy_(getattr(other, k))
+        self.b2 += rest
 
     def set_grads(self, g, dw2, dbias):
         """g from run(), dw2 [16, 1024, 9] and dbias [1024] from the board's backward pass."""

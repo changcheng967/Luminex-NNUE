@@ -14,6 +14,7 @@ from ref import Reference   # noqa: E402
 from rows import FAMILIES   # noqa: E402
 from smalls import FORMS   # noqa: E402
 from step import BETAS, EPS, Step   # noqa: E402
+from tail import QUICK   # noqa: E402
 
 bad = []
 
@@ -55,16 +56,22 @@ def compare(S, net, least=50, tag="", none=None):
     size = float(want.abs().mean())
     check(tag + "values", float(off.max()) < 3 and size > least, f"largest difference {float(off.max()):.3f} centipawns, mean {float(off.mean()):.4f}, their own size {size:.0f}")
     S.schedule(lr=4.4e-4, steps=1000)
-    loss, g = R.grads(few, w)
+    loss, g = R.grads(few, w, nest=(*S.nest, {k: getattr(S.quick, k) for k in QUICK}) if S.quick else None)
     r, o, (gz, value, l1, l2, small) = S.forward(few, w)
+    first = gz + S.first[0] if S.quick else None
+    if S.quick:
+        off, gap = (S.first[1] - g["first"]).abs(), float((g["first"] - want).abs().mean())
+        check(tag + "its values", float(off.max()) < 3 and gap > 10, f"largest difference {float(off.max()):.3f} centipawns, mean {float(off.mean()):.4f}, {gap:.0f} from the whole network's")
+        for k in QUICK:
+            check(f"{tag}gradient of its {k}", near(S.first[4][k], g["quick." + k]) < 3e-3, f"{near(S.first[4][k], g['quick.' + k]):.1e}")
     check(tag + "loss", abs(float(l1.sum() + l2.sum()) / loss - 1) < 1e-4, f"{float(l1.sum() + l2.sum()):.9f} and {loss:.9f}")
     check(tag + "dL/dz", near(gz, g["z"]) < 1e-2, f"{near(gz, g['z']):.1e}")
     for k, k2 in dict(b2="b2", W3="W3", b3="b3", Wo="Wo", bo="bo", draw_b="bd", draw_p="pd").items():
         check(f"{tag}gradient of {k}", near(small[k], g[k2]) < 3e-3, f"{near(small[k], g[k2]):.1e}")
     w0, _ = S.tables()
-    S.board.scales(gz, (few[:, 27].long() - 1) >> 2)
+    S.board.scales(gz, (few[:, 27].long() - 1) >> 2, first)
     rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
-    dw2, dbias = S.board.backward(o, S.lists.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99)
+    dw2, dbias = S.board.backward(o, S.lists.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99, first=first)
     W2 = torch.cat((dw2[:8], dw2[8:]), 1)
     check(tag + "gradient of W2", W2.shape == (8, 2 * read, 9) and near(W2[:, :, :8].transpose(1, 2), g["W2"]) < 1e-2, f"{near(W2[:, :, :8].transpose(1, 2), g['W2']):.1e}")
     check(tag + "gradient of the draw head", near(W2[:, :, 8], g["Wd"]) < 1e-2, f"{near(W2[:, :, 8], g['Wd']):.1e}")
@@ -98,6 +105,9 @@ for tag, part in sets.items():
     r = heldout.measure(part, S.values(part))
     print(heldout.text(tag, r), flush=True)
 compare(S, net)
+T = Step(net, N, nest=(256, 0.3))
+T.choose(rec)
+compare(T, net, tag="a quick look, ")
 for form in ("pairs", "pawns", "fours"):   # the second layer reads products with gates. Such a run's start, whose small layers are drawn at random
     start = files.gated(net, form)
     T = Step(start, N)
@@ -136,8 +146,8 @@ del P, T, a, b, got, by_hand
 
 batch = sample.batch(N)
 one = torch.ones(N, device="cuda")
-for form in (None, "pairs", "fours"):
-    S = Step(files.gated(net, form) if form else net, N)
+for form in (None, "a quick look", "pairs", "fours"):
+    S = Step(net, N, nest=(256, 0.3) if form else None) if form in (None, "a quick look") else Step(files.gated(net, form), N)
     S.choose(batch)
     S.schedule(lr=1e-5, steps=100000)
     for i in range(264):   # from step 200 on the rows that a batch does not use wait
@@ -147,7 +157,7 @@ for form in (None, "pairs", "fours"):
         if i in (0, 30, 263):
             print(f"step {i}: loss {float(l):.6f}")
     t = S.timer.report()
-    print(f"milliseconds on a training batch{f' with gates in {form}' if form else ''}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
+    print(f"milliseconds on a training batch{f' with {form}' if form else ''}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
 for form in FORMS:
     S = Step(net, N, small=form)
     S.choose(batch)

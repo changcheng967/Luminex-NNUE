@@ -27,7 +27,8 @@ fill: the part of every ring that has to be full before the first step. choose: 
 held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves.
 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the
-small layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h. `drawn` lets the run begin from
+small layers for experiments, `decided` a loss that cares less for decided positions, `gates` a form of gates for the second layer's inputs, see board.h, `nest` how many of the first lanes give a
+quick look of their own and the share of its loss, see step.py. `drawn` lets the run begin from
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
 beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
@@ -44,6 +45,7 @@ import threading
 import time
 import traceback
 
+import numpy as np
 import torch
 
 import heldout
@@ -55,12 +57,13 @@ from ref import Reference
 from rings import Dry, Rings
 from state import held, load_state, network, read, save, state
 from step import Step
+from tail import QUICK
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "gates", "drawn", "warm", "more", "older", "flat", "t91")
+MAY = ("without", "small", "decided", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91")
 
 
 class Broken(Exception):
@@ -175,7 +178,7 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"))
+        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"), nest=run.get("nest"))
         S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done, warm=run.get("warm", 0), betas=run["betas"],
                    eps=run["eps"])
         S.choose(self.sets["TREE"][:run["positions"]])
@@ -277,9 +280,14 @@ class Job:
             self.tell()
         self.last = {}
         for tag, rec in self.sets.items():
-            r = heldout.measure(rec, self.S.values(rec))
+            value = self.S.values(rec)
+            r = heldout.measure(rec, value)
             print(heldout.text(f"{tag} step {self.S.done}", r), flush=True)
             self.last[tag] = r["loss"]
+            if self.S.quick:
+                far = (self.S.quick_values - value).abs()
+                print(f"[{tag} step {self.S.done}] the quick look is {float(far.mean()):.1f} centipawns from the network's value in the mean, 90 of 100 are within {float(far.quantile(.9)):.0f}, "
+                      f"99 within {float(far.quantile(.99)):.0f}", flush=True)
             if self.run.get("gates") == "fours":
                 print(f"[{tag} step {self.S.done}] {self.S.opened(rec):.1%} of the gates are open", flush=True)
         if self.feed and self.S.done:
@@ -351,6 +359,9 @@ class Job:
         print("\n".join(lines), flush=True)
         if store.TOKEN:
             store.put(f"{self.name}-net", S.done, f"{self.name}.nnue", path)
+            if S.quick:   # its small layers, whose values get the same size
+                np.savez(self.path("quick.npz"), lanes=S.nest[0], **{n: getattr(S.quick, n).cpu().numpy() * (k if n in ("Wo", "bo") else 1) for n in QUICK})
+                store.put(f"{self.name}-net", S.done, "quick.npz", self.path("quick.npz"))
         self.note("heldout.txt", "\n".join(lines))
         return trained, engine
 

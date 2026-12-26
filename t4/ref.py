@@ -188,9 +188,13 @@ class Reference:
         (weight, known), (cube, cross) = weights(rec, w), terms(p, draw, rec)
         return (weight * cube).sum() / weight.sum() + DRAW * (known * cross).sum() / known.sum().clamp(min=1)
 
-    def grads(self, rec, w=None, rounding="float", part=4096):
-        """The gradient by a view's part of z is that by z itself, so "z" has one row a record"""
+    def grads(self, rec, w=None, rounding="float", part=4096, nest=None):
+        """The gradient by a view's part of z is that by z itself, so "z" has one row a record. nest: (lanes, share, Q) adds the loss of a quick look, small layers Q that get the sums of the first
+        lanes alone and have the whole network's value for a label. "value" is without it, "first" has the quick look's values, and the gradients of Q's numbers have a "quick." before their names"""
         n, P = len(rec), {k: v.detach().clone().requires_grad_() for k, v in self.P.items()}
+        lanes, share, Q = nest or (0, 0, {})
+        Q, first = {k: v.detach().clone().requires_grad_() for k, v in Q.items()}, []
+        inside = torch.arange(P["W2"].shape[2], device=rec.device) % (P["W2"].shape[2] // 2) < lanes
         weight, known = weights(rec, w)
         whole, results = weight.sum(), known.sum().clamp(min=1)
         gx, gz, value = torch.empty(2 * n, N.L1, device=rec.device), torch.empty(n, N.L2 + 1, device=rec.device), 0.0
@@ -202,10 +206,15 @@ class Reference:
             zs.retain_grad()
             cube, cross = terms(*self.tail(zs, r, rounding, P), r)
             loss = (weight[a:a + part] * cube).sum() / whole + DRAW * (known[a:a + part] * cross).sum() / results
-            loss.backward()
             value += float(loss)
+            if Q:
+                p, own = self.tail(zs, r, rounding, P)[0].detach().round().clamp(-heldout.CLIP, heldout.CLIP), {**P, "W2": P["W2"] * inside, "Wd": P["Wd"] * 0}
+                q = self.tail(self.shares(x, r, rounding, own), r, rounding, {**P, **Q})[0]
+                loss = loss + share * (weight[a:a + part] * (torch.sigmoid(q / heldout.SCALE) - torch.sigmoid(p / heldout.SCALE)).abs() ** 3).sum() / whole
+                first.append(q.detach())
+            loss.backward()
             gx[a:a + m], gx[n + a:n + a + m], gz[a:a + m] = x.grad[:m], x.grad[m:], zs.grad[:m]
-        return value, {"x": gx, "z": gz, **{k: v.grad for k, v in P.items()}}
+        return value, {"x": gx, "z": gz, **{k: v.grad for k, v in P.items()}, **{f"quick.{k}": v.grad for k, v in Q.items()}, "first": torch.cat(first) if Q else None}
 
     @torch.no_grad()
     def values(self, rec, rounding="float", part=8192):

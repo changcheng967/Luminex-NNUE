@@ -24,7 +24,7 @@ from pairs import ROWS as NREL
 from pairs import USES, Pairs
 from rows import FAMILIES, SOURCE, Rows
 from smalls import Small
-from tail import Tail, whole
+from tail import QUICK, Tail, whole
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRAW, BETAS, EPS = 1e-3, (0.9, 0.999), 2e-7
@@ -50,14 +50,20 @@ def both_tables(hi, lo, rhi, rlo):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None):
+        """nest: (lanes, share): so many of the first lanes also give a quick look of their own, through small layers that foretell the whole network's value. What that adds to the loss weighs this
+        share. The sums of these lanes are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose first parts answer alone: Yu and
+        others 2018, Kusupati and others 2022"""
         self.N, self.dev, self.timer, self.engine = positions, dev, Timer(), engine
         self.timer.on = False
         rows = Rows(net.pawn, net.baln, dev)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, out=0, options=STILL) if engine else Board(positions, dev, gates=getattr(net, "gates", None))
+        self.board = Board(positions, dev, nest=nest[0] // 32 if nest else 0, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs)
+        self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0) if nest else None
+        if nest:
+            self.quick.W2 = self.tail.W2   # for the scales of its whole numbers
         S = self.board.slots
         self.rows, self.lists, self.relation = rows, Lists(rows, S), Pairs(S, self.timer)
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
@@ -80,6 +86,10 @@ class Step:
         bias = net.bias.to(self.dev)
         self.tail.load(dict(W2=net.W2, b2=net.b2, W3=net.W3, b3=net.b3, Wo=net.Wo, bo=net.bo, draw=net.Wd, draw_b=net.bd, draw_p=net.pd, bias=bias.float() / (1.0 if bias.is_floating_point() else 2048.0)))
         self.refresh()
+        known = getattr(net, "quick", None) if self.quick else None
+        for k in QUICK if known else ():
+            getattr(self.quick, k).copy_(known[k])
+        self.quick_new = bool(self.quick) and not known   # the first forward pass finds where it begins
 
     def tables(self):
         """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [121724, 256]"""
@@ -156,17 +166,28 @@ class Step:
         with T("tail"):
             wn, kn = self.shares(rec, weight)
             out = self.tail.run(r, o.view_slot, self.board.zs, wn, kn)
+            if self.quick:
+                if self.quick_new:   # what the other lanes add to the sums in the mean, for each number of men
+                    v, b = o.view_slot.view(2, -1).long(), (rec[:, 27].long() - 1) >> 2
+                    rest = (self.board.zs[v] - self.board.early[v]).sum(0)[:, :L2]
+                    self.quick.begin_as(self.tail, torch.zeros(B, L2, device=self.dev).index_add_(0, b, rest) / torch.bincount(b, minlength=B).clamp(min=1)[:, None])
+                    self.quick_new = False
+                q = r.clone()   # the label of the quick look is what the whole network says
+                q[:, 3] = (q[:, 3] & ~0xFFFF) | (out[1].round().clamp(-32000, 32000).long() & 0xFFFF)
+                self.first = self.quick.run(q, o.view_slot, self.board.early, wn * self.nest[1], torch.zeros_like(kn))
         return r, o, out
 
     def values(self, rec):
         """Centipawns for any number of records. All rows are added up one by one here, since half precision rounds a weight of 1.0 and more, and what is read should hang on the network alone"""
         self.settle()
-        b, out = self.board, []
+        b, out, first = self.board, [], []
         kept, b.sets, b.dplace = (b.sets, b.dplace), torch.zeros_like(b.sets), torch.zeros_like(b.dplace)
         for i in range(0, rec.shape[0], self.N):
             x = rec[i:i + self.N]
             out.append(self.forward(x, torch.ones(x.shape[0], device=self.dev))[2][1])
+            first += [self.first[1]] if self.quick else []
         b.sets, b.dplace = kept
+        self.quick_values = torch.cat(first) if first else None   # what the quick look says of them
         return torch.cat(out)
 
     def opened(self, rec):
@@ -179,6 +200,10 @@ class Step:
     def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS):
         self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm, self.betas, self.eps = lr, steps, tail, relation, done, warm, tuple(betas), eps
         self.opt = self.tail.optimizer(lr, tail, decay, self.betas, eps)
+        if self.quick:
+            q = self.quick
+            self.opt.add_param_group(dict(params=[q.W3, q.Wo], lr=lr * tail, weight_decay=decay))
+            self.opt.add_param_group(dict(params=[q.b2, q.b3, q.bo], lr=lr, weight_decay=0.0))
         self.base = [g["lr"] for g in self.opt.param_groups]
         self.fresh = True
 
@@ -191,18 +216,21 @@ class Step:
         r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight)
         n = rec.shape[0]
         rate, root, how = self.lr * f / (1.0 - self.betas[0] ** t), (1.0 - self.betas[1] ** t) ** -0.5, (*self.betas, self.eps)
+        first = gz + self.first[0] if self.quick else None   # the first lanes learn from both answers
         if self.fresh or t % 8 == 0:   # the lanes' units change slowly, and any of about their size will do
             with T("units"):
-                self.board.scales(gz, (rec[:, 27].long() - 1) >> 2)
+                self.board.scales(gz, (rec[:, 27].long() - 1) >> 2, first)
             self.fresh = False
         with T("backward"):
             lazy = self.done >= max(FULL, self.warm) and not self.engine   # catch_up() knows the rate of the cosine alone
-            dw2, dbias = self.board.backward(o, self.lists.lists, gz, o.view_slot.view(2, n), rate, *how, root, seed * 1000003 + t, self.done, lazy)
+            dw2, dbias = self.board.backward(o, self.lists.lists, gz, o.view_slot.view(2, n), rate, *how, root, seed * 1000003 + t, self.done, lazy, first)
             self.behind = self.behind or lazy
         if not self.engine:
             self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[self.board.shared], rate * self.rel_mult, *how, root, seed * 1000003 + t)
         with T("small layers"):
             self.tail.set_grads(grads, dw2, dbias)
+            for k in QUICK if self.quick else ():
+                getattr(self.quick, k).grad = self.first[4][k]
             for g, b in zip(self.opt.param_groups, self.base):
                 g["lr"] = b * f
             self.opt.step()

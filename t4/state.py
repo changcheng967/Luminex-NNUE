@@ -23,6 +23,7 @@ import numpy as np
 import torch
 
 from step import both_tables
+from tail import QUICK
 
 MAGIC, KINDS = b"T4STATE1", {"int32": np.int32, "float32": np.float32, "int16": np.int16, "int8": np.int8}
 
@@ -40,13 +41,16 @@ def network(net, board, rel, tail):
 def held(arrays, net):
     """The network that a state's arrays make"""
     tables = [arrays["board"], arrays["rel"]] if "board" in arrays else both_tables(*(arrays[k] for k in ("board.hi", "board.lo", "relation.hi", "relation.lo")))
-    return network(net, *tables, {k[5:]: v.clone() for k, v in arrays.items() if k.startswith("tail.")})   # copies, so that the file's memory can go
+    out = network(net, *tables, {k[5:]: v.clone() for k, v in arrays.items() if k.startswith("tail.")})   # copies, so that the file's memory can go
+    out.quick = {k[6:]: v.clone() for k, v in arrays.items() if k.startswith("quick.")}
+    return out
 
 
 def places(step):
     """The Step's tensors that are saved as they stand"""
     out = {} if step.engine else {f"board.{k}": getattr(step.board, k) for k in ("hi", "lo", "mo", "ve", "mx")}
     out.update({f"tail.{k}": v for k, v in step.tail.state().items()})
+    out.update({f"quick.{k}": getattr(step.quick, k) for k in QUICK} if step.quick else {})
     return out
 
 
@@ -138,7 +142,7 @@ def load_state(step, path, about):
         _, i, name = k.split(".")
         d["state"].setdefault(int(i), {})[name] = v
     step.opt.load_state_dict(d)
-    step.done, step.behind = head["done"], False
+    step.done, step.behind, step.quick_new = head["done"], False, False
     step.board.last.fill_(step.done)   # every row stands where that step left it
     step.refresh()
     return head["more"]
