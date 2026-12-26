@@ -4,7 +4,7 @@
     p.load(w)                             weights int32 [ROWS, 256] in 1 / 2^27 by row, moments at zero
     p.arrange(many)                       a new order by how often each row was used, int [ROWS]. Any order gives the same results, only the time depends on it
     p.place                               int32 [ROWS]: a row's place, 1 for the most used one. What lists the views' rows needs it
-    p.sums(o, uses, counts, xr)           the views' sums of their rows, for the forward pass
+    p.sums(o, uses, counts, xr)           the views' sums of their rows, for the forward pass: of the weights as the engine has them, in steps of 1/128, and cut off where it does
     p.step(gx, o, uses, counts, gain, rate, b1, b2, eps, root, seed)      one step from the views' gradients in words
     p.weights(), p.state(), p.load_state(d)                               by row again"""
 import ctypes
@@ -21,17 +21,18 @@ PARTS = ("hi", "lo", "mo", "ve", "mx")
 
 
 class Pairs:
-    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID, options=()):
+    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID):
         self.slots, self.dev, self.sw, self.aw, self.mid = slots, dev, sw, aw, mid
         if timer is None:
             timer = Timer()
             timer.on = False
         self.timer = timer
-        self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw), "pairs.h", options)
-        self.k_sums, self.k_add, self.k_step = self.mod.kernel("sums", HOT * 64, "shared"), self.mod.kernel("add_uses", HOT * 64, "shared"), self.mod.kernel("step_rows", carveout="cache")
+        self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw), "pairs.h")
+        self.k_sums, self.k_add, self.k_step = self.mod.kernel("sums", HOT * 32, "cache"), self.mod.kernel("add_uses", HOT * 64, "shared"), self.mod.kernel("step_rows", carveout="cache")
         self.k_rare = self.mod.kernel("rare_uses", carveout="cache")
         zero = lambda *s: torch.zeros(s, dtype=torch.int32, device=dev)   # noqa: E731
         self.hi, self.lo, self.mo, self.ve, self.mx = (zero(TILES, ROWS + 1, 16) for _ in range(5))
+        self.eight = zero(TILES, ROWS + 1, 8)
         self.far = zero(TILES, mid, 16)
         self.users, self.start, self.ent = zero(ROWS + 2 - mid), zero(ROWS + 2 - mid), zero(RARE)
         self.near = zero(TILES, HOT, 32)
@@ -41,7 +42,7 @@ class Pairs:
     def arrange(self, many):
         rank = torch.argsort(many[:ROWS], descending=True, stable=True)
         old = torch.cat((rank.new_zeros(1), self.place[rank].long()))   # where the row of each new place lies now
-        for k in PARTS:
+        for k in (*PARTS, "eight"):
             getattr(self, k).copy_(getattr(self, k)[:, old])
         self.place = torch.empty_like(self.place)
         self.place[rank] = torch.arange(1, ROWS + 1, dtype=torch.int32, device=self.dev)
@@ -51,9 +52,15 @@ class Pairs:
         return part[:, self.place.long()].transpose(0, 1).reshape(ROWS, 128)
 
     def by_place(self, words):
-        out = torch.zeros((TILES, ROWS + 1, 16), dtype=torch.int32, device=self.dev)
-        out[:, self.place.long()] = words.to(self.dev).view(ROWS, TILES, 16).transpose(0, 1)
+        out = torch.zeros((TILES, ROWS + 1, words.shape[1] // TILES), dtype=torch.int32, device=self.dev)
+        out[:, self.place.long()] = words.to(self.dev).view(ROWS, TILES, -1).transpose(0, 1)
         return out
+
+    def round(self):
+        """What the forward pass reads, made from the weights"""
+        b = (((self.weights() + (1 << 19)) >> 20) + 128).to(torch.uint8).view(ROWS, 64, 4)[:, :, [0, 2, 1, 3]]
+        self.eight.copy_(self.by_place(b.contiguous().view(torch.int32).view(ROWS, 64)))
+        self.eight[:, 0] = -0x7F7F7F80   # a row of zeros is a row of bytes 128
 
     # ---- weights
     def load(self, w32):
@@ -62,6 +69,7 @@ class Pairs:
         lo = w - (hi << 16)
         self.hi.copy_(self.by_place(((hi[:, 1::2] << 16) + hi[:, 0::2]).int()))
         self.lo.copy_(self.by_place((lo[:, 0::2] & 0xFFFF | lo[:, 1::2] << 16).int()))
+        self.round()
         self.forget()
 
     def forget(self):
@@ -82,13 +90,14 @@ class Pairs:
         self.forget()
         for k in PARTS:
             getattr(self, k).copy_(self.by_place(d[k][:ROWS]))
+        self.round()
 
     # ---- a step
     def _grid(self):
         return (SMS, TILES)
 
     def sums(self, o, uses, counts, xr):
-        self.k_sums(self.hi, o.bg, uses, counts, xr, grid=self._grid(), block=32 * self.sw)
+        self.k_sums(self.eight, o.bg, uses, counts, xr, grid=self._grid(), block=32 * self.sw)
 
     def add(self, gx, o, uses, counts):
         """The gradients of the rows below place mid, and the uses of the others by row"""
@@ -99,7 +108,7 @@ class Pairs:
 
     def move(self, gx, gain, rate, b1, b2, eps, root, seed):
         """The optimizer's step after add()"""
-        self.k_step(self.hi, self.lo, self.mo, self.ve, self.mx, self.far, self.near, self.start, self.ent, gx, gain, float(rate), float(b1), float(b2), float(eps), float(root),
+        self.k_step(self.hi, self.lo, self.mo, self.ve, self.mx, self.eight, self.far, self.near, self.start, self.ent, gx, gain, float(rate), float(b1), float(b2), float(eps), float(root),
                     (int(seed) * 40503 * 65537 + 12345) % (1 << 30), grid=640, block=256)
 
     def step(self, gx, o, uses, counts, gain, *how):

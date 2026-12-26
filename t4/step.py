@@ -28,8 +28,7 @@ from tail import Tail, whole
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRAW, BETAS, EPS = 1e-3, (0.9, 0.999), 2e-7
 FULL = 200   # so many steps move every row of the board table, then a row waits until a batch uses it
-# what board.h leaves out when the tables stand still, and where the engine cuts a lane's sum of relation rows off: 511 steps of 1/128
-STILL = ("-DTABLES=0", f"-DRELMAX={511 * 16}")
+STILL = ("-DTABLES=0",)   # what board.h leaves out when the tables stand still
 
 
 def words(x):
@@ -57,7 +56,7 @@ class Step:
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
         self.board, self.tail = Board(positions, dev, out=0, options=STILL) if engine else Board(positions, dev), Small(small, dev) if small else Tail(dev, steps127, engine, decided)
         S = self.board.slots
-        self.rows, self.lists, self.relation = rows, Lists(rows, S), Pairs(S, self.timer, options=STILL if engine else ())
+        self.rows, self.lists, self.relation = rows, Lists(rows, S), Pairs(S, self.timer)
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
         self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind = 0, True, False

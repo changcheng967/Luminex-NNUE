@@ -37,9 +37,6 @@ typedef unsigned char u8;
 #ifndef GT
 #define GT RT    // tiles whose gradients backward() writes out, all 32 for a test
 #endif
-#ifndef RELMAX
-#define RELMAX 0 // the engine cuts a lane's sum of relation rows off this many steps of 1/2048 away from zero. 0: no cut
-#endif
 #ifndef TABLES
 #define TABLES 1 // 0: the table stands still, and backward() gives the gradients of the second layer and of the bias alone
 #endif

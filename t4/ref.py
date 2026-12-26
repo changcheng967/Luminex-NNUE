@@ -10,7 +10,7 @@
 
 rec is uint8 [n, 32] on the card: the occupied squares, a code of four bits for each man, the label at byte 24, the flags at 26, the number of men at 27.
 
-The network. x is the bias plus the view's rows of the board table, and on the first 256 lanes also its rows of the relation table. h = c * c in whole steps of 1/127
+The network. x is the bias plus the view's rows of the board table, and on the first 256 lanes also its rows of the relation table, whose sum is cut off at 511 steps of 1/128. h = c * c in whole steps of 1/127
 with c = clamp(x, 0, 1). The number of men picks one of eight readouts, four numbers of men to each. z is the second layer over the lanes of the side to move's view and of
 the other one (its weights 0 to 1,023 and 1,024 to 2,047), then come clamp(z, 0, 1) squared, 8 to 32, the same activation, 32 to 1 and the factor 300. The draw head has 2,048
 weights for each bucket too, and pd times the value's size over 400 is added to its logit (the value gets no gradient from it).
@@ -22,7 +22,7 @@ lanes, shares, tail, grads and values take `rounding`:
     "float"     the training step: h in steps of 1/127 with a gradient that passes the rounding as if it were not there, everything after it in fp32. Where a sum is exactly 1
                 the activation's slope counts as 2, as the former trainer had it
     "steps"     the same with whole steps of 1/127 after the small layers' activations too (STEPS127 of tail.h)
-    "engine"    the engine's arithmetic on the file that net.write() makes: relation sums cut at 511 steps, readouts in int8 with a scale a row, whole steps of 1/127
+    "engine"    the engine's arithmetic on the file that net.write() makes: readouts in int8 with a scale a row, whole steps of 1/127
                 after every activation, one rounding for a product and its bias. The value is what the engine rounds to a whole centipawn. Gradients pass every rounding
     "bf16"      how the gates of the former trainer read a network (evaluate_disjoint under autocast): the board table and its sums rounded to bf16, the relation rows added in fp32,
                 h in steps of 1/127, then every input, weight, activation and output of the small layers in bf16, the value too. The readouts are the float ones"""
@@ -97,12 +97,12 @@ def terms(p, draw, rec):
 class Reference:
     def __init__(self, net, device="cuda", rows=None):
         """rows: another reference's rows for the same vocabularies, which saves compiling their kernel again"""
-        def table(t):   # in fp32 with 1.0 at the top of the activation. Sums of whole steps are exact there
+        def table(t, one):   # in fp32 with 1.0 at the top of the activation. Sums of whole steps are exact there. one: how many of the engine's steps that is
             t = t.to(device)
-            if t.dtype == torch.int32:   # the trainer's weights, of which a forward pass reads the upper halves, rounded
-                t = (t + 32768) >> 16
-            return t.float() if t.is_floating_point() else t.float() / (128 if t.dtype == torch.int8 else 2048)
-        self.board, self.rel = table(net.board), table(net.rel)
+            if t.dtype == torch.int32:   # the trainer's weights, of which a forward pass reads the engine's steps
+                t = (t + (1 << 26) // one) >> 27 - one.bit_length() + 1
+            return t.float() if t.is_floating_point() else t.float() / one
+        self.board, self.rel = table(net.board, 2048), table(net.rel, 128)
         self.bias = net.bias.to(device).float() / (1 if net.bias.is_floating_point() else 2048)
         self.P = {k: getattr(net, k).detach().to(device).float() for k in READOUTS}
         self.whole, self.scales, self.unit = {}, {}, {}   # the engine's readouts: whole numbers, scales, and what one step of a sum of products is worth
@@ -115,9 +115,7 @@ class Reference:
         board, rel, cnt, _ = self.rows(rec)
         men, table = rec[:, 27].repeat(2), self.board
         x = bag(table, board, men) if rounding != "bf16" else bf16(bag(bf16(table), board, men))
-        r = bag(self.rel, rel, cnt)
-        if rounding == "engine":
-            r = r.clamp(-511 / 128, 511 / 128)
+        r = bag(self.rel, rel, cnt).clamp(-511 / 128, 511 / 128)
         x = x + self.bias
         x[:, :N.LANES] += r
         return x

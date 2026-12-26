@@ -9,6 +9,10 @@
 //
 // Words and numbers are board.h's: two lanes a word, V = b * 65536 + a with a signed, gradients in whole numbers. A row outside shared memory has a few hundred
 // uses in a batch at most, so its sums stay far inside 16 bits. The hot rows' sums are 32 bits wide in the end.
+//
+// The forward pass reads the engine's own numbers: a weight rounded to steps of 1/128, a byte with 128 added, [8][NREL + 1][8 words] in the same order. Four lanes share a word, the
+// bytes of lanes 0, 2, 1 and 3, so that its even bytes and its odd ones are two pairs of lanes, which add up in 16 bits each. And the sum is cut off where the engine cuts it. So nothing is lost
+// when the table goes into the engine's file, and half the bytes travel.
 typedef unsigned long long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -32,9 +36,7 @@ typedef unsigned short u16;
 #ifndef AW
 #define AW 32        // warps in a block of add_uses()
 #endif
-#ifndef RELMAX
-#define RELMAX 0 // the engine cuts a lane's sum of relation rows off this many steps of 1/2048 away from zero. 0: no cut
-#endif
+#define MOST 511     // the engine cuts a lane's sum of relation rows off this many steps of 1/128 away from zero
 #define USES 96      // places for a view's rows
 #ifndef SMS
 #define SMS 40       // blocks a tile, one for each multiprocessor, so that all of them work on the same tile
@@ -47,8 +49,11 @@ DEV int imax(int a, int b) { return a > b ? a : b; }
 DEV int low(u32 v) { return (int)(short)(u16)v; }                       // the two sums in a word
 DEV int high(u32 v) { return (int)(v - (u32)low(v)) >> 16; }
 DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
-DEV u32 cut(u32 v) { return RELMAX ? word(imin(imax(low(v), -RELMAX), RELMAX), imin(imax(high(v), -RELMAX), RELMAX)) : v; }
-DEV uint4 cut4(const uint4& a) { return make_uint4(cut(a.x), cut(a.y), cut(a.z), cut(a.w)); }
+DEV u32 cut(u32 v, int rows) {   // the sums of so many rows' bytes as a word in steps of 1/2048
+    v -= (u32)rows * 0x00800080u;
+    return word(imin(imax(low(v), -MOST), MOST) * 16, imin(imax(high(v), -MOST), MOST) * 16);
+}
+DEV uint4 cut4(const uint4& a, int rows) { return make_uint4(cut(a.x, rows), cut(a.y, rows), cut(a.z, rows), cut(a.w, rows)); }
 DEV u32 joined(u32 low, u32 high, u32 by) { return __funnelshift_rc(low, high, by); }   // the 64 bits high:low moved down
 
 // A view's list has four parts: hot rows as byte offsets in the tile (place << 6), then places below MID, then places below 65,536, then the others less 65,536. The first
@@ -58,47 +63,52 @@ DEV Ends ends_of(u32 c) { Ends e = {(int)(c & 255u), (int)(c >> 8 & 255u), (int)
 
 extern __shared__ uint4 shared4[];
 
-DEV void add_near(uint4& a, const char* tile, u32 o) {   // two hot rows, the offsets of both in one word
-    const uint4 x = *(const uint4*)(tile + (o & 0xFFFFu)), y = *(const uint4*)(tile + (o >> 16));
-    a.x += x.x + y.x; a.y += x.y + y.y; a.z += x.z + y.z; a.w += x.w + y.w;
+DEV void add_row(uint4& a, const uint2& x) {   // eight lanes of a row
+    a.x += x.x & 0x00FF00FFu;
+    a.y += __byte_perm(x.x, 0u, 0x4341u);   // the odd bytes
+    a.z += x.y & 0x00FF00FFu;
+    a.w += __byte_perm(x.y, 0u, 0x4341u);
 }
-DEV void add_far(uint4& a, const uint4* tab, u32 o) {   // two others by their places
-    const uint4 x = tab[(size_t)(o & 0xFFFFu) * 4], y = tab[(size_t)(o >> 16) * 4];
-    a.x += x.x + y.x; a.y += x.y + y.y; a.z += x.z + y.z; a.w += x.w + y.w;
+DEV void add_near(uint4& a, const char* tile, u32 o) {   // two hot rows, half their offsets in the lists in one word
+    const uint2 x = *(const uint2*)(tile + (o & 0xFFFFu)), y = *(const uint2*)(tile + (o >> 16));
+    add_row(a, x);
+    add_row(a, y);
+}
+DEV void add_far(uint4& a, const uint2* tab, u32 o) {   // two others by their places
+    const uint2 x = tab[(size_t)(o & 0xFFFFu) * 4], y = tab[(size_t)(o >> 16) * 4];
+    add_row(a, x);
+    add_row(a, y);
 }
 
-DEV void one_view(uint4& a, const char* tile, const uint4* tab, const u16* l, const Ends& e) {   // the sum of a view's rows, four words of it
+DEV uint4 one_view(const char* tile, const uint2* tab, const u16* l, const Ends& e) {   // the sum of a view's rows, four words of it
+    uint4 a = make_uint4(0u, 0u, 0u, 0u);
     for (int j = 0; j < e.hot; j += 4) {
         const uint2 o = *(const uint2*)(l + j);
-        add_near(a, tile, o.x);
-        add_near(a, tile, o.y);
+        add_near(a, tile, o.x >> 1);   // the offsets are multiples of 64
+        add_near(a, tile, o.y >> 1);
     }
     for (int j = e.hot; j < e.far; j += 4) {
         const uint2 o = *(const uint2*)(l + j);
         add_far(a, tab, o.x);
         add_far(a, tab, o.y);
     }
-    for (int j = e.far; j < e.all; ++j) {
-        const uint4 x = tab[(size_t)(l[j] + 65536u) * 4];
-        a.x += x.x; a.y += x.y; a.z += x.z; a.w += x.w;
-    }
+    for (int j = e.far; j < e.all; ++j) add_row(a, tab[(size_t)(l[j] + 65536u) * 4]);
+    return cut4(a, e.all);
 }
 
-// All views' sums. hi [8][PLACES][16] words, groups: how many groups there are, uses [SLOTS][96] of 16 bits, counts [SLOTS]. Out: xr [8][SLOTS][16] words. Blocks go tile by tile.
-extern "C" __global__ __launch_bounds__(SW * 32) void sums(const uint4* hi, const int* groups, const u16* uses, const u32* counts, uint4* xr) {
+// All views' sums. eight [8][PLACES][8] words, groups: how many groups there are, uses [SLOTS][96] of 16 bits, counts [SLOTS]. Out: xr [8][SLOTS][16] words in steps of 1/2048. Blocks go tile by tile.
+extern "C" __global__ __launch_bounds__(SW * 32) void sums(const uint2* eight, const int* groups, const u16* uses, const u32* counts, uint4* xr) {
     const int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, q = lane >> 2, s = lane & 3, n = groups[96];
-    const uint4* tab = hi + (size_t)t * (PLACES * 4);
-    for (int i = tid; i < HOT * 4; i += SW * 32) shared4[i] = tab[i];
+    const uint2* tab = eight + (size_t)t * (PLACES * 4);
+    uint2* const near = (uint2*)shared4;
+    for (int i = tid; i < HOT * 4; i += SW * 32) near[i] = tab[i];
     __syncthreads();
-    const char* tile = (const char*)(shared4 + s);
+    const char* tile = (const char*)(near + s);
     tab += s;
     for (int g = (int)blockIdx.x * n / SMS + (tid >> 5), to = ((int)blockIdx.x + 1) * n / SMS; g < to; g += SW) {
         const size_t v0 = (size_t)g * 16 + q, v1 = v0 + 8;
-        uint4 a0 = make_uint4(0u, 0u, 0u, 0u), a1 = a0;
-        one_view(a0, tile, tab, uses + v0 * USES, ends_of(counts[v0]));
-        one_view(a1, tile, tab, uses + v1 * USES, ends_of(counts[v1]));
-        xr[((size_t)t * SLOTS + v0) * 4 + s] = cut4(a0);
-        xr[((size_t)t * SLOTS + v1) * 4 + s] = cut4(a1);
+        xr[((size_t)t * SLOTS + v0) * 4 + s] = one_view(tile, tab, uses + v0 * USES, ends_of(counts[v0]));
+        xr[((size_t)t * SLOTS + v1) * 4 + s] = one_view(tile, tab, uses + v1 * USES, ends_of(counts[v1]));
     }
 }
 
@@ -181,8 +191,14 @@ extern "C" __global__ void rare_uses(const int* groups, const u16* uses, const u
     }
 }
 
-// Every row's step. All parts of the table lie like hi. A warp has a row, a thread eight lanes of it. near and far are zero again afterwards. gain [256]: a lane's unit
-extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, uint4* far, int4* near, const int* start, const int* ent, const uint4* gx, const float* gain,
+DEV u32 bytes(int a, int b, int c, int d) {   // four weights as the forward pass reads them
+    const int half = (1 << 19) + (128 << 20);
+    return (u32)((a + half) >> 20) | (u32)((c + half) >> 20) << 8 | (u32)((b + half) >> 20) << 16 | (u32)((d + half) >> 20) << 24;
+}
+
+// Every row's step. All parts of the table lie like hi [8][PLACES][16], eight as sums() has it. A warp has a row, a thread eight lanes of it. near and far are zero again afterwards.
+// gain [256]: a lane's unit
+extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, uint2* eight, uint4* far, int4* near, const int* start, const int* ent, const uint4* gx, const float* gain,
                                      float rate, float b1, float b2, float eps, float root, int seed) {
     const Adam A = {rate, b1, b2, eps, root};
     const int lane = threadIdx.x & 31, t = lane >> 2, s = lane & 3, all = gridDim.x * (blockDim.x >> 5);
@@ -227,13 +243,18 @@ extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve,
         const uint4 H = hi[i], L = lo[i], M = mo[i], V = ve[i], X = mx[i];
         u32 h[4] = {H.x, H.y, H.z, H.w}, l[4] = {L.x, L.y, L.z, L.w}, m[4] = {M.x, M.y, M.z, M.w}, v[4] = {V.x, V.y, V.z, V.w}, x[4] = {X.x, X.y, X.z, X.w};
         u32 other = 0u, grown = 0u;
+        int before[8], after[8];
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const u32 h0 = h[j], x0 = x[j], r = (u32)i * 8u + (u32)(2 * j) + (u32)seed;
+            before[2 * j] = (low(h[j]) << 16) + low(l[j]);
+            before[2 * j + 1] = (high(h[j]) << 16) + ((int)l[j] >> 16);
             u32 ma = m[j] & 0xFFFFu, mb = m[j] >> 16, va = v[j] & 0xFFFFu, vb = v[j] >> 16, xa = x[j] & 0xFFFFu, xb = x[j] >> 16;
-            const int wa = step((low(h[j]) << 16) + low(l[j]), ma, va, xa, g[2 * j] * gn[2 * j], A, dice(r));
-            const int wb = step((high(h[j]) << 16) + ((int)l[j] >> 16), mb, vb, xb, g[2 * j + 1] * gn[2 * j + 1], A, dice(r + 1u));
+            const int wa = step(before[2 * j], ma, va, xa, g[2 * j] * gn[2 * j], A, dice(r));
+            const int wb = step(before[2 * j + 1], mb, vb, xb, g[2 * j + 1] * gn[2 * j + 1], A, dice(r + 1u));
             const int ha = (wa + 32768) >> 16, hb = (wb + 32768) >> 16;
+            after[2 * j] = wa;
+            after[2 * j + 1] = wb;
             h[j] = word(ha, hb);
             l[j] = ((u32)(wa - (ha << 16)) & 0xFFFFu) | (u32)(wb - (hb << 16)) << 16;
             m[j] = (ma & 0xFFFFu) | mb << 16;
@@ -242,6 +263,9 @@ extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve,
             other |= h[j] ^ h0;
             grown |= x[j] ^ x0;
         }
+        const uint2 was = make_uint2(bytes(before[0], before[1], before[2], before[3]), bytes(before[4], before[5], before[6], before[7]));
+        const uint2 is = make_uint2(bytes(after[0], after[1], after[2], after[3]), bytes(after[4], after[5], after[6], after[7]));
+        if ((was.x ^ is.x) | (was.y ^ is.y)) eight[i] = is;
         if (other) hi[i] = make_uint4(h[0], h[1], h[2], h[3]);
         lo[i] = make_uint4(l[0], l[1], l[2], l[3]);
         mo[i] = make_uint4(m[0], m[1], m[2], m[3]);

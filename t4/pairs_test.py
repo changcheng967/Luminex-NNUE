@@ -43,9 +43,10 @@ print(f"{total / 2 / N:.1f} rows a view, {float(many[P.place < HOT].sum()) / tot
 xr = S.board.xr
 P.sums(o, L.uses, L.counts, xr)
 some = o.view_slot[torch.randperm(2 * N, device=dev)[:20000]].long()
-want, upper = torch.zeros((len(some), 256), dtype=torch.int32, device=dev), ((w + 32768) >> 16).int()
+want, upper = torch.zeros((len(some), 256), dtype=torch.int32, device=dev), ((w + (1 << 19)) >> 20).int()   # the engine's steps of 1/128
 for j in range(int(cnt.max())):
     want += torch.where((j < cnt[some]).view(-1, 1), upper[rel[some, j].long().clamp(0, ROWS - 1)], 0)   # what stands behind a list's end is no row
+want = want.clamp(-511, 511) * 16
 got = lanes(xr[:, some]).transpose(0, 1).reshape(len(some), 256)
 check("the views' sums", torch.equal(got, want) and int((want != 0).sum()) > 1e6, f"{int((got != want).sum())} of {want.numel():,} differ")
 
@@ -86,6 +87,9 @@ lowest = ((v1.view(torch.int32) >> 13) - 65536).clamp(0, 65535)
 offv = int(((vk < lowest - 1) | (vk > lowest + 2)).sum()) + int((xk != torch.maximum(x0, vk)).sum())
 way = m1 * rate / (wide(xk).sqrt() * root + eps) * 2.0 ** 27
 off = (P.weights().double() - (w.double() - way.double()).clamp(-(127 << 20), 127 << 20)).abs()
+eight = P.eight.clone()   # the optimizer has kept what the forward pass reads in step with the weights
+P.round()
+check("the weights in the engine's steps", torch.equal(eight, P.eight) and int((eight[:, 1:] != -0x7F7F7F80).sum()) > 1e6, f"{int((eight != P.eight).sum())} of {eight.numel():,} words differ")
 offw, empty = int((off > 2 + way.abs() * 1e-4).sum()), not P.far.any() and not P.near.any() and not P.users.any()
 check("the optimizer's step", offw == 0 and offm + offv < 1e-5 * off.numel() and empty, f"{offw} weights, {offm} and {offv} moments of {off.numel():,} off, largest difference {float(off.max()):.1f} "
       f"steps of 2^-27 of ways up to {float(way.abs().max()):.0f}, the sums are {'empty' if empty else 'NOT empty'} again")

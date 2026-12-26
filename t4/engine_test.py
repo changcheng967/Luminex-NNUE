@@ -16,7 +16,7 @@ import torch
 
 import heldout
 import net as files
-from ref import Reference, steps
+from ref import bag, Reference, steps
 from state import held, network, read, save, state
 from step import BETAS, EPS, Step
 from tail import whole
@@ -69,8 +69,8 @@ def the_sums(S, R, few):
     title("the first two layers")
     k = torch.arange(2049, device="cuda")
     check(torch.equal(steps(k.float() / 2048).long(), (k * k * 127 + (1 << 21)) >> 22), "the reference's activation of all sums from 0 to 2,048 is the rounding in whole numbers")
-    x = R.lanes(few, "engine")
-    cut = x != R.lanes(few)   # where the engine does not take the whole sum of the relation rows
+    x, (_, rel, many, _) = R.lanes(few, "engine"), R.rows(few)
+    cut = bag(R.rel, rel, many).abs() > 511 / 128   # where the engine does not take the whole sum of the relation rows
     want = R.shares(x, few, "engine")[:, :files.L2]
     _, o, _ = S.forward(few, ONES[:len(few)])
     got = S.board.zs[o.view_slot.long()][:, :files.L2].double() * 127
@@ -80,7 +80,7 @@ def the_sums(S, R, few):
           f"{count(right | ~right)} views have the engine's sums in the second layer, whole numbers of up to {int(want.abs().max()):,}, and before rounding the kernel's lie at most "
           f"{float((got - got.round()).abs().max()):.3f} from one")
     check(bool(right[some].all()), f"{count(some)} views that have one of the {int(cut.sum()):,} sums of relation rows beyond 511 steps, which the engine cuts off there, and {count(~some)} others. "
-          "If only the first number falls short, the kernels do not know RELMAX")
+          "If only the first number falls short, the kernels do not cut")
 
 
 def the_gradients(S, R, few):
