@@ -184,51 +184,60 @@ template <bool White> const u8* walk(Rows& out, Game g, u8* at, const u8* text, 
     return text > end ? nullptr : text;
 }
 
-// A chunk without its header, see read_chunk() in feed.cpp
+// The first position of a game with its move, see read_chunk() in feed.cpp. at: the men by square. plies: moves that follow
+bool read_head(const u8* p, Game& g, u8* at, unsigned& plies, unsigned& clock)
+{
+    const u64 all = be64(p), low = le64(p + 8), high = le64(p + 16);
+    if (count(all) - 2 > 30)
+        return false;
+    u64 b[4];
+    for (int k = 0; k < 4; ++k)
+        b[k] = _pdep_u64(_pext_u64(low, NIBBLES << k) | _pext_u64(high, NIBBLES << k) << 16, all);
+    const u64 more = b[3] & b[2], rook_w = more & ~b[1] & b[0], rook_b = more & b[1] & ~b[0], king_b = more & b[1] & b[0];
+    const u64 t0 = b[1] | (more & b[0]), t1 = (b[2] & ~more) | rook_w | rook_b, t2 = (b[3] & ~more) | king_b;
+    const u64 black = (b[0] & ~more) | (more & b[1]) | (more & ~b[1] & ~b[0] & ~(RANK << 24));
+    const unsigned move = be16(p + 24);
+    clock = be16(p + 30);
+    plies = be16(p + 32);
+    g.us = king_b ? black : all & ~black;
+    g.them = all ^ g.us;
+    g.still = rook_w | rook_b | (rook_w ? 1ull << 4 : 0) | (rook_b ? 1ull << 60 : 0);
+    g.step = g.bit = 0;
+    g.from = 1ull << (move >> 8 & 63);
+    g.to = move ? 1ull << (move >> 2 & 63) : 0;
+    g.score = unzip(be16(p + 26));
+    g.planes = v4{t0, t1, t2, black};
+    std::memset(at, NOBODY, 72);
+    for (u64 m = all; m; m &= m - 1) {
+        const unsigned s = first(m);
+        at[s] = u8((t0 >> s & 1) | (t1 >> s & 1) << 1 | (t2 >> s & 1) << 2 | (black >> s & 1) << 3);
+    }
+    g.man = at[first(g.from)];
+    g.kind = PLAIN;
+    if (move >> 14 == 1)
+        g.man = (g.man & BLACK) | (KNIGHT + (move & 3));
+    else if (move >> 14 == 2)
+        g.kind = CASTLE;
+    else if (move >> 14 == 3)
+        g.kind = PASSANT;
+    else if ((g.man & 7) == PAWN && (g.from << 16 == g.to || g.to << 16 == g.from))
+        g.kind = TWICE;
+    return !plies || g.to;
+}
+
+// A chunk without its header
 bool walk_chunk(Rows& out, const u8* p, const u8* end, Draw& d)
 {
-    u8 at[72];
     while (end - p >= 34) {
-        const u64 all = be64(p), low = le64(p + 8), high = le64(p + 16);
-        if (count(all) - 2 > 30)
-            return false;
-        u64 b[4];
-        for (int k = 0; k < 4; ++k)
-            b[k] = _pdep_u64(_pext_u64(low, NIBBLES << k) | _pext_u64(high, NIBBLES << k) << 16, all);
-        const u64 more = b[3] & b[2], rook_w = more & ~b[1] & b[0], rook_b = more & b[1] & ~b[0], king_b = more & b[1] & b[0];
-        const u64 t0 = b[1] | (more & b[0]), t1 = (b[2] & ~more) | rook_w | rook_b, t2 = (b[3] & ~more) | king_b;
-        const u64 black = (b[0] & ~more) | (more & b[1]) | (more & ~b[1] & ~b[0] & ~(RANK << 24));
-        const unsigned move = be16(p + 24), clock = be16(p + 30), plies = be16(p + 32), white = !king_b;
+        u8 at[72];
+        unsigned plies, clock;
         Game g;
-        g.us = white ? all & ~black : black;
-        g.them = all ^ g.us;
-        g.still = rook_w | rook_b | (rook_w ? 1ull << 4 : 0) | (rook_b ? 1ull << 60 : 0);
-        g.step = g.bit = 0;
-        g.from = 1ull << (move >> 8 & 63);
-        g.to = move ? 1ull << (move >> 2 & 63) : 0;
-        g.score = unzip(be16(p + 26));
-        g.planes = v4{t0, t1, t2, black};
+        if (!read_head(p, g, at, plies, clock))
+            return false;
         p += 34;
         if (!plies)
             continue;
-        std::memset(at, NOBODY, sizeof at);
-        for (u64 m = all; m; m &= m - 1) {
-            const unsigned s = first(m);
-            at[s] = u8((t0 >> s & 1) | (t1 >> s & 1) << 1 | (t2 >> s & 1) << 2 | (black >> s & 1) << 3);
-        }
-        g.man = at[first(g.from)];
-        g.kind = PLAIN;
-        if (move >> 14 == 1)
-            g.man = (g.man & BLACK) | (KNIGHT + (move & 3));
-        else if (move >> 14 == 2)
-            g.kind = CASTLE;
-        else if (move >> 14 == 3)
-            g.kind = PASSANT;
-        else if ((g.man & 7) == PAWN && (g.from << 16 == g.to || g.to << 16 == g.from))
-            g.kind = TWICE;
-        if (!g.to)
-            return false;
-        p = white ? walk<true>(out, g, at, p, end, plies, clock, d) : walk<false>(out, g, at, p, end, plies, clock, d);
+        p = g.us & g.planes[3] ? walk<false>(out, g, at, p, end, plies, clock, d) : walk<true>(out, g, at, p, end, plies, clock, d);
         if (!p)
             return false;
     }

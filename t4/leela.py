@@ -4,7 +4,7 @@
     q, d, best = judge(rows, moves)
 
 rows: (n, 34) bytes on the card, positions as a binpack writes them. moves: (n, m) of 16 bits, each position's legal moves as from + 64 * to, with -1 behind the last one. q is won less lost
-and d drawn, for the side to move. best is the place in `moves` of the move that the network likes most. Without moves it is None.
+and d drawn, for the side to move. best is the place in `moves` of the move that the network likes most. Without moves it is None. search.cpp makes the input itself and asks with look().
 
 The network is BT4-1024x15x32h-swa-6147500 of the Leela Chess Zero project, which gives it to everybody under the Open Database License. How a position becomes its input and how its layers
 follow each other is written after lc0 v0.32.1 (src/neural/encoder.cc, src/neural/onnx/converter.cc). leela_test.py compares what comes out with lc0's own values.
@@ -12,6 +12,7 @@ follow each other is written after lc0 v0.32.1 (src/neural/encoder.cc, src/neura
 A position comes alone, without the moves before it, as lc0 takes one from a FEN: the seven boards that the input wants besides are the same one again."""
 import gzip
 import hashlib
+import math
 import os
 import shutil
 import struct
@@ -112,6 +113,13 @@ def planes(rows, kind):
     return x, dark
 
 
+def unpacked(mask, clock, kind):
+    """The input from 112 bitboards, as the side to move sees them. The moves since a capture or a pawn's move stand apart"""
+    x = (mask[:, None] >> torch.arange(64, device=mask.device)[:, None] & 1).to(kind)
+    x[:, :, 109] = clock[:, None].to(kind)
+    return x
+
+
 def norm(x, by):
     return F.layer_norm(x, x.shape[-1:], *by, EPS)
 
@@ -163,7 +171,7 @@ class Judge:
         self.value = pair(v, 1), pair(v, 3), pair(v, 5)
         heads = inside(w, 45)
         p = inside(heads, 3)
-        self.policy = pair(heads if 1 in heads else p, 1), pair(p, 3), pair(p, 5)
+        self.policy, self.promote = (pair(heads if 1 in heads else p, 1), pair(p, 3), pair(p, 5)), self.put(get(p, 7).view(4, -1))
         self.run = torch.compile(self.body) if fuse else self.body
 
     def put(self, x):
@@ -186,25 +194,48 @@ class Judge:
             x = norm(x + self.alpha * wide(x, a.wide), a.norm2)
         return x
 
+    def heads(self, x, moves=True):
+        """Won, drawn and lost for the side to move. With moves also how much the network likes each way from square to square, 64 for each square, and behind them 192 promotions: from
+        file, to file, then queen, rook or bishop. A knight is the plain way"""
+        n = len(x)
+        v = F.mish(F.linear(x, *self.value[0])).reshape(n, -1)
+        v = F.linear(F.mish(F.linear(v, *self.value[1])), *self.value[2]).float().softmax(1)
+        if not moves:
+            return v, None
+        e = F.mish(F.linear(x, *self.policy[0]))
+        q, k = F.linear(e, *self.policy[1]), F.linear(e, *self.policy[2])
+        way = (q @ k.transpose(1, 2)).float() / math.sqrt(q.shape[-1])
+        last = F.linear(k[:, 56:], self.promote).float()
+        last = way[:, 48:56, 56:, None] + (last[:, :, :3] + last[:, :, 3:])[:, None]
+        return v, torch.cat([way.reshape(n, 4096), last.reshape(n, 192)], 1)
+
+    @staticmethod
+    def places(moves, dark):
+        """Where moves stand in what heads() gives. moves: from + 64 * to + 4096 * kind, kinds 4 to 7 promote to a knight, bishop, rook or queen. dark: (n, 1), Black is to move"""
+        m, turn = moves.long(), 56 * dark.long()
+        a, b, kind = (m & 63) ^ turn, (m >> 6 & 63) ^ turn, m >> 12
+        return torch.where(kind > 4, 4096 + 24 * (a & 7) + 3 * (b & 7) + 7 - kind, 64 * a + b)
+
+    def whole(self, x):   # always the same shape for the compiler
+        n = len(x)
+        return self.run(F.pad(x, (0, 0, 0, 0, 0, self.batch - n)) if n < self.batch else x)[:n]
+
+    @torch.inference_mode()
+    def look(self, mask, clock):
+        """heads() for at most a batch of positions, see unpacked()"""
+        return self.heads(self.whole(unpacked(mask, clock, self.kind)))
+
     @torch.inference_mode()
     def __call__(self, rows, moves=None):
         qs, ds, bests = [], [], []
         for at in range(0, len(rows), self.batch):
-            part = rows[at:at + self.batch]
-            n = len(part)
-            x, dark = planes(F.pad(part, (0, 0, 0, self.batch - n)) if n < self.batch else part, self.kind)   # always the same shape for the compiler
-            x = self.run(x)
-            v = F.mish(F.linear(x, *self.value[0])).reshape(self.batch, -1)
-            v = F.linear(F.mish(F.linear(v, *self.value[1])), *self.value[2]).float().softmax(1)[:n]
+            x, dark = planes(rows[at:at + self.batch], self.kind)
+            v, way = self.heads(self.whole(x), moves is not None)
             qs.append(v[:, 0] - v[:, 2])
             ds.append(v[:, 1])
             if moves is not None:
-                e = F.mish(F.linear(x[:n], *self.policy[0]))
-                q, k = F.linear(e, *self.policy[1]), F.linear(e, *self.policy[2])
-                like = (q @ k.transpose(1, 2)).float().view(n, 4096)   # from, to, as the side to move sees them
-                m = moves[at:at + self.batch].long()
-                there = torch.where(dark[:n], (m & 63 ^ 56) * 64 + (m >> 6 & 63 ^ 56), (m & 63) * 64 + (m >> 6 & 63))
-                bests.append(like.gather(1, there).masked_fill(m < 0, -torch.inf).argmax(1))
+                m = moves[at:at + self.batch]
+                bests.append(way.gather(1, self.places(m, dark)).masked_fill(m < 0, -torch.inf).argmax(1))
         return torch.cat(qs), torch.cat(ds), torch.cat(bests) if bests else None
 
 
