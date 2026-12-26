@@ -31,7 +31,7 @@ small layers for experiments, `decided` a loss that cares less for decided posit
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
 beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
-{"run": NAME, "now": true} as `start` takes its newest saved state."""
+{"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "at": STEP} a certain one, which store.forget() has to be told to keep."""
 import argparse
 import glob
 import json
@@ -93,7 +93,10 @@ def before(run):
     if "run" not in run["start"]:
         return None
     other = read_run(file_of(run["start"]["run"]))
-    step = max([step for step, _ in store.steps(other["name"])], default=0)
+    there = [step for step, _ in store.steps(other["name"])]
+    if "at" in run["start"]:
+        return other["name"], run["start"]["at"] if run["start"]["at"] in there else 0
+    step = max(there, default=0)
     return other["name"], step if step >= other["steps"] or run["start"].get("now") else 0
 
 

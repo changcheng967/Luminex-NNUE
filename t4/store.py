@@ -77,8 +77,9 @@ def get(run, step, name, path):
 
 
 def forget(run, keep=2):
-    """Deletes all but the newest saved steps, where the job's token may do that"""
-    for step, number in steps(run)[keep:]:
+    """Deletes all but the newest saved steps, where the job's token may do that. A step stays when the package keep-RUN has a version of that number, since other runs begin there"""
+    stay = {step for step, _ in steps(f"keep-{run}")}
+    for step, number in [s for s in steps(run)[keep:] if s[0] not in stay]:
         try:
             ask("DELETE", f"/packages/{number}", tries=2)
             print(f"[store] {run} step {step} is deleted", flush=True)
