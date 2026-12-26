@@ -1,10 +1,10 @@
 """Leela's search over all positions of whole games: what each of them was worth, which move was the best one and what the move was worth that was played.
 
-    python t4/search.py [--visits 400] [--trees 256] [--length 12] [--begin 0] [--minutes 165] [--package ask]
+    python t4/search.py [--visits 400] [--trees 256] [--length 12] [--begin 0] [--minutes 165] [--package ask]        --begin -1: the last position of each game alone
 
 The games come from the store, package `ask`, file games.tsv.gz: a line with the names of the columns, of which `game` (any name), `result`, `start` (a FEN) and `moves` (as UCI writes them) are
 read. Lost games go first. When the card is too slow for all the visits asked for, every position gets fewer, but not under 150. The answers go into the
-package `answers`, file answers.tsv.gz, with the columns of HEAD: game, ply (0 is the start), side to move, visits, W, D and L for the side to move after the search, the
+package `ask-answers`, file answers.tsv.gz, with the columns of HEAD: game, ply (0 is the start), side to move, visits, W, D and L for the side to move after the search, the
 same three as the network gives them at one look, the move that was played, all moves that got a visit as move:chance:visits:Q, the most visited first (chance by the network alone, Q won less
 lost for the side that makes the move), the main line and the position.
 
@@ -161,7 +161,7 @@ def main():
     rows.sort(key=lambda r: float(r[result]))
     lines = [r[start] + "\t" + r[moves] for r in rows]
     judge = leela.Judge(leela.fetch(tempfile.gettempdir()), batch=a.trees)
-    until, wanted = store.began() + 60 * a.minutes, sum(len(r[moves].split()) + 1 - a.begin for r in rows)
+    until, wanted = store.began() + 60 * a.minutes, sum(1 if a.begin < 0 else len(r[moves].split()) + 1 - a.begin for r in rows)
     speed = pace(judge)
     visits = max(150, min(a.visits, int(.85 * speed * (until - time.time()) / (wanted * (1 - KEPT)))))
     print(f"[search] {len(rows)} games, {wanted:,} positions, the network alone does {speed:,.0f} a second, so each gets {visits} visits", flush=True)
@@ -170,7 +170,7 @@ def main():
     path = os.path.join(folder, "answers.tsv.gz")
     with gzip.open(path, "wt") as f:
         f.write("\t".join(HEAD) + "\n" + text)
-    store.put("answers", int(os.environ.get("CI_JOB_ID", 1)), "answers.tsv.gz", path)
+    store.put(f"{a.package}-answers", int(os.environ.get("CI_JOB_ID", 1)), "answers.tsv.gz", path)
     print(f"[search] OVER: {text.count(chr(10)):,} positions of {len(lines)} games", flush=True)
 
 

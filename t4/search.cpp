@@ -604,7 +604,7 @@ int search_row(const u8* row, char* out)
     return int(s.size());
 }
 
-// lines: a game each, its start as a FEN, a tab, its moves as UCI writes them. length: positions in a stretch. begin: the first ply that is searched. Null for broken input, see feed_error()
+// lines: a game each, its start as a FEN, a tab, its moves as UCI writes them. length: positions in a stretch. begin: the first ply that is searched, -1 for the last position alone. Null for broken input, see feed_error()
 void* search_open(const char* lines, int visits, int trees, int length, int begin)
 {
     auto S = std::make_unique<Search>();
@@ -635,7 +635,7 @@ void* search_open(const char* lines, int visits, int trees, int length, int begi
                 boards.push_back(b);
             }
             const int game = int(S->games.size()), n = int(boards.size());
-            for (int at = begin; at < n; at += length)
+            for (int at = begin < 0 ? n - 1 : begin; at < n; at += length)
                 S->stretches.push_back({game, at, std::min(at + length, n)});
             S->games.push_back(std::move(boards));
             S->played.push_back(std::move(moves));
