@@ -1,21 +1,30 @@
 """Lets Leela's network score positions that no public set holds, and puts them into the project's store, where the trainer finds them.
 
-    python t4/score.py NAME [--minutes M] [--rows N]
+    python t4/score.py NAME [--minutes M] [--rows N]            one quiet move off Leela's games
+    python t4/score.py NAME --own [--minutes M]                 out of the engine's own test games
 
-A job takes stretches of 16 MB from random places of Leela's games of all years. offpath.cpp picks one position of 64 there, makes a quiet move by chance and keeps what is quiet behind it.
-leela.py gives each its value and the best answer. What a game's own label said is not used, so the older games are as good as the newer ones here, although their labels are not. The held-out
-part of January 2026 is never read, see feed.py.
+FROM LEELA'S GAMES. A job takes stretches of 16 MB from random places of her games of all years. offpath.cpp picks one position of 64 there, makes a quiet move by chance and keeps what is
+quiet behind it. leela.py gives each its value and the best answer. What a game's own label said is not used, so the older games are as good as the newer ones here, although their labels are
+not. The held-out part of January 2026 is never read, see feed.py.
 
-The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9999, Leela's value as the score and her best move. A row whose
-best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME, and a job writes one about every forty minutes, so little is lost with it."""
+FROM OUR OWN GAMES, which our server has in public, one file for each test. own.cpp takes the positions of the kinds in which our network errs more than Stockfish's (kings on opposite wings, a
+king without pawns before him, a pawn far ahead, locked pawns, all with more than twelve men), a part of the other middlegames and few of the rest, and one quiet move off a third of them. A
+unit of work is a test's file or a part of a large one, and a job takes the first ones that the store does not have.
+
+The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9999, Leela's value as the score and her best move. Rows out of
+our own games have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
+A job on Leela's games writes one about every forty minutes, one on our own a file for each unit, so little is lost with it."""
 import argparse
+import bz2
 import ctypes
 import os
 import queue
 import sys
+import tarfile
 import tempfile
 import threading
 import time
+import urllib.request
 
 import numpy as np
 
@@ -25,6 +34,13 @@ import store
 STRETCH, SHARE = 16 << 20, 1 / 64
 CHUNK = (1 << 20) // 34   # rows in a chunk
 SAVE = 40 * 60
+SERVER = "https://bench.luminexchess.com/api/pgns"
+PART = 20 << 20   # bytes of a test's file in a unit
+# tests with many games between recent versions, and the bytes of their files: the newest first, those at a real clock before the ones with a fixed number of nodes
+TESTS = {1055: 36997120, 1014: 125501440, 1060: 3665920, 943: 9195520, 878: 23572480, 742: 24268800, 595: 64860160, 592: 65474560, 594: 28764160, 575: 66007040, 574: 15861760, 573: 19015680,
+         569: 41728000, 555: 28272640, 546: 28139520, 543: 27965440, 516: 38809600, 510: 60262400, 490: 28456960}
+CHANCES = (1.0, 0.35, 0.06, 0.33)   # that a position gives a row: a rare kind, another one with 13 to 23 men, any other, and that it also gives one with a quiet move made
+SKIP = 6                            # plies behind the opening that many games share
 
 _LIB = None
 
@@ -32,9 +48,11 @@ _LIB = None
 def library():
     global _LIB
     if _LIB is None:
-        lib = feed.built("offpath.cpp")
+        lib = feed.built("own.cpp")   # which holds offpath.cpp and search.cpp too
         p, n, u = ctypes.c_void_p, ctypes.c_int64, ctypes.c_uint64
         lib.off_rows.restype, lib.off_rows.argtypes = n, [p, u, u, ctypes.c_uint32, p, p, p, n]
+        lib.own_open.restype, lib.own_open.argtypes, lib.own_close.restype, lib.own_close.argtypes = p, [u, p], None, [p]
+        lib.own_rows.restype, lib.own_rows.argtypes = n, [p, p, u, ctypes.c_int, p, p, p, n, p]
         lib.feed_pull.restype, lib.feed_pull.argtypes = n, [ctypes.c_char_p, u, u, p, n, p]
         lib.feed_error.restype = ctypes.c_char_p
         _LIB = lib
@@ -84,6 +102,50 @@ class Games:
                 print(f"[score] {str(e)[:200]}", flush=True)
 
 
+def pgns(test, k=0, parts=1):
+    """The texts of a test's games, or of the k-th part of them. The store keeps the file, so our server is asked for it once"""
+    path = os.path.join(tempfile.gettempdir(), f"{test}.tar")
+    if not os.path.exists(path):
+        if test in [s for s, _ in store.steps("pgn")]:
+            store.get("pgn", test, "games.tar", path)
+        else:
+            urllib.request.urlretrieve(f"{SERVER}/{test}/", path)
+            if store.TOKEN:
+                store.put("pgn", test, "games.tar", path)
+    with tarfile.open(path) as t:
+        for i, m in enumerate(sorted((m for m in t if m.isfile()), key=lambda m: m.name)):
+            if i % parts == k:
+                b = t.extractfile(m).read()
+                yield bz2.decompress(b) if b[:3] == b"BZh" else b
+
+
+class Own:
+    """Rows of our own games. Between two units comes None"""
+
+    def __init__(self, name, seed):
+        done = {s for s, _ in store.steps(name)}
+        parts = {t: -(-size // PART) for t, size in TESTS.items() if size}
+        self.units = [(1000 * t + k, t, k, n) for t, n in parts.items() for k in range(n) if 1000 * t + k not in done]
+        self.seed, self.ready, self.over = seed, queue.Queue(8), False
+        print(f"[score] {len(self.units)} units of {sum(parts.values())} are left", flush=True)
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def work(self):
+        for number, test, k, parts in self.units:
+            h = library().own_open(self.seed + number, np.minimum(np.array(CHANCES) * 2.0 ** 32, 2.0 ** 32 - 1).astype(np.uint32).ctypes.data)
+            about = np.zeros(3, np.int64)
+            for text in pgns(test, k, parts):
+                room = len(text) // 12 + 1000   # a move and what the engine said of it take more
+                rows, moves, before = np.empty((room, 34), np.uint8), np.empty((room, library().off_most()), np.int16), np.empty(room, np.int16)
+                n = library().own_rows(h, text, len(text), SKIP, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room, about.ctypes.data)
+                if n:
+                    self.ready.put((rows[:n], moves[:n], before[:n]))
+            library().own_close(h)
+            print(f"[score] test {test}, part {k + 1} of {parts}: {about[0]:,} games, {about[1]} broken, {about[2]:,} positions", flush=True)
+            self.ready.put(number)
+        self.ready.put(None)
+
+
 def finished(rows, moves, q, best):
     """The rows, on the card, with Leela's value and move in the words of the format"""
     import torch
@@ -127,40 +189,47 @@ def main():
     import leela
     a = argparse.ArgumentParser()
     a.add_argument("name")
+    a.add_argument("--own", action="store_true")
     a.add_argument("--minutes", type=float, default=168)
     a.add_argument("--rows", type=int, default=10 ** 12)
     a = a.parse_args()
     until, job = store.began() + 60 * a.minutes, int(os.environ.get("CI_JOB_ID", 0))
-    games = Games(job)
+    source = Own(a.name, job) if a.own else Games(job)
     judge = leela.Judge(leela.fetch(tempfile.gettempdir()))
     folder = tempfile.mkdtemp()
-    out, part, done, t0 = File(folder), 0, 0, None
-    change, takes = 0.0, 0
+    out, part, done, t0, change = File(folder), 0, 0, None, 0.0
     while time.time() < until and done < a.rows:
-        rows, moves, before = games.ready.get(timeout=900)
+        got = source.ready.get(timeout=900)
+        if got is None:
+            break
+        if isinstance(got, int):   # a unit of our own games is over
+            out.close()
+            store.put(a.name, got, "rows.binpack", out.path)
+            out = File(folder)
+            continue
+        rows, moves, before = got
         n = min(len(rows), a.rows - done)
         r, m = (torch.from_numpy(x[:n]).pin_memory().cuda(non_blocking=True) for x in (rows, moves))
         q, _, best = judge(r, m)
-        men = r[:, :8]
-        r = finished(r, m, q, best).cpu().numpy()
-        out.add(r)
+        out.add(finished(r, m, q, best).cpu().numpy())
         if t0 is None:   # the first pass builds the kernels
             t0, done0 = time.time(), done + n
         done += n
         old = torch.from_numpy(before[:n].astype(np.float32)).cuda()
         change += float((torch.sigmoid(leela.centipawns(q) / 400) - torch.sigmoid(old / 400)).sum())
-        if time.time() - out.begun > SAVE:
+        if not a.own and time.time() - out.begun > SAVE:
             part += 1
             out.close()
             store.put(a.name, 100 * job + part, "rows.binpack", out.path)
             out = File(folder)
         if done // 1_000_000 != (done - n) // 1_000_000 or done >= a.rows:
-            print(f"[score] {done:,} rows, {(done - done0) / max(1e-9, time.time() - t0):,.0f} a second, a move costs {change / done:.4f} of expected score in the mean", flush=True)
-    games.over = True
+            print(f"[score] {done:,} rows, {(done - done0) / max(1e-9, time.time() - t0):,.0f} a second" + ("" if a.own else f", a move costs {change / done:.4f} of expected score in the mean"), flush=True)
+    source.over = True
     out.close()
-    if out.rows:
+    if out.rows and not a.own:   # a unit that is not over begins anew in another job
         store.put(a.name, 100 * job + part + 1, "rows.binpack", out.path)
-    print(f"[score] OVER: {done:,} rows in {part + 1} files", flush=True)
+    print(f"[score] OVER: {done:,} rows", flush=True)
+    sys.stdout.flush()
     os._exit(0)   # the threads may stand in a download
 
 

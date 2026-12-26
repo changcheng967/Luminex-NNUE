@@ -1,0 +1,81 @@
+"""own.cpp against python-chess on the games of one test: whether every game is read to its end, and whether the rows are legal, quiet enough and of the kinds that they say.
+
+    python t4/own_test.py [TEST [ROWS]]"""
+import io
+import sys
+import time
+
+import chess
+import chess.pgn
+import numpy as np
+
+import offpath_test
+import score
+
+bad = 0
+
+
+def check(good, what):
+    global bad
+    bad += not good
+    print(f"  {'ok' if good else 'WRONG'}: {what}", flush=True)
+
+
+def kinds(b):
+    """The same facts as in own.cpp, after the main session's judge2.py"""
+    men, k = len(b.piece_map()), 0
+    if men < 13:
+        return 0
+    k |= 16 if men < 24 else 0
+    pawns = {c: b.pieces(chess.PAWN, c) for c in (True, False)}
+    up = lambda c, s: chess.square_rank(s) if c else 7 - chess.square_rank(s)
+    king = {c: b.king(c) for c in (True, False)}
+    k |= 8 if sum(s + 8 in pawns[False] for s in pawns[True]) > 2 else 0
+    if b.queens:
+        k |= 1 if abs(chess.square_file(king[True]) - chess.square_file(king[False])) > 3 else 0
+        for c in (True, False):
+            near = [s for s in pawns[c] if abs(chess.square_file(s) - chess.square_file(king[c])) < 2 and 0 < up(c, s) - up(c, king[c]) < 3]
+            k |= 0 if near else 2
+    for c in (True, False):
+        for s in pawns[c]:
+            if up(c, s) > 4 and not any(abs(chess.square_file(t) - chess.square_file(s)) < 2 and up(c, t) > up(c, s) for t in pawns[not c]):
+                k |= 4
+    return k
+
+
+test, want = int(sys.argv[1]) if len(sys.argv) > 1 else 944, int(sys.argv[2]) if len(sys.argv) > 2 else 2000
+texts = list(score.pgns(test))[:1]
+text = texts[0][:3 << 20]
+text = text[:text.rindex(b"\n[Event ")]
+lib, about, one = score.library(), np.zeros(3, np.int64), np.full(4, 2 ** 32 - 1, np.uint32)
+room = len(text) // 4
+rows, moves, before = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.int16), np.empty(room, np.int16)
+h = lib.own_open(3, one.ctypes.data)
+t = time.time()
+n = lib.own_rows(h, text, len(text), 0, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room, about.ctypes.data)
+t = time.time() - t
+games, plies, f = 0, 0, io.StringIO(text.decode())
+while time.time() and (g := chess.pgn.read_game(f)) is not None and games < 150:
+    games += 1
+    plies += sum(1 for _ in g.mainline_moves())
+    last = games
+check(about[1] == 0, f"{about[0]:,} games, {about[1]} broken, {about[2]:,} positions, {n:,} rows in {t:.2f} s")
+if games < 150:
+    check(games == about[0] and plies == about[2], f"python-chess finds {games} games with {plies:,} plies")
+some, wrong, off = np.random.default_rng(2).permutation(n)[:want], 0, 0
+seen = set()
+for i in some:
+    b = offpath_test.board(rows[i])
+    ply = int(rows[i, 28]) << 8 | int(rows[i, 29])
+    good = b.is_valid() and not b.is_check() and offpath_test.legal(b) == offpath_test.moves_of(moves[i]) and (ply - 8100) & 31 == kinds(b)
+    off += (ply - 8100) >> 5
+    seen.add(b.epd())
+    wrong += not good
+    if not good and wrong < 5:
+        print("   ", b.fen(), ply - 8100, kinds(b))
+check(not wrong, f"{len(some):,} rows are legal and of the kinds that they say, {off} of them a quiet move off")
+check(len(seen) == len(some), "none comes twice")
+k = (rows[:n, 28].astype(int) << 8 | rows[:n, 29]) - 8100
+print("  share of the rows: opposite wings {:.3f}, bare king {:.3f}, far pawn {:.3f}, locked {:.3f}, 13 to 23 men {:.3f}, any rare kind {:.3f}".format(*[(k & x > 0).mean() for x in (1, 2, 4, 8, 16, 15)]))
+print("OWN GAMES PASS" if not bad else f"OWN GAMES FAIL: {bad}")
+sys.exit(bool(bad))

@@ -1,0 +1,236 @@
+// Positions out of our own test games, as rows that wait for Leela's value: games between versions of the engine from openings that people play, which Leela's own games hardly touch. The kinds
+// in which our network is farther from Leela than Stockfish's (20,800 positions of a match, December 2026) come with a higher chance than the rest.
+//
+// Build: g++ -O3 -march=native -std=c++20 -shared -fPIC -pthread own.cpp -o libown.so -lcurl
+#include "search.cpp"
+
+namespace {
+
+enum : int { WINGS = 1, BARE = 2, FAR = 4, LOCKED = 8, MIDDLE = 16, STEPPED = 32 };   // STEPPED: one quiet move off the game
+constexpr unsigned FIRST = 8100;   // the ply of a row is this and its kinds
+
+// A file and its neighbours
+FN u64 around(unsigned file) { return FILE_A << file | (file ? FILE_A << (file - 1) : 0) | (file < 7 ? FILE_A << (file + 1) : 0); }
+
+int kinds_of(const Board& b)
+{
+    const u64 t0 = b.planes[0], t1 = b.planes[1], t2 = b.planes[2], black = b.planes[3];
+    const u64 pawns = b.all & ~(t0 | t1 | t2), queens = t2 & ~t0, kings = t0 & t2;
+    const int men = int(count(b.all));
+    if (men < 13)
+        return 0;
+    int k = men < 24 ? MIDDLE : 0;
+    const u64 own[2] = {pawns & ~black, pawns & black};
+    if (count(own[0] << 8 & own[1]) > 2)
+        k |= LOCKED;
+    const unsigned at[2] = {first(kings & ~black), first(kings & black)};
+    if (queens) {
+        if (std::abs(int(at[0] & 7) - int(at[1] & 7)) > 3)
+            k |= WINGS;
+        const u64 row[2] = {RANK << (at[0] & 56), RANK << (at[1] & 56)};
+        const u64 two[2] = {row[0] << 8 | row[0] << 16, row[1] >> 8 | row[1] >> 16};   // the two ranks before each king, what falls off the board is gone
+        if (!(own[0] & around(at[0] & 7) & two[0]) || !(own[1] & around(at[1] & 7) & two[1]))
+            k |= BARE;
+    }
+    for (int c = 0; c < 2; ++c)
+        for (u64 m = own[c] & (c ? RANK << 8 | RANK << 16 : RANK << 40 | RANK << 48); m; m &= m - 1) {
+            const unsigned s = first(m);
+            const u64 ahead = c ? (1ull << (s & 56)) - 1 : s < 56 ? ~0ull << ((s & 56) + 8) : 0;
+            if (!(own[!c] & around(s & 7) & ahead))
+                k |= FAR;
+        }
+    return k;
+}
+
+struct Seen {   // positions that have given a row, so that none comes twice
+    std::vector<u64> table = std::vector<u64>(size_t(1) << 26);
+    bool add(u64 key)
+    {
+        key |= 1;
+        for (size_t i = key >> 38;; i = (i + 1) & (table.size() - 1)) {
+            if (table[i] == key)
+                return false;
+            if (!table[i]) {
+                table[i] = key;
+                return true;
+            }
+        }
+    }
+};
+
+struct Own {
+    Seen seen;
+    u64 dice;
+    u32 chance[4];   // of 2 to the 32: a rare kind, the middle, all others, and that a position also gives one with a quiet move made
+    i64 games = 0, broken = 0, positions = 0;
+};
+
+FN bool calm(const Board& b)   // no check, and nothing to win by one capture
+{
+    const Game g = game_of(b);
+    return !hit(b.all, b.planes[0], b.planes[1], b.planes[2], b.planes[3], b.white) && !(b.white ? pending<true>(g) : pending<false>(g));
+}
+
+void give(Own& o, Rows& out, const Board& b, int kind)
+{
+    const i64 before = out.n;
+    if (out.n == out.room || !o.seen.add(b.key))
+        return;
+    b.white ? write<true>(out, game_of(b), unsigned(b.clock), 0) : write<false>(out, game_of(b), unsigned(b.clock), 0);
+    if (out.n > before) {
+        const unsigned ply = FIRST + unsigned(kind);
+        out.row[34 * before + 28] = u8(ply >> 8);
+        out.row[34 * before + 29] = u8(ply & 255);
+    }
+}
+
+void look_at(Own& o, Rows& out, const Board& b)
+{
+    ++o.positions;
+    const int kind = kinds_of(b);
+    if (roll(o.dice) >= o.chance[kind & ~MIDDLE ? 0 : kind ? 1 : 2] || !calm(b))
+        return;
+    give(o, out, b, kind);
+    if (roll(o.dice) >= o.chance[3])
+        return;
+    std::vector<Game> quiet;
+    legal_moves(b, [&](const Game& h, int how) {
+        if (!how && !(h.to & h.them))
+            quiet.push_back(h);
+    });
+    for (int tries = 0; tries < 8 && !quiet.empty(); ++tries) {
+        const Board n = after(b, quiet[u64(roll(o.dice)) * quiet.size() >> 32]);
+        if (calm(n))
+            return give(o, out, n, kinds_of(n) | STEPPED);
+    }
+}
+
+// The move that a word of a game stands for, as people write it: Nf3, exd5, R1e2, e8=Q+, O-O. Fills `next` with the board behind it
+bool play(const Board& b, std::string w, Board& next)
+{
+    while (!w.empty() && std::strchr("+#!?", w.back()))
+        w.pop_back();
+    int type = PAWN, to = -1, promoted = 0, castle = 0, file = -1, rank = -1;
+    if (w == "O-O" || w == "O-O-O" || w == "0-0" || w == "0-0-0") {
+        castle = w.size() > 3 ? 2 : 1;
+    } else {
+        const char* const men = "PNBRQK";
+        if (w.empty())
+            return false;
+        if (const char* p = std::strchr(men, w[0]); p && *p) {
+            type = int(p - men);
+            w.erase(0, 1);
+        }
+        if (const char* p = w.empty() ? nullptr : std::strchr(men, w.back()); p && *p) {
+            promoted = int(p - men);
+            w.pop_back();
+            if (!w.empty() && w.back() == '=')
+                w.pop_back();
+        }
+        if (w.size() < 2)
+            return false;
+        to = w[w.size() - 2] - 'a' + 8 * (w[w.size() - 1] - '1');
+        for (size_t i = 0; i + 2 < w.size(); ++i)
+            if (w[i] >= 'a' && w[i] <= 'h')
+                file = w[i] - 'a';
+            else if (w[i] >= '1' && w[i] <= '8')
+                rank = w[i] - '1';
+    }
+    int found = 0;
+    legal_moves(b, [&](const Game& h, int how) {
+        const unsigned s = first(h.from), t = first(h.to);
+        const int man = int(b.planes[0] >> s & 1) | int(b.planes[1] >> s & 1) << 1 | int(b.planes[2] >> s & 1) << 2;
+        const bool good = castle ? how == 2 && (t > s) == (castle == 1)
+                                 : how != 2 && man == type && int(t) == to && (how > 3 ? how - 3 : 0) == promoted && (file < 0 || int(s & 7) == file) && (rank < 0 || int(s >> 3) == rank);
+        if (good && ++found == 1)
+            next = after(b, h);
+    });
+    return found == 1;
+}
+
+}   // namespace
+
+extern "C" {
+
+void* own_open(u64 seed, const u32* chance)
+{
+    auto* o = new Own;
+    o->dice = mix(seed);
+    std::copy_n(chance, 4, o->chance);
+    return o;
+}
+
+void own_close(void* h) { delete static_cast<Own*>(h); }
+
+// The games of a PGN file. skip: plies behind the opening that are left out. about: games, those with a word that is no move, positions. Gives the number of rows
+i64 own_rows(void* h, const char* text, u64 bytes, int skip, u8* row, std::int16_t* move, std::int16_t* before, i64 room, i64* about)
+{
+    Own& o = *static_cast<Own*>(h);
+    Rows out{row, move, before, 0, room};
+    const char *p = text, *const end = text + bytes;
+    const auto line_end = [&](const char* q) { const void* e = std::memchr(q, '\n', size_t(end - q)); return e ? static_cast<const char*>(e) : end; };
+    std::string fen, last;
+    while (p < end) {
+        const char* e = line_end(p);
+        if (*p == '[') {
+            if (e - p > 6 && !std::memcmp(p, "[FEN \"", 6))
+                fen.assign(p + 6, std::find(p + 6, e, '"'));
+            p = e + (e < end);
+            continue;
+        }
+        if (*p == '\n' || *p == '\r') {
+            ++p;
+            continue;
+        }
+        // the moves, until an empty line or the next header
+        Board b;
+        bool good = true;
+        try {
+            b = read_fen(fen.empty() ? "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" : fen);
+        } catch (const std::exception&) {
+            good = false;
+        }
+        fen.clear();
+        ++o.games;
+        for (int ply = 0; p < end && *p != '[';) {
+            if (*p == ' ' || *p == '\n' || *p == '\r') {
+                if (*p == '\n' && p + 1 < end && p[1] == '\n')
+                    break;
+                ++p;
+            } else if (*p == '{') {
+                const void* q = std::memchr(p, '}', size_t(end - p));
+                p = q ? static_cast<const char*>(q) + 1 : end;
+            } else {
+                const char* q = p;
+                while (q < end && *q != ' ' && *q != '\n' && *q != '\r' && *q != '{')
+                    ++q;
+                const std::string word(p, q);
+                p = q;
+                if ((word[0] >= '0' && word[0] <= '9' && word[1] != '-') || word[0] == '*' || word == "1-0" || word == "0-1" || word == "1/2-1/2")
+                    continue;
+                if (!good)
+                    continue;
+                Board n;
+                if (!play(b, word, n)) {
+                    good = false;
+                    last = word;
+                    continue;
+                }
+                b = n;
+                if (++ply > skip)
+                    look_at(o, out, b);
+            }
+        }
+        o.broken += !good;
+    }
+    about[0] = o.games;
+    about[1] = o.broken;
+    about[2] = o.positions;
+    if (!last.empty())
+        set_error("no move: " + last);
+    return out.n;
+}
+
+int own_kinds(const char* fen) { return kinds_of(read_fen(fen)); }
+
+}   // extern "C"
