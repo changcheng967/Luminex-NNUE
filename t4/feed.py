@@ -93,7 +93,8 @@ OLDER = {   # Leela's games of older years. Their labels were made without the r
                                   ("test80-2023-07-jul-2tb7p.min-v2.v6", 16521032727), ("test80-2023-08-aug-2tb7p.v6.min", 7294509271), ("test80-2023-09-sep-2tb7p.min-v2.v6", 8627821314),
                                   ("test80-2023-10-oct-2tb7p.min-v2.v6", 7981817319), ("test80-2023-11-nov-2tb7p.min-v2.v6", 7214046403), ("test80-2023-12-dec-2tb7p.min-v2.v6", 7987875858)),
     "vondele/from_kaggle_1_relabel": tuple((f"leela96-filt-v2.min.split_{k}", size) for k, size in enumerate((19550050458, 19548579082, 19549769139, 19549070571, 19548894060)))}
-STORED = {"off": "random", "step": "random", "own": "extra", "tree": "extra"}   # packages in the project's own store that score.py makes, and the source that they join
+STORED = {"off": "random", "step": "random", "own": "extra", "tree": "extra",   # packages in the project's own store that score.py makes, and the source that they join
+          "away50": "games", "away100": "games"}                               # the games of seven months with other values, made by twins.py
 RANDOM = (615448796, 614437942, 615293076, 615135384, 639619588, 639658450, 639959418, 663480334)
 SEARCHED = [int(x) for x in """
 4206226852 4213514622 4218994274 4211848082 4175653984 4173622096 4216034178 4233816860 4219857772 4181462456 4582804784 4241728228 4200919256
@@ -144,17 +145,18 @@ GAMES3 = """
 
 def files(site=SITE, more=(), older=0, seed=0, t91=None, random=None):
     """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE or STORED. older: bytes of
-    the files in OLDER that join the games, or a little more, others for another seed. t91: "bt4" or "search" for the games of test91 alone, without January, under those labels. random: so many
-    of the files in RANDOM alone"""
+    the files in OLDER that join the games, or a little more, others for another seed. t91: "bt4" or "search" for the games of test91 alone, without January, under those labels, a list of months
+    for these alone, or a package of STORED that takes the place of all games. random: so many of the files in RANDOM alone"""
     out = []
+    months, more = t91 if isinstance(t91, list) else T91, [*more, *([t91] if isinstance(t91, str) and t91 in STORED else [])]
 
     def add(source, name, dataset, path, size, end=None, sha256=""):
         out.append((source, name, f"{site}/datasets/{dataset}/resolve/main/{path}", size, size if end is None else end, sha256))
 
     for ym, size in T91_SEARCH.items() if t91 == "search" else ():
         add("games", f"t91_{ym}", "xushawn/t91-lgs", f"binpacks/base/test91-{ym}-{MONTHS[int(ym[5:]) - 1]}.base.binpack", size)
-    for ym, size in T91.items() if t91 != "search" else ():
-        if t91 and ym == JANUARY:
+    for ym, size in T91.items() if isinstance(t91, list) or t91 in (None, "bt4") else ():
+        if t91 and ym == JANUARY or ym not in months:
             continue
         month = f"{ym}-{MONTHS[int(ym[5:]) - 1]}"
         held = {"end": size - KEPT_BACK, "sha256": JANUARY_SUM} if ym == JANUARY else {}
