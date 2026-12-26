@@ -9,7 +9,8 @@ the numbers that net.write() puts into the file. Both tables are rounded once an
 gradients pass it as if it were not there.
 
 Step(net, 131072, without=("pairs",)) leaves families of relation rows out, by their names in rows.FAMILIES: no view has them and their weights are nought. small names a form of the small layers
-that smalls.py knows, for experiments: such a network has no file for the engine yet. decided is Tail's, a loss that cares less for positions that are won or lost anyway. A network with
+that smalls.py knows, for experiments: such a network has no file for the engine yet. decided is Tail's, a loss that cares less for positions that are won or lost anyway, and so
+is uneven, which weighs a value that is too high more than one that is too low. A network with
 gates, as net.gated() makes one, says so itself."""
 import math
 import os
@@ -50,7 +51,7 @@ def both_tables(hi, lo, rhi, rlo):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
@@ -60,7 +61,7 @@ class Step:
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
         self.board = Board(positions, dev, nest=nest[:2] if nest else None, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
-        self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs)
+        self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0) if nest else None
         if nest:
             self.quick.W2 = self.tail.W2   # for the scales of its whole numbers

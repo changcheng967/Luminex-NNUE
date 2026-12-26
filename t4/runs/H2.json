@@ -1,0 +1,6 @@
+{
+  "like": "K0",
+  "name": "H2",
+  "what": "K0 with a loss in which a value that is too high for the side to move weighs three times as much: such an error ends nodes of a search wrongly, the other kind only costs time",
+  "uneven": 2
+}

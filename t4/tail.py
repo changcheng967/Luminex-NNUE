@@ -24,17 +24,19 @@ def whole(w):
 class Tail:
     """W2 [8, 8, 2048], b2, W3 [8, 32, 8], b3, Wo [8, 32], bo, the draw head (draw [8, 2048], draw_b, draw_p [8]) and the first layer's bias [1024], all fp32.
     engine: the kernel computes with whole() of the weights as the engine does, and then the zs that run() gets must be sums with whole(W2)'s numbers too. The optimizer moves the
-    fp32 weights all the same, with the gradient of what the whole numbers stand for. decided: (centipawns, share), see DECIDED in tail.h. inputs: how many numbers the second layer reads. floor: see FLOOR there."""
+    fp32 weights all the same, with the gradient of what the whole numbers stand for. decided: (centipawns, share), see DECIDED in tail.h. inputs: how many numbers the second layer reads. floor and uneven: see FLOOR and
+    UNEVEN there."""
 
     NAMES = ("W2", "W3", "Wo", "b2", "b3", "bo", "draw", "draw_b", "draw_p", "bias")
 
-    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0):
+    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0, uneven=0):
         self.dev, self.engine = dev, engine
         defines = dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS)
         if decided:
             defines.update(DECIDED=decided[0], LESS=f"{decided[1]}f")
-        if floor:
-            defines["FLOOR"] = f"{float(floor)}f"
+        for name, x in (("FLOOR", floor), ("UNEVEN", uneven)):
+            if x:
+                defines[name] = f"{float(x)}f"
         self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), defines, "tail.h")
         self.k = self.mod.kernel("tail", 4 * B * (2 * TAUGHT + FEW + 32 * FEW + (L3 + L2 + 1 if engine else 0)), "shared")
         self.zeros(inputs)

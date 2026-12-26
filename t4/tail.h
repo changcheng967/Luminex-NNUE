@@ -40,6 +40,11 @@ typedef unsigned int u32;
 #define DECIDED 0
 #define LESS 1.f
 #endif
+// A position that the network rates too high for the side to move weighs UNEVEN times its weight more. In a search such an error ends a node wrongly, while one that is too low costs only the
+// time to look on. Stockfish's networks have had 0.1 to 0.2 of it since 2024 (Linmiao Xu). 0: both sides weigh the same
+#ifndef UNEVEN
+#define UNEVEN 0.f
+#endif
 // The loss of a quick look that gives a floor: a number that the label passes in all but FLOOR of the cases. Too much costs 1 - FLOOR for each point of expected score and too little FLOOR, whose
 // least sum lies at that quantile (Koenker and Bassett 1978). Within NEAR of the label the slope goes through nought in a line. 0: the cube of the error
 #ifndef FLOOR
@@ -104,7 +109,7 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         if (ENGINE) y = fmaf(y, single[BUCKETS * S_UO], single[BUCKETS * S_BO]);
         float cp = 300.f * y, t = fminf(fmaxf((float)(short)(x[3] & 0xFFFFull), -clip), clip);
         float ps = logistic(cp * (1.f / 400.f)), e = ps - logistic(t * (1.f / 400.f)), ae = fabsf(e);
-        const float w = DECIDED && fminf(fabsf(cp), fabsf(t)) >= DECIDED && cp * t > 0.f ? wn[p] * LESS : wn[p];
+        const float w = (DECIDED && fminf(fabsf(cp), fabsf(t)) >= DECIDED && cp * t > 0.f ? wn[p] * LESS : wn[p]) * (e > 0.f ? 1.f + UNEVEN : 1.f);
         value[p] = cp;
         const float side = e > 0.f ? 1.f - FLOOR : FLOOR;
         loss[p] = (FLOOR > 0.f ? side * (ae < NEAR ? ae * ae / (2.f * NEAR) : ae - NEAR / 2.f) : ae * ae * ae) * w;
