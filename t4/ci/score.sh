@@ -5,10 +5,16 @@ set -uo pipefail
 [ "$(date -u +%Y%m%d%H)" -lt 2026123120 ] || exit 3
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -o Acquire::Retries=3 install -y -qq g++ libcurl4-openssl-dev libzstd-dev ca-certificates > /dev/null || exit 1
-if [ "$1" = tree ]; then   # the fourth card first takes the shapes that V9 could have, see runs/shapes.txt of branch t4-v9
+case "$1 ${2:-0}" in   # two cards first take runs of branch t4-v9: the fourth the shapes that V9 could have, the first those that ask what a network should learn
+    "tree 0") list=shapes ;;
+    "step 0") list=lessons ;;
+    *) list="" ;;
+esac
+if [ -n "$list" ]; then
     code=0
-    while [ $code = 0 ]; do bash t4/ci/newest.sh t4-v9 t4/ci/train.sh shapes; code=$?; done
-    [ $code = 3 ] || exit 0   # 3: none is left. Else this job's time is over
+    while [ $code = 0 ]; do bash t4/ci/newest.sh t4-v9 t4/ci/train.sh $list; code=$?; done
+    # 3: none is left. Else this job's time is over, or a run has failed, and then the card has better things to do than to try it again
+    [ $code = 3 ] || [ $(($(date +%s) - $(date -d "$CI_JOB_STARTED_AT" +%s))) -lt 9000 ] || exit 0
 fi
 python t4/score.py "$1" "--$1" --card "${2:-0}" "${3:-1}"
 case $? in 0) ;; 4) exit 0 ;; *) exit 1 ;; esac   # 4: no time for another unit, the next job goes on
