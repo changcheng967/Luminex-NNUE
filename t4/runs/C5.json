@@ -1,6 +1,7 @@
 {
-  "like": "C2",
+  "like": "X0",
   "name": "C5",
-  "what": "C2 with the fourth power of the error in place of the third, up to a quarter of a point",
+  "what": "X0 with the fourth power of the error up to 0.15 of a point and a straight line beyond. It has two fifths of the cube's noise and yet weighs errors of a fifth of a point 27 times as much as those of a twentieth, the cube 16 times",
+  "held": 0.15,
   "power": 4
 }
