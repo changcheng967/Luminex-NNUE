@@ -1,4 +1,4 @@
-# the shapes that V9 could have, each 50,000 steps from V5's end and read by its held-out losses against X0. Before them F9, which asks in games whether a longer run pays, and C8, another form of the loss. A run is over when the store holds NAME-net, so a name leaves this list before that package goes. The other half stands in lessons_b.txt
+# the shapes that V9 could have, each 50,000 steps from V5's end and read by its held-out losses against X0. Before them F9, which asks in games whether a longer run pays, and C8, another form of the loss. A run is over when the store holds NAME-net, so a name leaves this list before that package goes.
 X0
 F9
 C8
@@ -8,3 +8,9 @@ X9
 X3
 X11
 X5
+X4
+X6
+X10
+X8
+X1
+X7

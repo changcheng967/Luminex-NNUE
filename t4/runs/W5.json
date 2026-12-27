@@ -1,0 +1,12 @@
+{
+  "like": "W3",
+  "name": "W5",
+  "what": "Eight hours at four times the full run's rate from the state that W3 had reached in the night to December 28. V7 cools it as V5 was cooled. F4 lost its strength in a short cooling from such a rate, so this asks whether the hot part itself does harm or learns faster. V4 on another card is what both are held against",
+  "steps": 700000,
+  "seed": 544,
+  "lr": 0.00176,
+  "start": {
+    "run": "W3",
+    "now": true
+  }
+}
