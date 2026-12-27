@@ -5,9 +5,10 @@ set -uo pipefail
 [ "$(date -u +%Y%m%d%H)" -lt 2026123120 ] || exit 3
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -o Acquire::Retries=3 install -y -qq g++ libcurl4-openssl-dev libzstd-dev ca-certificates > /dev/null || exit 1
-case "$1 ${2:-0}" in   # two cards first take runs of branch t4-v9: the fourth the shapes that V9 could have, the first those that ask what a network should learn
+case "$1 ${2:-0}" in   # three cards first take runs of branch t4-v9: the fourth the shapes that V9 could have, the first and the third those that ask what a network should learn
     "tree 0") list=shapes ;;
     "step 0") list=lessons ;;
+    "step 1") list=lessons_b ;;
     *) list="" ;;
 esac
 if [ -n "$list" ]; then
