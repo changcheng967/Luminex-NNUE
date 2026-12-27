@@ -7,6 +7,8 @@
 // Build: g++ -O3 -march=native -std=c++20 -shared -fPIC -pthread own.cpp -o libown.so -lcurl -lzstd
 #include "search.cpp"
 
+#include <tuple>
+
 #include "../luxpack/luxpack.h"
 
 namespace {
@@ -123,7 +125,7 @@ struct Own {
     std::unique_ptr<Tale> tale;   // null when no file of our own is wanted
     u64 dice;
     u32 chance[5];   // of 2 to the 32: that a rare kind is chosen, the middle, any other, then that it gives a row with a quiet move made, and that it gives one itself
-    i64 games = 0, broken = 0, positions = 0;
+    i64 games = 0, broken = 0, positions = 0, roots = 0;
 };
 
 FN bool calm(const Board& b)   // no check, and nothing to win by one capture
@@ -178,6 +180,102 @@ void look_at(Own& o, Rows& out, const Board& b)
             o.tale->move(int(first(h.from) | first(h.to) << 6), true);
         return;
     }
+}
+
+// A position that a search has met, and the way there from its root if that is known
+struct Met {
+    Board b;
+    std::vector<luxpack::Way> way;
+    bool known = false;
+};
+
+// Reads a way as our engine writes it, and whether it leads from the root to this very position. The move of a child that was only looked at stands for another one, so some do not
+bool way_to(const Board& root, const std::string& words, const Board& b, std::vector<luxpack::Way>& way)
+{
+    luxpack::Line l;
+    l.begin(Tale::position(root));
+    try {
+        for (size_t at = words.find_first_not_of(' '); at != std::string::npos; at = words.find_first_not_of(' ', words.find(' ', at))) {
+            const std::string w = words.substr(at, words.find(' ', at) - at);
+            luxpack::Way m{0, 0, luxpack::PASS};
+            if (w != "0000") {
+                if (w.size() < 4)
+                    return false;
+                m = {u8(w[0] - 'a' + 8 * (w[1] - '1')), u8(w[2] - 'a' + 8 * (w[3] - '1')), 0};
+                if (m.from > 63 || m.to > 63 || l.at[m.from] >> 5 != l.side >> 5)
+                    return false;
+                const unsigned man = luxpack::PLACE.kind[l.at[m.from] & 31];
+                if (w.size() > 4)
+                    m.kind = u8(luxpack::PROMOTE + std::string("pnbrq").find(w[4]));
+                else if (man == luxpack::KING && std::abs(int(m.from) - int(m.to)) == 2)
+                    m.kind = luxpack::CASTLE, m.to = u8((m.from & 56) + (m.to > m.from ? 7 : 0));
+                else if (man == luxpack::PAWN && (m.from & 7) != (m.to & 7) && l.at[m.to] == luxpack::NOBODY)
+                    m.kind = luxpack::PASSANT;
+            }
+            l.make(m);
+            way.push_back(m);
+            if (words.find(' ', at) == std::string::npos)
+                break;
+        }
+    } catch (const std::exception&) {
+        return false;
+    }
+    const luxpack::Position p = Tale::position(b);
+    bool same = l.p.all == p.all && l.p.black == p.black;
+    for (int k = 0; k < 4; ++k)
+        same &= l.p.planes[k] == p.planes[k];
+    return same;
+}
+
+// The rows of one search. In a luxpack file they are one family: the ways in their order, so that what two of them have in common is told once. A position whose way is not known stands alone
+void give_search(Own& o, Rows& out, const Board& root, std::vector<Met>& met)
+{
+    const auto before = [](const luxpack::Way& a, const luxpack::Way& b) { return std::tie(a.from, a.to, a.kind) < std::tie(b.from, b.to, b.kind); };
+    const auto alike = [](const luxpack::Way& a, const luxpack::Way& b) { return a.from == b.from && a.to == b.to && a.kind == b.kind; };
+    std::stable_sort(met.begin(), met.end(), [&](const Met& a, const Met& b) {
+        return a.known != b.known ? a.known : a.known && std::lexicographical_compare(a.way.begin(), a.way.end(), b.way.begin(), b.way.end(), before);
+    });
+    std::vector<const Met*> given;
+    size_t at = 0;
+    for (; at < met.size() && met[at].known; ++at)
+        if (give(o, out, met[at].b, kinds_of(met[at].b) | MET))
+            given.push_back(&met[at]);
+    if (o.tale && !given.empty()) {
+        o.tale->begin(root, o.roots - 1);
+        luxpack::Pack& k = o.tale->pack;
+        std::vector<luxpack::Way> line;
+        for (size_t i = 0; i < given.size(); ++i) {
+            const std::vector<luxpack::Way>& w = given[i]->way;
+            if (w.empty()) {
+                k.families.back().row = true;
+                continue;
+            }
+            const std::vector<luxpack::Way>* const next = i + 1 < given.size() ? &given[i + 1]->way : nullptr;
+            const bool stays = next && next->size() > w.size() && std::equal(w.begin(), w.end(), next->begin(), alike);   // the next way goes on from here
+            size_t same = 0;
+            while (same < line.size() && same + 1 < w.size() && alike(line[same], w[same]))
+                ++same;
+            size_t back = line.size() - same;
+            line.resize(same);
+            for (size_t j = same; j < w.size(); ++j) {
+                luxpack::Node n;
+                n.move = w[j];
+                n.back = u8(back);
+                back = 0;
+                n.type = j + 1 < w.size() ? luxpack::ON_THE_WAY : stays ? luxpack::KEPT : luxpack::BESIDE;
+                k.nodes.push_back(n);
+                ++k.families.back().nodes;
+                if (n.type != luxpack::BESIDE)
+                    line.push_back(w[j]);
+            }
+        }
+        o.tale->given = true;
+    }
+    for (; at < met.size(); ++at)
+        if (give(o, out, met[at].b, kinds_of(met[at].b) | MET) && o.tale) {
+            o.tale->begin(met[at].b, std::max<i64>(0, o.roots - 1));
+            o.tale->row();
+        }
 }
 
 // The move that a word of a game stands for, as people write it: Nf3, exd5, R1e2, e8=Q+, O-O. Fills `next` with the board behind it and `code` with from, to and kind, or gives false
@@ -349,34 +447,57 @@ i64 own_roots(void* h, const char* text, u64 bytes, int skip, char* fens, i64 ro
     return n;
 }
 
-// Rows out of lines of FEN, positions that a search of our engine has met. about: lines, those that are none. Gives the number of rows
+// Rows out of lines that our engine's searches have written: "root FEN" where one begins, then "FEN moves e2e4 0000 ..." for a position that it has met, with the way there. about: positions, those that
+// are none, and those whose way led somewhere else. Gives the number of rows
 i64 own_met(void* h, const char* text, u64 bytes, u8* row, std::int16_t* move, std::int16_t* before, i64 room, i64* about)
 {
     Own& o = *static_cast<Own*>(h);
     Rows out{row, move, before, 0, room};
+    Board root{};
+    bool rooted = false;
+    std::vector<Met> met;
+    const auto over = [&] {
+        give_search(o, out, root, met);
+        met.clear();
+    };
     for (const char *p = text, *const end = text + bytes; p < end;) {
         const char* const e = std::find(p, end, '\n');
-        const std::string fen(p, e);
+        std::string line(p, e);
         p = e + (e < end);
-        ++about[0];
-        Board b;
+        const bool begins = !line.compare(0, 5, "root ");
+        if (begins) {
+            over();
+            line.erase(0, 5);
+        } else {
+            ++about[0];
+        }
+        const size_t way = line.find(" moves");
+        Met m;
         try {
-            b = read_fen(fen);
+            m.b = read_fen(line.substr(0, way));
         } catch (const std::exception&) {
-            ++about[1];
+            about[1] += !begins;
+            rooted &= !begins;
             continue;
         }
+        Board& b = m.b;
         if (b.step) {   // a FEN may name the square behind a pawn where nobody can take it
             const Game g = game_of(b);
             const u64 pawn = b.white ? b.step >> 8 : b.step << 8, beside = ((pawn & ~FILE_A) >> 1 | (pawn & ~FILE_H) << 1) & g.us;
             b.step = beside ? passant(b.planes, g.us, g.them, b.step, pawn, beside) : 0;
             b.key = key_of(b);
         }
-        if (calm(b) && give(o, out, b, kinds_of(b) | MET) && o.tale) {
-            o.tale->begin(b, about[0] - 1);
-            o.tale->row();
+        if (begins) {
+            root = b;
+            rooted = true;
+            ++o.roots;
+        } else if (calm(b)) {
+            m.known = rooted && way != std::string::npos && way_to(root, line.substr(way + 6), b, m.way);
+            about[2] += rooted && !m.known;
+            met.push_back(std::move(m));
         }
     }
+    over();
     return out.n;
 }
 

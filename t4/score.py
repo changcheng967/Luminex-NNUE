@@ -68,7 +68,7 @@ ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864
          455: 28344320, 286: 12410880, 448: 27719680, 85: 11612160, 742: 24268800, 294: 11520000, 441: 23316480, 128: 10885120, 422: 20039680, 293: 10752000, 715: 19701760, 47: 9328640,
          476: 19240960, 573: 19015680, 544: 16568320, 484: 16199680, 574: 15861760, 478: 15749120, 437: 14120960, 423: 13905920, 425: 13895680, 413: 12840960, 489: 12646400,
          551: 12328960, 589: 11878400}
-ENGINE = "211c743414bc9bd20a2152ff9267c1a64dc6b1bf"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
+ENGINE = "ceb780818c0dbd6f743febb787271299c357b672"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
 NODES, EACH, PLAYERS = 60_000, 200, 3                 # a search's nodes, how many positions stand behind one that it names, engines at once
 ANSWER = 500                                          # nodes to find the best answer to a move made by chance
 ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
@@ -275,21 +275,21 @@ class Tree(Own):
         self.program = engine()
         with ThreadPoolExecutor(PLAYERS) as pool:
             for number, test, k, parts in self.units:
-                h, about, roots, t0 = self.open(number, (*ROOT, 0, 0, 0)), np.zeros(2, np.int64), [], time.time()
+                h, about, roots, t0 = self.open(number, (*ROOT, 0, 0, 0)), np.zeros(3, np.int64), [], time.time()
                 for text in pgns(test, k, parts):
                     room = ctypes.create_string_buffer(len(text))
                     size = library().own_roots(h, text, len(text), SKIP, room, len(text))
                     roots += room.raw[:size].decode().splitlines()
                 wait, given = [], 0
                 for i, met in enumerate(pool.map(lambda fen: self.player().met(fen), roots), 1):
-                    wait += met
+                    wait += [f"root {roots[i - 1]}\n", *met]
                     if len(wait) > 20000 or i == len(roots):
                         text = "".join(wait).encode()
                         rows, moves, before = np.empty((len(wait), 34), np.uint8), np.empty((len(wait), library().off_most()), np.int16), np.empty(len(wait), np.int16)
                         n = library().own_met(h, text, len(text), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, len(wait), about.ctypes.data)
                         self.ready.put((rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16), h))
                         wait, given = [], given + n
-                print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of them calm and new, {time.time() - t0:.0f} s", flush=True)
+                print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of them calm and new, {about[2]:,} came another way than was said, {time.time() - t0:.0f} s", flush=True)
                 self.ready.put((number, h))
         self.ready.put(None)
 

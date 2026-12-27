@@ -102,7 +102,7 @@ check((at >= 0).all() and (codes & 0xFFF == want).all(), f"an engine's word for 
 
 def met(h, lines):
     """The rows that own_met() makes of lines of FEN, by the men on the board, each with its moves and its clock"""
-    text, room, seen = "".join(x + "\n" for x in lines).encode(), len(lines), np.zeros(2, np.int64)
+    text, room, seen = "".join(x + "\n" for x in lines).encode(), len(lines), np.zeros(3, np.int64)
     r, m, z = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.int16), np.empty(room, np.int16)
     k = lib.own_met(h, text, len(text), r.ctypes.data, m.ctypes.data, z.ctypes.data, room, seen.ctypes.data)
     check(seen[0] == len(lines) and not seen[1] and ((r[:k, 29].astype(int) + 256 * r[:k, 28].astype(int) - 8100) >> 6 == 1).all(), f"{len(lines):,} lines, {seen[1]} unreadable, give {k:,} rows")
@@ -145,5 +145,37 @@ with open(path, "rb") as f:
         wrong += r["levels"] != list(levels[i, :count[i]]) or r["moves"].index(r["best"]) != best[i] or r["kind"] != (2 if ply >> 5 & 1 else 1)
         i += 1
 check(not wrong, f"{i:,} rows of the file are what the scorer meant, {wrong} are not")
+# positions with the way to them, as our engine's searches name them: the first games once more, each a search from its first position that goes on by chance here and there
+tree, words = lib.own_open(6, one.ctypes.data, 8), []
+f, there, dice = io.StringIO(text.decode()), 0, np.random.default_rng(6)
+for g in range(12):
+    b = chess.pgn.read_game(f).board()
+    words.append("root " + b.fen())
+    for _ in range(150):
+        c, way = b.copy(stack=False), []
+        for _ in range(int(dice.integers(0, 9))):
+            legal = list(c.legal_moves)
+            if not legal:
+                break
+            m = chess.Move.null() if dice.random() < 0.1 and not c.is_check() else legal[int(dice.integers(min(3, len(legal))))]   # few moves, so that ways share their beginnings
+            way.append(m.uci())
+            c.push(m)
+        if c.is_valid():
+            words.append(f"{c.fen(en_passant='legal')} moves {' '.join(way)}")
+            there += 1
+if there:
+    words.append(words[-1].rsplit(" ", 1)[0] + " a1a2" if " moves " in words[-1] else words[-1])   # and one that leads elsewhere
+told_, room, seen = "".join(x + "\n" for x in words).encode(), len(words), np.zeros(3, np.int64)
+r, m, z = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.int16), np.empty(room, np.int16)
+k = lib.own_met(tree, told_, len(told_), r.ctypes.data, m.ctypes.data, z.ctypes.data, room, seen.ctypes.data)
+zero, first = np.zeros(k, np.float32), np.zeros((k, m.shape[1]), np.uint8)
+first[:, 0] = 1   # her best move is the first one everywhere
+lib.own_said(tree, r.ctypes.data, m.ctypes.data, k, zero.ctypes.data, zero.ctypes.data, np.zeros(k, np.int16).ctypes.data, first.ctypes.data)
+path = os.path.join(tempfile.gettempdir(), "own_tree.luxpack")
+check(k > 300 and seen[2] <= 1 and lib.own_write(tree, path.encode(), b"{}", 3, 3) == k, f"{seen[0]:,} positions with a way, {seen[2]} of them led elsewhere, give {k:,} rows in {os.path.getsize(path):,} bytes")
+with open(path, "rb") as f:
+    got = [r_["board"] for name, body, _ in plain.chunks(f.read()) if name == "LUXB" for fam in plain.families(body) for r_ in fam["rows"]]
+check(len(got) == k and all(a.epd(en_passant="legal") == offpath_test.board(x).epd(en_passant="legal") for a, x in zip(got, r[:k])), "and the file's trees lead to them")
+lib.own_close(tree)
 print("OWN GAMES PASS" if not bad else f"OWN GAMES FAIL: {bad}")
 sys.exit(bool(bad))

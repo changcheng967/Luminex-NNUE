@@ -7,7 +7,11 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, ubuntu-22.04 ]   # g++ 13 and 11
+    runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v5
     - uses: actions/cache@v4
@@ -17,5 +21,5 @@ jobs:
     - name: Build and check
       run: |
         sudo apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null; }
-        python3 -m pip install -q --break-system-packages numpy chess zstandard
+        python3 -m pip install -q numpy chess zstandard 2>/dev/null || python3 -m pip install -q --break-system-packages numpy chess zstandard
         bash luxpack/test/run.sh /tmp/luxdata
