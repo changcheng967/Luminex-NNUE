@@ -1,6 +1,0 @@
-{
-  "like": "K0",
-  "name": "M1",
-  "what": "K0 with Muon for the weights of the second and the third layer: all directions of their gradient move them equally far, so that the eight neurons of a readout learn eight different things",
-  "muon": true
-}
