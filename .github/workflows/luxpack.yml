@@ -10,7 +10,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-24.04, ubuntu-22.04 ]   # g++ 13 and 11
+        include:
+        - { os: ubuntu-24.04, what: check }   # g++ 13
+        - { os: ubuntu-22.04, what: check }   # g++ 11
+        - { os: ubuntu-24.04, what: speed }
+    name: ${{ matrix.what }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v5
@@ -18,8 +22,10 @@ jobs:
       with:
         path: /tmp/luxdata
         key: luxdata-152-1
-    - name: Build and check
+    - name: Build and run
+      env:
+        NEEDRESTART_SUSPEND: 1
       run: |
-        sudo apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null; }
-        python3 -m pip install -q numpy chess zstandard 2>/dev/null || python3 -m pip install -q --break-system-packages numpy chess zstandard
-        bash luxpack/test/run.sh /tmp/luxdata
+        sudo -E apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null 2>&1 || { sudo apt-get update -q > /dev/null && sudo -E apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null; }
+        [ ${{ matrix.what }} = speed ] || python3 -m pip install -q numpy chess zstandard 2>/dev/null || python3 -m pip install -q --break-system-packages numpy chess zstandard
+        bash luxpack/test/run.sh ${{ matrix.what }} /tmp/luxdata

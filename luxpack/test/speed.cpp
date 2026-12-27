@@ -18,50 +18,37 @@ static double q_of(int cp)   // the inverse of 660.6 q / (1 - 0.9751875 q^10)
 
 static std::int16_t LABEL[1024];
 
-// settle() of feed.cpp for positions of which the file says that they are quiet
-static __attribute__((noinline)) void settle_known(Reader& R, const Snap* end)
-{
-    Block* b = R.into[0];
-    b->grow(b->n + u64(end - R.snap));
-    for (const Snap* s = R.snap; s != end; ++s) {
-        const u64 all = s->all, t0 = s->planes[0], t1 = s->planes[1], t2 = s->planes[2], black = s->planes[3];
-        const u64 a = _pext_u64(t0, all), p = _pext_u64(t1, all), q = _pext_u64(t2, all), c = _pext_u64(black, all);
-        const u64 one = p ^ c, two = q ^ c ^ (p & c), three = c & (p | q);
-        Rec r;
-        r.w[0] = all;
-        r.w[1] = _pdep_u64(a, NIBBLES) | _pdep_u64(one, NIBBLES << 1) | _pdep_u64(two, NIBBLES << 2) | _pdep_u64(three, NIBBLES << 3);
-        r.w[2] = _pdep_u64(a >> 16, NIBBLES) | _pdep_u64(one >> 16, NIBBLES << 1) | _pdep_u64(two >> 16, NIBBLES << 2) | _pdep_u64(three >> 16, NIBBLES << 3);
-        r.w[3] = u32(s->tail) | u64(R.odds->weight[s->tail >> 32 & 127]) << 32;
-        ++R.kept;
-        const u64 i = b->n++;
-        R.dice = R.dice * 0x5851F42D4C957F2D + 0x14057B7EF767814F;
-        const u64 j = (R.dice >> 32) * (i + 1) >> 32;
-        b->rec[i] = b->rec[j];
-        b->rec[j] = r;
-    }
-}
-
+// A block's rows as the trainer's records, in random order, but those that the file calls loud or in check. What feed.cpp does with a binpack in enter() and settle()
 static void read_block(Reader& R, luxpack::Block& B, const std::string& body)
 {
     B.open(reinterpret_cast<const u8*>(body.data()), body.size(), luxpack::WANT_FLAGS);
-    Snap* out = R.snap;
-    u64 state = R.state;
+    Block& b = *R.into[0];
+    b.grow(b.n + B.rows);
+    u64 state = R.state, dice = R.dice, n = b.n;
     const Chances& c = *R.odds;
     B.quick([&](luxpack::v4 planes, u64 all, bool black, int a, unsigned flags) __attribute__((always_inline)) {
         const int label = LABEL[a];
         const unsigned men = count(all), cell = c.label[std::min(std::abs(label), 1500)] + c.men[men & 63];
         state += GOLD;
-        out->planes = planes;
-        out->all = all;
-        out->tail = (u32(u16(label)) | u32(!black) << 16 | men << 24) | u64(cell) << 32;
-        out += !flags & (u32(mix(state) >> 32) < c.chance[cell]);
-        if (out - R.snap == BATCH) [[unlikely]] {
-            settle_known(R, out);
-            out = R.snap;
-        }
+        if (flags || u32(mix(state) >> 32) >= c.chance[cell])
+            return;
+        const u64 t0 = _pext_u64(planes[0], all), p = _pext_u64(planes[1], all), q = _pext_u64(planes[2], all), k = _pext_u64(planes[3], all);
+        const u64 one = p ^ k, two = q ^ k ^ (p & k), three = k & (p | q);
+        Rec r;
+        r.w[0] = all;
+        r.w[1] = _pdep_u64(t0, NIBBLES) | _pdep_u64(one, NIBBLES << 1) | _pdep_u64(two, NIBBLES << 2) | _pdep_u64(three, NIBBLES << 3);
+        r.w[2] = _pdep_u64(t0 >> 16, NIBBLES) | _pdep_u64(one >> 16, NIBBLES << 1) | _pdep_u64(two >> 16, NIBBLES << 2) | _pdep_u64(three >> 16, NIBBLES << 3);
+        r.w[3] = (u32(u16(label)) | u32(!black) << 16 | men << 24) | u64(c.weight[cell]) << 32;
+        const u64 i = n++;
+        dice = dice * 0x5851F42D4C957F2D + 0x14057B7EF767814F;
+        const u64 j = (dice >> 32) * (i + 1) >> 32;
+        b.rec[i] = b.rec[j];
+        b.rec[j] = r;
     });
-    settle_known(R, out);
+    R.kept += n - b.n;
+    b.n = n;
     R.state = state;
+    R.dice = dice;
     R.raw += B.rows;
 }
 

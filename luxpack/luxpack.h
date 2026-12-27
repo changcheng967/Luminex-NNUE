@@ -36,7 +36,6 @@ using u64 = std::uint64_t;
 using i64 = std::int64_t;
 
 #define LUX_FN static inline __attribute__((always_inline))
-#define LUX_FN_IN inline __attribute__((always_inline))
 
 // ---------------------------------------------------------------- the board, always as the side to move sees it
 
@@ -558,18 +557,6 @@ constexpr Places make_places()
 
 inline constexpr Places PLACE = make_places();
 
-struct Ones {   // all bits at one place out of 32
-    alignas(32) u8 of[32][32] = {};
-};
-constexpr Ones make_ones()
-{
-    Ones t;
-    for (int k = 0; k < 32; ++k)
-        t.of[k][k] = 255;
-    return t;
-}
-inline constexpr Ones ONE = make_ones();
-
 LUX_FN v4 plane(unsigned man) { return v4(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(PLACE.plane[man]))); }
 
 struct Way {   // a move as White sees the board
@@ -1087,109 +1074,9 @@ public:
     }
 
     // Calls take(planes, all, black, a, flags) for every row: the three bits of the men's kinds and Black, by square, the squares with a man, and the value's step on the half circle for the side to move.
-    // A processor loses its time where it has to guess, and nobody can guess when a row comes. So a family's line is played in one go, each position kept with the squares of its men, and then the rows are
-    // taken from these. Families whose line goes back are played row by row on the same positions
-    template <class Take> void quick(Take&& take)
-    {
-        const u8 *head = room[HEAD].data(), *const heads = head + size[HEAD], *men = room[MEN].data(), *more = room[MORE].data(), *const mores = more + size[MORE], *run = room[RUNS].data(), *const runs = run + size[RUNS];
-        Text kept{room[LINE].data(), room[LINE].data() + size[LINE], room[LINW].data(), room[LINW].data() + size[LINW]}, beside{room[SIDE].data(), room[SIDE].data() + size[SIDE], room[SIDW].data(), room[SIDW].data() + size[SIDW]};
-        const u8 *const high = room[WONH].data(), *const low = room[WOND].data(), *const flag = room[FLAG].data();
-        const unsigned flags = size[FLAG] ? 3 : 0;
-        const int differ = steps ? HALF_TURN : 0;
-        u32 row = 0;
-        int last = 512;
-        unsigned last_side = 0;
-        const auto give = [&](v4 planes, u64 all, unsigned side) __attribute__((always_inline)) {   // side: 256 when Black is to move
-            if (row == rows) [[unlikely]]
-                throw std::runtime_error("luxpack: more rows than there are");
-            const int turned = int((side ^ last_side) >> 8) * HALF_TURN;   // 1023 - x is x with all ten bits turned
-            const int a = ((high[row] << 2 | (low[row] & 3)) + ((last ^ turned) & differ)) & 1023;
-            last = a;
-            last_side = side;
-            take(planes, all, side != 0, a, unsigned(flag[(row >> 2) & (0u - (flags & 1))] >> 2 * (row & 3)) & flags);
-            ++row;
-        };
-        for (u32 f = 0; f < families; ++f) {
-            const i64 many = get_number(head, heads);
-            const unsigned kinds = head < heads ? *head++ : 0;
-            for (int i = 0; i < 3; ++i)
-                get_number(head, heads);
-            ++head;
-            const Position r = root(f, men);
-            unsigned side = r.black ? 256 : 0;
-            last = 512;
-            last_side = side;
-            if (kinds >> 7)
-                give(r.planes, r.all, side);
-            if (!many)
-                continue;
-            if (many < 0 || many > runs - run)
-                throw std::runtime_error("luxpack: more rows than there are");
-            const u8* const end = run + many;
-            if (kinds & 64) {   // the line goes back somewhere
-                size_t deep = 0;
-                room_for(1);
-                stand[0].begin(r);
-                for (; run != end; ++run) {
-                    if (*run & 2) {
-                        const u64 b = u64(get_number(more, mores));
-                        if (b > deep)
-                            throw std::runtime_error("luxpack: more moves to take back than there are");
-                        deep -= b;
-                        side = (r.black ? 256u : 0u) ^ unsigned(deep & 1) << 8;
-                    }
-                    u64 way = *run >> 2;
-                    if (way == LONG)
-                        way += u64(get_number(more, mores));
-                    way += !(*run & 1);
-                    room_for(deep + way + 1);
-                    for (; way; --way, ++deep, side ^= 256)
-                        go(stand[deep], kept, side, stand[deep + 1]);
-                    if (*run & 1) {
-                        Stand s;
-                        go(stand[deep], beside, side, s);
-                        give(s.planes, s.all, side ^ 256);
-                    } else {
-                        give(stand[deep].planes, stand[deep].all, side);
-                    }
-                }
-                continue;
-            }
-            u64 stay = 0;   // the moves of the line
-            const u8* later = more;
-            for (const u8* x = run; x != end; ++x) {
-                stay += (*x >> 2) + !(*x & 1);
-                if (*x >> 2 == LONG) [[unlikely]]
-                    stay += u64(get_number(later, mores));
-            }
-            if (stay > u64(kept.end - kept.p))
-                throw std::runtime_error("luxpack: moves are missing");
-            room_for(stay + 1);
-            stand[0].begin(r);
-            Stand* s = stand.data();
-            for (Stand* const over = s + stay; s != over; ++s, side ^= 256)
-                go(*s, kept, side, s[1]);
-            s = stand.data();
-            side = r.black ? 256 : 0;
-            for (; run != end; ++run) {
-                const unsigned x = *run;
-                u64 way = (x >> 2) + !(x & 1);
-                if (x >> 2 == LONG) [[unlikely]]
-                    way += u64(get_number(more, mores));
-                s += way;
-                side ^= unsigned(way & 1) << 8;
-                if (x & 1) {
-                    Stand n;
-                    go(*s, beside, side, n);
-                    give(n.planes, n.all, side ^ 256);
-                } else {
-                    give(s->planes, s->all, side);
-                }
-            }
-        }
-        if (row != rows)
-            throw std::runtime_error("luxpack: fewer rows than there are");
-    }
+    // A processor loses its time where it has to guess, and nobody can guess when a row comes. So a family's line is played in one go, and all that is kept of it are the positions and where the men stood
+    // who make a move beside it. The rows are taken from these afterwards
+    template <class Take> void quick(Take&& take) { size[SIDE] ? quick_<true>(take) : quick_<false>(take); }
 
     // Everything as it was packed. The rows' positions with clock, castling and en passant go to `positions` when it is given
     void whole(Pack& out, std::vector<Position>* positions = nullptr)
@@ -1310,151 +1197,226 @@ public:
 private:
     struct Text {   // a column of moves, and the one with those that are written out
         const u8 *p, *end, *written, *written_end;
+
+        // The move of a byte that is more than a man who goes from one square to another. from: where the man of that place stands
+        Way odd(unsigned c, unsigned side, unsigned from)
+        {
+            if (c == WRITTEN) {
+                if (written_end - written < 2)
+                    throw std::runtime_error("luxpack: a move is missing");
+                const unsigned x = written[0] | written[1] << 8;
+                written += 2;
+                return {u8(x & 63), u8(x >> 6 & 63), u8(x >> 12)};
+            }
+            if (c == PASSED)
+                return {0, 0, PASS};
+            const unsigned t = from > 63 ? unsigned(NO_STEP) : PLACE.step[(PLACE.byte[side + c] & 65535) + from];
+            if (t == NO_STEP)
+                throw std::runtime_error("luxpack: a byte that is no move");
+            return {u8(from), u8(t & 63), u8(PLACE.what[c >> 3] == 1 ? unsigned(CASTLE) : unsigned(PROMOTE) + unsigned((c & 7) < 4 ? QUEEN : KNIGHT))};
+        }
     };
 
-    // A position on a line, with the squares of the men by their places, first of the side to move. 64 and more for one who is not there
-    struct alignas(64) Stand {
+    struct alignas(32) Seat {   // a position of a line
         v4 planes;
         u64 all, none[3];
-        alignas(32) u8 mine[32], theirs[32];
-
-        void begin(const Position& r)
-        {
-            planes = r.planes;
-            all = r.all;
-            std::memset(mine, GONE, 64);
-            const u64 k0 = planes[0], k1 = planes[1], k2 = planes[2], black = planes[3], own = r.black ? black : all & ~black;
-            const u64 kinds[6] = {all & ~(k0 | k1 | k2), k0 & ~(k1 | k2), k1 & ~(k0 | k2), k0 & k1, k2 & ~k0, k0 & k2};
-            for (int side = 0; side < 2; ++side)
-                for (int k = 0; k < 6; ++k) {
-                    const u8* home = HOMES[k];
-                    for (u64 m = kinds[k] & (side ? all & ~own : own); m && *home != 255; m &= m - 1)
-                        (side ? theirs : mine)[*home++] = u8(first(m));
-                }
-        }
     };
 
-    void room_for(size_t n)
+    template <bool Beside, class Take> void quick_(Take&& take)
     {
-        if (stand.size() < n)
-            stand.resize(n + n / 2 + 64);
-    }
-
-    // Plays the next move of a column on s, and n is the position behind it. side: 256 when Black moves
-    LUX_FN void go_(Block& b, const Stand& s, Text& text, unsigned side, Stand& n)
-    {
-        if (text.p == text.end) [[unlikely]]
-            throw std::runtime_error("luxpack: moves are missing");
-        const unsigned c = *text.p++;
-        const u32 e = PLACE.byte[side + c];
-        const unsigned man = e >> 16, from = s.mine[man & 31], to = PLACE.step[(e & 65535) + from];
-        if (to & ODD) [[unlikely]]
-            return b.odd(s, text, side, c, n);
-        const u64 a = 1ull << (from & 63), t = 1ull << to;
-        n.planes = (s.planes & ~four(a | t)) | (plane(man) & four(t));   // whoever stood there is gone
-        n.all = (s.all & ~a) | t;
-        const __m256i mine = _mm256_load_si256(reinterpret_cast<const __m256i*>(s.mine)), there = _mm256_set1_epi8(char(to));
-        const __m256i left = _mm256_or_si256(mine, _mm256_and_si256(_mm256_cmpeq_epi8(mine, there), _mm256_set1_epi8(GONE)));   // one of ours who was taken on this square long ago
-        _mm256_store_si256(reinterpret_cast<__m256i*>(n.theirs), _mm256_blendv_epi8(left, there, _mm256_load_si256(reinterpret_cast<const __m256i*>(ONE.of[man & 31]))));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(n.mine), _mm256_load_si256(reinterpret_cast<const __m256i*>(s.theirs)));
-    }
-    LUX_FN_IN void go(const Stand& s, Text& text, unsigned side, Stand& n) { go_(*this, s, text, side, n); }
-
-    // What is not simply a man who goes from one square to another: castling, a promotion, and all that is written out
-    __attribute__((noinline)) void odd(const Stand& s, Text& text, unsigned side, unsigned c, Stand& n)
-    {
-        const unsigned dark = side >> 3;
-        unsigned from, to, kind, man = 0;
-        if (c == WRITTEN) {
-            if (text.written_end - text.written < 2)
-                throw std::runtime_error("luxpack: a move is missing");
-            const unsigned x = text.written[0] | text.written[1] << 8;
-            text.written += 2;
-            from = x & 63, to = x >> 6 & 63, kind = x >> 12;
-        } else if (c == PASSED) {
-            from = to = 0, kind = PASS;
-        } else {
-            const u32 e = PLACE.byte[side + c];
-            man = e >> 16 & 31;
-            from = s.mine[man];
-            const unsigned t = PLACE.step[(e & 65535) + from];
-            if (t == NO_STEP || from > 63)
-                throw std::runtime_error("luxpack: a byte that is no move");
-            to = t & 63;
-            kind = PLACE.what[c >> 3] == 1 ? unsigned(CASTLE) : unsigned(PROMOTE) + unsigned((c & 7) < 4 ? QUEEN : KNIGHT);
-        }
-        alignas(32) u8 mine[32];
-        std::memcpy(mine, s.mine, 32);
-        v4 planes = s.planes;
-        u64 all = s.all;
-        const auto kind_on = [&](unsigned at) { return unsigned(planes[0] >> at & 1) | unsigned(planes[1] >> at & 1) << 1 | unsigned(planes[2] >> at & 1) << 2; };
-        const auto lift = [&](unsigned at) {
-            planes &= ~four(1ull << at);
-            all &= ~(1ull << at);
+        const u8 *head = room[HEAD].data(), *const heads = head + size[HEAD], *men = room[MEN].data(), *more = room[MORE].data(), *const mores = more + size[MORE], *run = room[RUNS].data(), *const runs = run + size[RUNS];
+        Text kept{room[LINE].data(), room[LINE].data() + size[LINE], room[LINW].data(), room[LINW].data() + size[LINW]}, beside{room[SIDE].data(), room[SIDE].data() + size[SIDE], room[SIDW].data(), room[SIDW].data() + size[SIDW]};
+        const u8 *const high = room[WONH].data(), *const low = room[WOND].data(), *const flag = room[FLAG].data();
+        const unsigned flags = size[FLAG] ? 3 : 0;
+        const int differ = steps ? HALF_TURN : 0;
+        u32 row = 0;
+        int last = 512;
+        unsigned last_side = 0;
+        const auto give = [&](v4 planes, u64 all, unsigned side) __attribute__((always_inline)) {   // side: 256 when Black is to move
+            if (row == rows) [[unlikely]]
+                throw std::runtime_error("luxpack: more rows than there are");
+            const int turned = int((side ^ last_side) >> 8) * HALF_TURN;   // 1023 - x is x with all ten bits turned
+            const int a = ((high[row] << 2 | (low[row] & 3)) + ((last ^ turned) & differ)) & 1023;
+            last = a;
+            last_side = side;
+            take(planes, all, side != 0, a, unsigned(flag[(row >> 2) & (0u - (flags & 1))] >> 2 * (row & 3)) & flags);
+            ++row;
         };
-        const auto put = [&](unsigned at, unsigned who) {   // a kind's first place stands for the kind. The place that a man has is the caller's to note
-            lift(at);
-            planes |= plane(who + dark) & four(1ull << at);
-            all |= 1ull << at;
-            for (u8& x : mine)
-                x |= u8(x == at ? GONE : 0);
-        };
-        const auto place_on = [&](unsigned at) {   // the place of our man on a square, 32 for one who has none
-            for (unsigned h = 0; h < 32; ++h)
-                if (mine[h] == at)
-                    return h;
-            return 32u;
-        };
-        if (kind != PASS) {
-            const unsigned what = kind_on(from);
-            if (!(all >> from & 1) || from == to || what > KING || kind == 1 || kind > unsigned(PROMOTE) + unsigned(QUEEN))
-                throw std::runtime_error("luxpack: a move that is none");
-            if (c == WRITTEN)
-                man = place_on(from);
-            if (kind == CASTLE) {
-                const unsigned rook = place_on(to), king_to = (from & 56) + (to > from ? 6 : 2), rook_to = (from & 56) + (to > from ? 5 : 3);
-                lift(from);
-                lift(to);
-                put(king_to, 0);
-                put(rook_to, 8);
-                if (man < 32)
-                    mine[man] = u8(king_to);
-                if (rook < 32)
-                    mine[rook] = u8(rook_to);
-            } else {
-                if (kind == PASSANT)
-                    lift(to ^ 8);
-                lift(to);
-                lift(from);
-                unsigned who = HOMES[what][0];
-                if (kind > PROMOTE) {
-                    who = HOMES[kind - PROMOTE][0];
-                    if (man < 32)
-                        mine[man] = GONE;
-                    man = 32;
-                    const u64 bits = kind - PROMOTE, ours = dark ? planes[3] : all & ~planes[3];
-                    u64 such = ours;   // our men of the new one's kind
-                    for (int k = 0; k < 3; ++k)
-                        such &= bits >> k & 1 ? planes[k] : ~planes[k];
-                    for (const u8* h = HOMES[kind - PROMOTE]; *h != 255 && man == 32; ++h)
-                        if (mine[*h] > 63 || !(such >> mine[*h] & 1))
-                            man = *h;
+        u8 *const at = line.at, *const where = line.where;
+        for (u32 f = 0; f < families; ++f) {
+            const i64 many = get_number(head, heads);
+            const unsigned kinds = head < heads ? *head++ : 0;
+            for (int i = 0; i < 3; ++i)
+                get_number(head, heads);
+            ++head;
+            const Position r = root(f, men);
+            unsigned side = r.black ? 256 : 0;
+            last = 512;
+            last_side = side;
+            if (kinds >> 7)
+                give(r.planes, r.all, side);
+            if (!many)
+                continue;
+            if (many < 0 || many > runs - run)
+                throw std::runtime_error("luxpack: more rows than there are");
+            const u8 *const begin = run, *const end = run + many, *later = more;
+            run = end;
+            // how long the line is, and before which of its moves the moves beside it come
+            if (due.size() < size_t(many) + 1)
+                due.resize(size_t(many) * 2 + 64), stood.resize(due.size());
+            u64 stay = 0;
+            size_t asides = 0;
+            bool plain = !(kinds & 64);   // the line never goes back, and no two moves hang on one position
+            unsigned before_ = 0;
+            if (plain)
+                for (const u8* x = begin; x != end; ++x) {
+                    u64 way = *x >> 2;
+                    if (way == LONG) [[unlikely]]
+                        way += u64(get_number(later, mores)) & 0xFFFFFFFF;
+                    const unsigned aside = *x & 1;
+                    stay += way;
+                    due[asides] = u32(stay);
+                    asides += aside;
+                    stay += !aside;
+                    plain &= !(aside & before_ & unsigned(!way));
+                    before_ = aside;
                 }
-                put(to, who);
-                if (man < 32)
-                    mine[man] = u8(to);
+            line.begin(r);
+            if (!plain) {
+                climb(begin, end, more, mores, kept, beside, r, give);
+                continue;
+            }
+            if (stay > u64(kept.end - kept.p) || asides > size_t(beside.end - beside.p))
+                throw std::runtime_error("luxpack: moves are missing");
+            due[asides] = ~0u;
+            if (seat.size() < stay + 1)
+                seat.resize(stay * 2 + 64);
+            v4 planes = r.planes;
+            u64 all = r.all;
+            size_t k = 0;
+            const u8* const texts = beside.p;
+            for (u64 t = 0;; ++t, side ^= 256) {
+                Seat& here = seat[t];
+                here.planes = planes;
+                here.all = all;
+                if constexpr (Beside) {   // where the man stands who makes the next move beside the line, if this is its place. Else the next one looks again
+                    stood[k] = where[PLACE.byte[side + texts[k]] >> 16];
+                    k += due[k] == t;
+                }
+                if (t == stay)
+                    break;
+                const unsigned c = *kept.p++;
+                const u32 e = PLACE.byte[side + c];
+                const unsigned man = e >> 16, from = where[man], to = PLACE.step[(e & 65535) + from];
+                if (to & ODD) [[unlikely]] {
+                    line.p.planes = planes;
+                    line.p.all = all;
+                    line.side = side >> 3;
+                    line.make(kept.odd(c, side, from));
+                    planes = line.p.planes;
+                    all = line.p.all;
+                    continue;
+                }
+                const u64 a = 1ull << (from & 63), b = 1ull << to;
+                planes = (planes & ~four(a | b)) | (plane(man) & four(b));   // whoever stood there is gone
+                all = (all & ~a) | b;
+                at[from] = NOBODY;
+                at[to] = u8(man);
+                where[man] = u8(to);
+            }
+            if (Beside && k != asides)
+                throw std::runtime_error("luxpack: moves beside the line that find no place");
+            side = r.black ? 256 : 0;
+            const Seat* s = seat.data();
+            k = 0;
+            for (const u8* x = begin; x != end; ++x) {
+                const unsigned aside = Beside ? *x & 1 : 0;
+                u64 way = (*x >> 2) + !aside;
+                if (*x >> 2 == LONG) [[unlikely]]
+                    way += u64(get_number(more, mores)) & 0xFFFFFFFF;
+                s += way;
+                side ^= unsigned(way & 1) << 8;
+                if (!aside) {
+                    give(s->planes, s->all, side);
+                    continue;
+                }
+                const unsigned c = *beside.p++, from = stood[k++];
+                const u32 e = PLACE.byte[side + c];
+                const unsigned to = PLACE.step[(e & 65535) + from];
+                if (to & ODD) [[unlikely]] {
+                    Position p;
+                    p.planes = s->planes;
+                    p.all = s->all;
+                    p.black = side;
+                    line.begin(p);
+                    line.make(beside.odd(c, side, from));
+                    give(line.p.planes, line.p.all, side ^ 256);
+                    continue;
+                }
+                const u64 a = 1ull << (from & 63), b = 1ull << to;
+                give((s->planes & ~four(a | b)) | (plane(e >> 16) & four(b)), (s->all & ~a) | b, side ^ 256);
             }
         }
-        n.planes = planes;
-        n.all = all;
-        std::memcpy(n.mine, s.theirs, 32);
-        std::memcpy(n.theirs, mine, 32);
+        if (row != rows)
+            throw std::runtime_error("luxpack: fewer rows than there are");
+    }
+
+    // A family whose line goes back, or in which several moves hang on one position: row by row, with a copy of every position of the line
+    template <class Give> __attribute__((noinline)) void climb(const u8* run, const u8* end, const u8*& more, const u8* mores, Text& kept, Text& beside, const Position& r, Give&& give)
+    {
+        const auto go = [&](const Line& l, Text& text, Line& n) {
+            if (text.p == text.end)
+                throw std::runtime_error("luxpack: moves are missing");
+            const unsigned c = *text.p++, side = l.side << 3;
+            const u32 e = PLACE.byte[side + c];
+            const unsigned man = e >> 16, from = l.where[man], to = PLACE.step[(e & 65535) + from];
+            n = l;
+            if (to & ODD) [[unlikely]]
+                return n.make(text.odd(c, side, from));
+            const u64 a = 1ull << (from & 63), b = 1ull << to;
+            n.p.planes = (l.p.planes & ~four(a | b)) | (plane(man) & four(b));
+            n.p.all = (l.p.all & ~a) | b;
+            n.at[from & 63] = NOBODY;
+            n.at[to] = u8(man);
+            n.where[man] = u8(to);
+            n.side = l.side ^ 32;
+        };
+        size_t deep = 0;
+        if (before.empty())
+            before.resize(64);
+        before[0].begin(r);
+        for (; run != end; ++run) {
+            if (*run & 2) {
+                const u64 b = u64(get_number(more, mores));
+                if (b > deep)
+                    throw std::runtime_error("luxpack: more moves to take back than there are");
+                deep -= b;
+            }
+            u64 way = *run >> 2;
+            if (way == LONG)
+                way += u64(get_number(more, mores)) & 0xFFFFFFFF;
+            way += !(*run & 1);
+            if (way > u64(kept.end - kept.p))
+                throw std::runtime_error("luxpack: moves are missing");
+            if (before.size() < deep + way + 2)
+                before.resize(2 * (deep + way) + 2);
+            for (; way; --way, ++deep)
+                go(before[deep], kept, before[deep + 1]);
+            const bool aside = *run & 1;
+            if (aside)
+                go(before[deep], beside, before[deep + 1]);
+            const Line& l = before[deep + aside];
+            give(l.p.planes, l.p.all, l.side << 3);
+        }
     }
 
     std::array<std::vector<u8>, COLUMNS> room;
     u32 size[COLUMNS] = {};
     bool steps = false;
-    std::vector<Stand> stand;
+    std::vector<Seat> seat;
+    std::vector<u32> due;
+    std::vector<u8> stood;
+    Line line;
     std::vector<Line> before;
     std::unique_ptr<ZSTD_DCtx, size_t (*)(ZSTD_DCtx*)> z{ZSTD_createDCtx(), ZSTD_freeDCtx};
 };
