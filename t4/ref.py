@@ -70,6 +70,12 @@ def steps(x):
     return through(a, a.detach().round())
 
 
+def plain_steps(x):
+    """The activation in whole steps of 1/128, halves upward and 127 of them at the most: a lane times itself as the engine's rounding multiplication gives it"""
+    a = square(x) * 128
+    return through(a, (a.detach() + 0.5).floor().clamp(max=127))
+
+
 def one_rounding(product, factor, bias):
     """product * factor + bias rounded once to fp32, as the engine's fused multiply and add gives it. product is a whole number in fp64, which the engine first turns into fp32."""
     return (product.float().double() * factor.double() + bias.double()).float()
@@ -113,8 +119,8 @@ def terms(p, draw, rec):
 
 
 class Reference:
-    def __init__(self, net, device="cuda", rows=None):
-        """rows: another reference's rows for the same vocabularies, which saves compiling their kernel again"""
+    def __init__(self, net, device="cuda", rows=None, plain=False):
+        """rows: another reference's rows for the same vocabularies, which saves compiling their kernel again. plain: the second layer reads plain_steps()"""
         def table(t, one):   # in fp32 with 1.0 at the top of the activation. Sums of whole steps are exact there. one: how many of the engine's steps that is
             t = t.to(device)
             if t.dtype == torch.int32:   # the trainer's weights, of which a forward pass reads the engine's steps
@@ -126,8 +132,8 @@ class Reference:
         self.whole, self.scales, self.unit = {}, {}, {}   # the engine's readouts: whole numbers, scales, and what one step of a sum of products is worth
         for name, (q, s) in N.tail8(net).items():
             self.whole[name], self.scales[name] = q.to(device).float(), s.to(device)
-            self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(127))).to(device)
-        self.rows = rows or Rows(net.pawn, net.baln, device)
+            self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(128 if plain and name == "W2" else 127))).to(device)
+        self.plain, self.rows = plain, rows or Rows(net.pawn, net.baln, device)
         self.gates = getattr(net, "gates", None)
         self.shared = relation_lanes(self.gates, device)
 
@@ -149,12 +155,12 @@ class Reference:
         P, n = P or self.P, len(rec)
         white, bucket = (rec[:, 26] & 1).bool(), ((rec[:, 27].long() - 1) >> 2).repeat(2)
         half = torch.cat((~white, white)).long()   # 0 for the side to move's view
-        h, most = (pairs(x), 64) if GATES[self.gates] == 1 else (fours(x), 128) if self.gates else (steps(x), 127)
+        h, most = (pairs(x), 64) if GATES[self.gates] == 1 else (fours(x), 128) if self.gates else (plain_steps(x), 128) if self.plain else (steps(x), 127)
         each = h.shape[1]
         if rounding == "engine":
-            h, W2, Wd = h.double(), self.eight("W2", P), P["Wd"].double() / 127
+            h, W2, Wd = h.double(), self.eight("W2", P), P["Wd"].double() / most
         elif rounding == "bf16":
-            h, W2, Wd = bf16(h / 127), bf16(P["W2"]), P["Wd"]
+            h, W2, Wd = bf16(h / most), bf16(P["W2"]), P["Wd"]
         else:
             h, W2, Wd = h / most, P["W2"], P["Wd"]
         W = torch.cat((W2, Wd[:, None]), 1)   # [8, 9, 2048]

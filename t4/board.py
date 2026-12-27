@@ -79,15 +79,16 @@ def _tensor_core_index(dev, pairs):
 
 class Board:
     """The board table in 16-bit parts and the kernels of board.h. hi and lo hold a weight as board.h says, mo, ve and mx the optimizer's moments.
-    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gates: what the second layer reads, see GATED in board.h. nest: (from, to), the lanes that give a quick look."""
+    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gates: what the second layer reads, see GATED in board.h, and plain, see PLAIN there. nest: (from, to), the
+    lanes that give a quick look."""
 
-    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None):
+    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None, plain=False):
         self.N, self.dev, self.fw, self.bw, self.gates, self.nest = positions, dev, fw, bw, gates, nest
         self.read = firsts(16, TILES, dev) if GATES[gates] == 1 else torch.arange(LANES, device=dev)   # the lanes at whose places the second layer's inputs stand
         self.shared = relation_lanes(gates, dev)
         self.slots = slots_for(positions)
         self.chunks = self.slots // 16 // CHUNK + BLOCKS
-        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], SPLIT=int(gates == "pawns"), **(dict(NEST0=nest[0] // 32, NEST=nest[1] // 32) if nest else {})), "board.h", options)
+        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], PLAIN=int(plain), SPLIT=int(gates == "pawns"), **(dict(NEST0=nest[0] // 32, NEST=nest[1] // 32) if nest else {})), "board.h", options)
         self.k_sort, self.k_catch = self.mod.kernel("sort_out"), self.mod.kernel("catch_up")
         self.kf = self.mod.kernel("forward", (ROWS * 16 + DENSE * 16) * 4, "shared")
         self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")

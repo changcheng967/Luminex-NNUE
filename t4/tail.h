@@ -35,6 +35,10 @@ typedef unsigned int u32;
 #ifndef ENGINE
 #define ENGINE 0
 #endif
+// How many steps the activations that the second layer reads have, 128 with PLAIN in board.h
+#ifndef STEPS
+#define STEPS 127.f
+#endif
 // A position that the network and the label both call won, or both lost, by DECIDED centipawns and more weighs LESS of its weight. Its exact value decides no move. 0: all weigh the same
 #ifndef DECIDED
 #define DECIDED 0
@@ -94,8 +98,8 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         float a2[L2], s2[L2], g3[L3];
 #pragma unroll
         for (int k = 0; k < L2; ++k) {
-            // forward() has taken 127 out of the sums, so times 127 they are whole numbers again
-            float z = ENGINE ? fmaf(rintf((zo[k] + zt[k]) * 127.f), single[BUCKETS * (S_U2 + k)], single[BUCKETS * (S_B2 + k)]) : zo[k] + zt[k] + single[BUCKETS * (S_B2 + k)], c = unit(z);
+            // forward() has taken STEPS out of the sums, so times STEPS they are whole numbers again
+            float z = ENGINE ? fmaf(rintf((zo[k] + zt[k]) * STEPS), single[BUCKETS * (S_U2 + k)], single[BUCKETS * (S_B2 + k)]) : zo[k] + zt[k] + single[BUCKETS * (S_B2 + k)], c = unit(z);
             a2[k] = squared(c);
             s2[k] = z >= 0.f && z <= 1.f ? 2.f * c : 0.f;
         }

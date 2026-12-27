@@ -64,6 +64,11 @@ typedef unsigned char u8;
 DEV bool has_relations(int t, int s) { return GATED == 2 ? s == 0 : GATED ? t < 2 * RT && s < 2 : t < RT; }   // whether the quarter s of a tile has lanes of the relation table
 DEV int relation_tile(int t) { return GATED == 2 ? t >> 2 : GATED ? t >> 1 : t; }                                // which tile of it that is,
 DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t & 1) * 2 + s : s; }             // and which quarter
+// With PLAIN the second layer reads c * c in whole steps of 1/128, halves upward and at most 127 of them: the engine gets that by one rounding multiplication of a lane with itself. Else it
+// reads steps of 1/127, halves to the even one
+#ifndef PLAIN
+#define PLAIN 0
+#endif
 #define TILES 32
 #define ROWS 768
 #define BLOCKS 96
@@ -100,8 +105,10 @@ DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
 
 // The activation c = clamp(x / 2048, 0, 1). u is a word plus 0x80008000, so its halves are two sums counted from -32768. As the low bits of a float of 6144 they are steps of 1/2048,
 // so an addition gives them as floats without an error.
-DEV u32 squares(float a, float b) {   // c * c in whole steps of 1/127, two half floats. The sums leave 1024 + n in 16 bits, which is a half float's own pattern
-    const u32 x = __float_as_uint(fmaf(a * a, 127.f, 8388608.f + 25600.f)), y = __float_as_uint(fmaf(b * b, 127.f, 8388608.f + 6400.f));
+DEV u32 squares(float a, float b) {   // c * c in whole steps, two half floats. The sums leave 1024 + n in 16 bits, which is a half float's own pattern
+    const float k = PLAIN ? 128.000015f : 127.f;   // the float after 128, so that a half goes upward and nothing else changes
+    if (PLAIN) { a = fminf(a, 2043.f / 2048.f); b = fminf(b, 2043.f / 2048.f); }   // 127 steps
+    const u32 x = __float_as_uint(fmaf(a * a, k, 8388608.f + 25600.f)), y = __float_as_uint(fmaf(b * b, k, 8388608.f + 6400.f));
     return add2((y << 16) + x, 0xE400E400u);
 }
 
@@ -171,7 +178,7 @@ DEV void add_rows(uint4& a, const char* tile, u32 o) {   // two rows, the places
 extern __shared__ uint4 shared4[];
 
 DEV void put_two(float2& to, float a, float b, bool less) {
-    const float u = GATED == 2 ? 1.f / 128.f : GATED ? 1.f / 64.f : 1.f / 127.f;
+    const float u = GATED == 2 || PLAIN ? 1.f / 128.f : GATED ? 1.f / 64.f : 1.f / 127.f;
     to = less ? make_float2(a * u - to.x, b * u - to.y) : make_float2(a * u, b * u);
 }
 

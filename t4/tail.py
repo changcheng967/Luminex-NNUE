@@ -13,25 +13,25 @@ QUICK = ("b2", "W3", "b3", "Wo", "bo")   # what a quick look has of its own
 THREADS, BLOCKS = 512, 80             # a block fills half of a multiprocessor or more, and there are 40 of these
 
 
-def whole(w):
-    """A layer's weights as the engine's file has them, a scale for each row: (whole numbers of int8's range, scales, what one step of a sum of products with activations in 1/127 is
+def whole(w, steps=127.0):
+    """A layer's weights as the engine's file has them, a scale for each row: (whole numbers of int8's range, scales, what one step of a sum of products with activations in 1/steps is
     worth). These are the operations of net.tail8() and of the engine one by one, all in fp32, so the numbers are the same to the last bit"""
     most = w.abs().amax(-1).clamp(min=1e-8)
     s = torch.full_like(most, 127.0) / most   # 127.0 / most would be a product with the reciprocal in PyTorch, which rounds twice
-    return torch.round(w * s.unsqueeze(-1)).clamp(-127, 127), s, (s * 127.0).reciprocal()
+    return torch.round(w * s.unsqueeze(-1)).clamp(-127, 127), s, (s * steps).reciprocal()
 
 
 class Tail:
     """W2 [8, 8, 2048], b2, W3 [8, 32, 8], b3, Wo [8, 32], bo, the draw head (draw [8, 2048], draw_b, draw_p [8]) and the first layer's bias [1024], all fp32.
     engine: the kernel computes with whole() of the weights as the engine does, and then the zs that run() gets must be sums with whole(W2)'s numbers too. The optimizer moves the
-    fp32 weights all the same, with the gradient of what the whole numbers stand for. decided: (centipawns, share), see DECIDED in tail.h, and so is level, see LEVEL there. inputs: how many numbers the second layer reads. floor
+    fp32 weights all the same, with the gradient of what the whole numbers stand for. plain: PLAIN in board.h, whose activations have 128 steps. decided: (centipawns, share), see DECIDED in tail.h, and so is level, see LEVEL there. inputs: how many numbers the second layer reads. floor
     and uneven: see FLOOR and UNEVEN there."""
 
     NAMES = ("W2", "W3", "Wo", "b2", "b3", "bo", "draw", "draw_b", "draw_p", "bias")
 
-    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0, uneven=0, level=None):
-        self.dev, self.engine = dev, engine
-        defines = dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS)
+    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0, uneven=0, level=None, plain=False):
+        self.dev, self.engine, self.read = dev, engine, 128.0 if plain else 127.0
+        defines = dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS, STEPS=f"{self.read}f")
         if decided:
             defines.update(DECIDED=decided[0], LESS=f"{decided[1]}f")
         if level:
@@ -52,7 +52,7 @@ class Tail:
         """The kernel's numbers in tail.h's order"""
         W3, Wo, units, single = self.W3, self.Wo, [], []
         if self.engine:
-            (_, _, two), (W3, _, three), (Wo, _, last) = whole(self.W2), whole(W3), whole(Wo)
+            (_, _, two), (W3, _, three), (Wo, _, last) = whole(self.W2, self.read), whole(W3), whole(Wo)
             units, single = [three], [two, last.view(B, 1)]
         units = torch.cat((W3.transpose(1, 2).reshape(B, -1), self.b3, Wo, *units), 1)
         single = torch.cat((self.bo.view(B, 1), self.b2, self.draw_b.view(B, 1), self.draw_p.view(B, 1), *single), 1)

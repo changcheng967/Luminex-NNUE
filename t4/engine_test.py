@@ -1,7 +1,7 @@
 """The finishing run's trainer, Step(net, engine=True), on real positions: its forward pass has to be the engine's arithmetic to the last bit, its gradients have to be the plain
 reference's, its tables have to stand still, and a network has to come through the runs' files unchanged.
 
-    python t4/engine_test.py FOLDER        the folder with the two held-out sets
+    python t4/engine_test.py FOLDER [plain]        the folder with the two held-out sets. plain: for the engine whose activation is a lane times itself
 
 A failure in the middle says where to look: the readouts' numbers come first, then the first layer's activation, the second layer's sums, and the values made of them."""
 import math
@@ -16,11 +16,13 @@ import torch
 
 import heldout
 import net as files
-from ref import bag, Reference, steps
+from ref import bag, plain_steps, Reference, steps
 from state import held, network, read, save, state
 from step import BETAS, EPS, Step
 from tail import whole
 
+PLAIN = sys.argv[2:] == ["plain"]
+STEPS = 128 if PLAIN else 127   # of the activations that the second layer reads
 N, WORK, START, BAD = 131072, os.path.join(tempfile.gettempdir(), "t4run"), time.time(), []
 ONES = torch.ones(N, device="cuda")
 
@@ -58,8 +60,9 @@ def the_readouts(S, mine):
     for who, net in (("the network", mine), ("made up weights", types.SimpleNamespace(**made, kept={}))):
         rows = wrong = 0
         for name, (q, s) in files.tail8(net).items():
-            number, scale, worth = (x.cpu() for x in whole(getattr(net, name).cuda()))
-            engine = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(127)))
+            its = STEPS if name == "W2" else 127
+            number, scale, worth = (x.cpu() for x in whole(getattr(net, name).cuda(), float(its)))
+            engine = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(its)))
             wrong += int(((number != q).any(-1) | (scale != s) | (worth != engine)).sum())
             rows += s.numel()
         check(wrong == 0 and rows >= 328, f"{who}: {rows - wrong:,} of {rows:,} rows have the file's whole numbers and scale, and a step of their sums has the engine's worth")
@@ -68,12 +71,13 @@ def the_readouts(S, mine):
 def the_sums(S, R, few):
     title("the first two layers")
     k = torch.arange(2049, device="cuda")
-    check(torch.equal(steps(k.float() / 2048).long(), (k * k * 127 + (1 << 21)) >> 22), "the reference's activation of all sums from 0 to 2,048 is the rounding in whole numbers")
+    whole_ones = ((k * k + (1 << 14)) >> 15).clamp(max=127) if PLAIN else (k * k * 127 + (1 << 21)) >> 22
+    check(torch.equal((plain_steps if PLAIN else steps)(k.float() / 2048).long(), whole_ones), "the reference's activation of all sums from 0 to 2,048 is the rounding in whole numbers")
     x, (_, rel, many, _) = R.lanes(few, "engine"), R.rows(few)
     cut = bag(R.rel, rel, many).abs() > 511 / 128   # where the engine does not take the whole sum of the relation rows
     want = R.shares(x, few, "engine")[:, :files.L2]
     _, o, _ = S.forward(few, ONES[:len(few)])
-    got = S.board.zs[o.view_slot.long()][:, :files.L2].double() * 127
+    got = S.board.zs[o.view_slot.long()][:, :files.L2].double() * STEPS
     right, some = (got.round() == want).all(1), cut.any(1)
     count = lambda m: f"{int(right[m].sum()):,} of {int(m.sum()):,}"   # noqa: E731
     check(bool(right.all()) and int(cut.sum()) > 100 and float(want.abs().mean()) > 100,
@@ -149,22 +153,22 @@ def the_handover(net, rec, sets):
           + (f". Not the same: {', '.join(other)}" if other else ""))
     path = os.path.join(WORK, "engine_test.nnue")
     files.write(path, there)
-    Q = Step(got, N, engine=True)
+    Q = Step(got, N, engine=True, plain=PLAIN)
     Q.choose(rec)
-    same_values(Q, Reference(files.read(path), rows=Q.rows), sets, "a finishing run at its first step against the file of the run before it")
+    same_values(Q, Reference(files.read(path), rows=Q.rows, plain=PLAIN), sets, "a finishing run at its first step against the file of the run before it")
     os.remove(path)
 
 
 def main():
     sets = heldout.load(sys.argv[1])
     net = files.scale(files.read(files.fetch(WORK)), 1 / 0.9685)   # the shipped file's values are smaller than the run's that made it
-    S = Step(net, N, engine=True)
+    S = Step(net, N, engine=True, plain=PLAIN)
     print(S.board.kf, "|", S.board.kb, "|", S.tail.k, flush=True)
     rec = torch.cat((sets["TREE"], sets["DISJOINT"]))
     rec = rec[torch.randperm(len(rec), device="cuda", generator=torch.Generator("cuda").manual_seed(3))[:N]]
     S.choose(rec)
     mine = network(net, *S.tables(), S.tail.state())
-    R = Reference(mine, rows=S.rows)
+    R = Reference(mine, rows=S.rows, plain=PLAIN)
     the_readouts(S, mine)
     the_sums(S, R, rec[:20000])
     title("the values")
@@ -173,7 +177,7 @@ def main():
     the_steps(S, rec)
     path = os.path.join(WORK, "engine_test.nnue")
     clipped = files.write(path, network(net, *S.tables(), S.tail.state()))
-    same_values(S, Reference(files.read(path), rows=S.rows), sets, f"after these steps against the file written then ({sum(clipped.values())} weights clipped)")
+    same_values(S, Reference(files.read(path), rows=S.rows, plain=PLAIN), sets, f"after these steps against the file written then ({sum(clipped.values())} weights clipped)")
     os.remove(path)
     del S, R
     torch.cuda.empty_cache()
