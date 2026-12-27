@@ -32,7 +32,7 @@ def chunks(data):
 
 def columns(body):
     version, rows, families, nodes, many = struct.unpack_from("<5I", body)
-    if version != 1:
+    if version != 2:
         raise ValueError(f"version {version}")
     at, out, how = 20 + 16 * many, {}, {}
     for i in range(many):
@@ -80,16 +80,17 @@ class Line:
         new.board, new.place, new.square = self.board.copy(stack=False), dict(self.place), dict(self.square)
         return new
 
-    def read(self, byte):
-        """The move that a byte means, as python-chess writes it"""
+    def read(self, byte, beside):
+        """The move that a byte means, as python-chess writes it. A move beside the line names its man by the order of squares"""
         if byte == PASSED:
             return chess.Move.null()
         side, place, step = self.board.turn, byte >> 3, byte & 7
         north = 1 if side else -1
         base, part = next((h, place - h) for kind, homes in HOMES.items() for h in homes if h <= place < h + {chess.KING: 2, chess.QUEEN: 4, chess.ROOK: 2, chess.BISHOP: 2}.get(kind, 1))
-        s = self.square[side, base]
+        kind = next(k for k, homes in HOMES.items() if base in homes)
+        s = sorted(self.board.pieces(kind, side))[HOMES[kind].index(base)] if beside else self.square[side, base]
         x, y = chess.square_file(s), chess.square_rank(s) if side else 7 - chess.square_rank(s)   # the rank as the side sees it
-        kind, promotion = self.board.piece_type_at(s), None
+        promotion = None
         if kind == chess.KING:
             if part:
                 return chess.Move(s, s + (2 if step else -2))
@@ -103,7 +104,8 @@ class Line:
                 promotion = chess.QUEEN if step < 4 else chess.KNIGHT
         else:
             line = part + 2 if kind == chess.BISHOP else part   # along the file, along the rank, along the diagonal that climbs to the h-file, along the other one
-            u, v = ((x, step), (step, y), (step, y + step - x), (step, y - step + x))[line]
+            u = x if line == 0 else (x + step) % 8
+            v = ((y + step) % 8, y, y + u - x, y - u + x)[line]
         assert 0 <= u < 8 and 0 <= v < 8 and north
         return chess.Move(s, chess.square(u, v if side else 7 - v), promotion)
 
@@ -192,7 +194,12 @@ def families(body):
     rows, many, moves, c, how = columns(body)
     head, more, ties = Numbers(c["HEAD"]), Numbers(c.get("MORE", b"")), iter(c.get("TIES", b""))
     written = {name: iter(struct.iter_unpack("<H", c.get(name, b""))) for name in ("LINW", "SIDW")}
-    run, kept, beside, like = iter(c.get("RUNS", b"")), iter(c.get("LINE", b"")), iter(c.get("SIDE", b"")), 0
+    run, beside, like = iter(c.get("RUNS", b"")), iter(c.get("SIDE", b"")), 0
+    kept, at = [], 0   # the moves of the lines, a band for sixteen plies, the last one for all later ones
+    for size, in struct.iter_unpack("<I", c.get("BAND", b"")):
+        kept.append(iter(c["LINE"][at:at + size]))
+        at += size
+    assert at == len(c.get("LINE", b""))
     row = source = number = men = 0
 
     def said(line):
@@ -235,13 +242,13 @@ def families(body):
                 way += more.number()
             for left in range(way, -1, -1):   # the moves on the way, and the row's own at the end
                 aside = not left and x & 1
-                byte = next(beside if aside else kept)
+                byte = next(beside if aside else kept[min((about["ply"] + len(line) - 1) // 16, 63)])
                 if byte == WRITTEN:
                     w = next(written["SIDW" if aside else "LINW"])[0]
                     s, to, k = w & 63, w >> 6 & 63, w >> 12
                     move = chess.Move.null() if k == 8 else chess.Move(s, s + (2 if to > s else -2)) if k == 2 else chess.Move(s, to, k - 2 if k > 3 else None)
                 else:
-                    move = line[-1].read(byte)
+                    move = line[-1].read(byte, aside)
                 new = line[-1].copy()
                 new.make(move)
                 if not left:

@@ -31,6 +31,11 @@ static void add_levels(Pack& k)
 
 int main(int argc, char** argv)
 {
+    {   // the sum against its own definition, bit by bit
+        std::mt19937 dice(2); std::string s(900, 0); for (char& c : s) c = char(dice()); int bad = 0;
+        for (size_t n = 0; n < 700; ++n) { const size_t at = dice() % 190; u32 c = ~0u; for (size_t i = 0; i < n; ++i) { c ^= u8(s[at + i]); for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320 ^ c >> 1 : c >> 1; } bad += ~c != crc32(s.data() + at, n); }
+        std::printf(bad || crc32("123456789", 9) != 0xCBF43926 ? "SUMS WRONG\n" : "sums right\n"); if (bad) return 1;
+    }
     std::ifstream rf(argv[1], std::ios::binary); std::string raw((std::istreambuf_iterator<char>(rf)), {}); std::vector<const u8*> rows;
     for (size_t at = 0; at + 8 <= raw.size();) { u32 n; std::memcpy(&n, raw.data() + at + 4, 4); for (u32 k = 0; k + 34 <= n; k += 34) rows.push_back(reinterpret_cast<const u8*>(raw.data()) + at + 8 + k); at += 8 + n; }
     std::ifstream f(argv[2]); std::string line; const size_t most = argc > 3 ? size_t(std::atoll(argv[3])) : ~size_t(0); const int effort = argc > 4 ? std::atoi(argv[4]) : 19;
@@ -64,7 +69,7 @@ int main(int argc, char** argv)
             const u32 many = a.nodes; const size_t first_ = z.nodes.size(); a.nodes = 0;
             for (u32 i = 0; i < many; ++i) { Node x = k.nodes[n + i]; if (x.type == ON_THE_WAY && dice() % 5 == 0) x.type = KEPT; z.nodes.push_back(x); ++a.nodes; if (x.type != ON_THE_WAY) { Said s; s.won = u16(dice() % 1024); s.drawn = u8(dice() % unsigned(drawn_steps(s.won) + 1)); s.flags = u8(dice() % 4); z.said.push_back(s); } }
             while (a.nodes && z.nodes.back().type == ON_THE_WAY) z.nodes.pop_back(), --a.nodes;
-            a.row = dice() % 2; if (a.row) { Said s; s.won = 300; s.drawn = 5; z.said.insert(z.said.end() - i64(std::count_if(z.nodes.begin() + i64(first_), z.nodes.end(), [](const Node& x) { return x.type != ON_THE_WAY; })), s); }
+            a.ply = int(dice() % 1100); a.row = dice() % 2; if (a.row) { Said s; s.won = 300; s.drawn = 5; z.said.insert(z.said.end() - i64(std::count_if(z.nodes.begin() + i64(first_), z.nodes.end(), [](const Node& x) { return x.type != ON_THE_WAY; })), s); }
             // a branch: some of the line is taken back and played again another way
             std::vector<Line> line(1); line[0].begin(a.root); for (size_t i = first_; i < z.nodes.size(); ++i) if (z.nodes[i].type != BESIDE) { Line l = line.back(); l.make(z.nodes[i].move); line.push_back(l); }
             for (int branch = 0; branch < 3 && line.size() > 3 && z.nodes.back().type != ON_THE_WAY; ++branch) {

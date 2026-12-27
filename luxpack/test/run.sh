@@ -11,7 +11,6 @@ if [ $what = check ]; then
     $CXX -O1 -g -march=native -std=c++20 -fsanitize=address,undefined -fno-sanitize-recover=all fuzz.cpp -o build/fuzz -lzstd &
 else
     $CXX -O3 -march=native -std=c++20 -pthread speed.cpp -o build/speed -lcurl -lzstd &
-    [ ! -f split.cpp ] || $CXX $F split.cpp -o build/split -lzstd &
 fi
 if [ ! -s "$D/families.txt" ]; then
     $CXX -O2 -march=native -std=c++20 -pthread match.cpp -o build/match -lcurl
@@ -23,10 +22,7 @@ fi
 [ -s "$D/games.binpack" ] || curl -fsSL --retry 3 -A binpack-feed/1 -r 0-50331647 -o "$D/games.binpack" "https://huggingface.co/datasets/xushawn/t91-lgs/resolve/main/binpacks/v6-bt4/test91-2026-10-oct-150gb6p.v6.relabel-BT4-tf13tune-histfix.binpack"
 wait
 grep -m1 "model name" /proc/cpuinfo
-if [ $what = speed ]; then
-    [ ! -x build/split ] || build/split "$D/families.txt"
-    exec build/speed "$D/rows.binpack" "$D/families.txt" "$D/games.binpack"
-fi
+[ $what = check ] || exec build/speed "$D/rows.binpack" "$D/families.txt" "$D/games.binpack"
 build/board_test
 build/pack_test "$D/rows.binpack" "$D/families.txt" 400000 19 build/test.luxpack
 build/luxpack info build/test.luxpack

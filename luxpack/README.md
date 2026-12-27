@@ -39,7 +39,7 @@ A file is a row of parts. A part begins with four letters and a u32 that says ho
 
 ### Blocks
 
-A block begins with five u32: the version (1), the rows, the families, the moves and the number of columns. Then comes a list with 16 bytes for each column: its name (four letters), a byte that is 1 when the column is packed with zstd, a byte that says how its numbers are meant, two bytes that are 0, and two u32 with its bytes in the file and its bytes once unpacked. The columns themselves follow in the same order. A reader leaves out the names that it does not know, so new columns can come later.
+A block begins with five u32: the version (2), the rows, the families, the moves and the number of columns. Then comes a list with 16 bytes for each column: its name (four letters), a byte that is 1 when the column is packed with zstd, a byte that says how its numbers are meant, two bytes that are 0, and two u32 with its bytes in the file and its bytes once unpacked. The columns themselves follow in the same order. A reader leaves out the names that it does not know, so new columns can come later.
 
 | Column | What is in it |
 |---|---|
@@ -49,7 +49,8 @@ A block begins with five u32: the version (1), the rows, the families, the moves
 | `STAT` | three bytes for each family: state, en passant, clock |
 | `RUNS` | a byte for each row that moves lead to |
 | `MORE` | larger numbers for `RUNS` |
-| `LINE` | a byte for each move that is kept |
+| `BAND` | the number of bytes that `LINE` has for each sixteen plies, a u32 each |
+| `LINE` | a byte for each move that is kept, sixteen plies after the other |
 | `SIDE` | a byte for each move that is taken back at once |
 | `LINW`, `SIDW` | two bytes for each move of `LINE` and of `SIDE` that is written out |
 | `WONH`, `WOND` | a byte each for every row: won less lost, and drawn |
@@ -80,7 +81,7 @@ If bit 7 of the family's byte is set, its first position is a row. Every other r
 * bit 1 is set when moves of the line are taken back before anything else. How many stands in `MORE`
 * bits 2 to 7 say how many moves lead on before the row's own. 63 means that 63 more than the next number in `MORE` are to come.
 
-The moves that lead on and the row's own move are taken from `LINE` and stay on the line, or, if bit 0 is set, the row's own is taken from `SIDE` and leaves the line as it was. A game with a position after a random move here and there is told in this way, and so are a game in which every position is a row and a search tree.
+The moves that lead on and the row's own move are taken from `LINE` and stay on the line, or, if bit 0 is set, the row's own is taken from `SIDE` and leaves the line as it was. `LINE` does not hold them family by family. First come the moves of all families that are made at the plies 0 to 15, then those at the plies 16 to 31 and so on, and the 64th band holds everything from ply 1008 on. A move's ply is that of the family's first position plus the moves that stand on the line before it. Openings, middlegames and endgames then lie apart, and zstd gets a code of its own for each. A game with a position after a random move here and there is told in this way, and so are a game in which every position is a row and a search tree.
 
 ### Moves
 
@@ -95,9 +96,11 @@ Every man has a place among the 32 of his side as long as he lives. The byte of 
 | 16, 17 | knights | by files and ranks: 1 2, -1 2, 2 1, -2 1, 1 -2, -1 -2, 2 -1, -2 -1 |
 | 24 to 31 | pawns | a step, a double step, a take towards the a-file, a take towards the h-file, and the first, third and fourth of these with promotion to a knight |
 
-North is where the side that moves plays to, and ranks count from its own side. A step along a file is the rank on which it ends, a step along a rank or a diagonal the file on which it ends. A pawn that reaches the last rank by one of its first four steps becomes a queen.
+North is where the side that moves plays to, and ranks count from its own side. A step along a file counts the squares to the north, one along a rank or a diagonal those towards the h-file, and in the opposite direction it is 8 less the number of squares. A pawn that reaches the last rank by one of its first four steps becomes a queen.
 
 When a family begins, the men of each kind take the places of their kind in the order of their squares, a1 first, whatever their colour. A man who comes from a pawn takes the first place of his kind whose man is not on the board. A man for whom no place is left goes without.
+
+A move from `SIDE` is told in the same way, but with the place that its man would have if a family began right there: the second rook of its side by the order of squares has the places 10 and 11, wherever he came from. So a reader finds him without knowing how the line came to this position.
 
 The byte 16 stands for a move that is written out, in `LINW` if the byte is in `LINE` and in `SIDW` if it is in `SIDE`, as from + 64 to + 4096 kind. The kinds are 0 for a plain move, 2 for castling (written as the king's way onto his own rook), 3 for en passant, 4 to 7 for a promotion to a knight, bishop, rook or queen, and 8 for a side that passes. En passant, promotions to a rook or a bishop and all moves of men without a place are written out. The byte 17 stands for a side that passes, as searches do.
 
