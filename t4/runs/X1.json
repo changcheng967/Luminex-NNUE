@@ -1,7 +1,7 @@
 {
-  "like": "X0",
+  "like": "X20",
   "name": "X1",
-  "what": "X0 without the rows for pairs of pawns in contact, which the exact pawns of three neighbouring files hold already",
+  "what": "X20 without the rows for pairs of pawns in contact, which the exact pawns of three neighbouring files hold already",
   "without": [
     "pairs"
   ]

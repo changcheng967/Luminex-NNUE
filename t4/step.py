@@ -17,7 +17,7 @@ import os
 
 import torch
 
-from board import BLOCKS, LANES, ROWS, TILES, Board, Order
+from board import BLOCKS, LANES, OUTS, ROWS, TILES, Board, Order
 from cuda import Module, Timer
 from lists import Lists
 from net import rounded
@@ -70,7 +70,7 @@ class Step:
         self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer)
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
         self.lists.arrange(self.relation.place)
-        self.done, self.fresh, self.behind = 0, True, False
+        self.done, self.fresh, self.behind, self.open = 0, True, False, None
         self.load_net(net)
 
     # ---- weights
@@ -117,6 +117,41 @@ class Step:
             board.second_layer(t.W2, t.draw)
         b = t.bias.double() * 2048.0
         board.bias.copy_(words(((b.abs() + 0.5).floor() * b.sign()).clamp(-32768, 32767).int()).view(TILES, 16))   # halves go away from zero, as net.write() has them
+
+    # ---- fewer lanes
+    def narrow(self, lanes, rec):
+        """Leaves so many lanes to the second layer, see narrow.py, by what they add to its sums over the quiet ones of the positions rec. The relation table's lanes stay. A closed lane keeps its rows,
+        but nothing reads them any more, so an engine's file could do without them"""
+        from narrow import close_lanes
+        t, off, rec, size = self.tail, 0.0, rec[(rec[:, 26] & 6) == 0], 2 * LANES + 1
+        C, M, many = (torch.zeros((B, *k), dtype=torch.float64, device=self.dev) for k in ((size, size), (OUTS, OUTS), (1, 1)))
+        for x in rec.split(self.N):
+            n = len(x)
+            _, o, (gz, *_) = self.forward(x, torch.ones(n, device=self.dev))
+            a = (self.board.roots()[o.view_slot.long()].float() / 255.0).square().view(2, n, LANES)
+            z, white, bucket = self.board.zs[o.view_slot.view(2, n).long()].sum(0)[:, :L2], (x[:, 26] & 1).bool().view(n, 1), (x[:, 27].long() - 1) >> 2
+            a = torch.cat((torch.where(white, a[0], a[1]), torch.where(white, a[1], a[0]), torch.ones((n, 1), device=self.dev)), 1)
+            for b in range(B):
+                at, g = a[bucket == b], n * gz[bucket == b]
+                off = max(off, float((at[:, :-1] @ t.W2[b].T - z[bucket == b]).abs().mean()))
+                C[b] += (at.T @ at).double()
+                M[b] += (g.T @ g).double()
+                many[b] += len(at)
+        if off > 0.02:
+            raise RuntimeError(f"the sums made here are {off:.3f} from the second layer's in the mean")
+        W = torch.cat((torch.cat((t.W2, t.draw[:, None]), 1), torch.cat((t.b2, t.draw_b[:, None]), 1)[:, :, None]), 2).double()
+        W, closed, costs = close_lanes(C / many + 1e-6 * torch.eye(size, device=self.dev), M[:, :L2, :L2], W, LANES - lanes, self.board.shared)
+        t.W2.copy_(W[:, :L2, :-1])
+        t.b2.copy_(W[:, :L2, -1])
+        t.draw.copy_(W[:, L2, :-1])
+        t.draw_b.copy_(W[:, L2, -1])
+        self.close()
+        self.refresh()
+        return closed, costs
+
+    def close(self):
+        """Lanes without any weight in the second layer stay so"""
+        self.open = ((self.tail.W2 != 0).flatten(0, 1).any(0).view(2, LANES).any(0)).float().repeat(2)
 
     # ---- forward
     def lay_out(self, rec):
@@ -248,6 +283,9 @@ class Step:
             for g, b in zip(self.opt.param_groups, self.base):
                 g["lr"] = b * f
             self.opt.step()
+            if self.open is not None:
+                self.tail.W2 *= self.open
+                self.tail.draw *= self.open
             self.refresh()
         self.done = t
         return loss.sum() + loss2.sum()

@@ -37,7 +37,7 @@ alone, under BT4's labels ("bt4") or the values of Leela's own search ("search")
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
-18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "at": STEP} a certain one, which store.forget() has to be told to keep."""
 import argparse
 import glob
@@ -69,7 +69,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men")
+MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes")
 
 
 def usual(rec, value, quick):
@@ -230,12 +230,17 @@ class Job:
         if done:
             path = store.get(self.name, done, STATE, self.path(STATE))
             kept = load_state(self.S, path, self.recipe)
+            if "lanes" in self.run:
+                self.S.close()
             os.remove(path)
             self.first = kept["first"]
             now = self.look()
             if any(abs(now[tag] / kept["last"][tag] - 1) > 1e-6 for tag in now):
                 raise Broken(f"the state does not show the losses it was saved with: {now} and {kept['last']}")
         else:
+            if "lanes" in self.run:
+                closed, costs = self.S.narrow(self.run["lanes"], torch.cat(tuple(self.sets.values())))
+                say(f"{len(closed)} lanes are closed, the first one costs {costs[0]:.3g}, the last one {costs[-1]:.3g}, all {sum(costs):.3g}. In their order: {closed}")
             if "origin" in self.run:
                 self.S.tail.from_one(self.run["origin"])
                 self.S.refresh()

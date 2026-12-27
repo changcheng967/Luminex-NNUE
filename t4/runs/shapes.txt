@@ -1,6 +1,8 @@
-# the shapes that V9 could have, each 50,000 steps from V5's end and read by its held-out losses against X0. Before them F9, which asks in games whether a longer run pays. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
+# the shapes that V9 could have, each 50,000 steps from V5's end and read by its held-out losses against X20. Before them F9, which asks in games whether a longer run pays. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
 X0
 F9
+X20
+X21
 X2
 X9
 X3
