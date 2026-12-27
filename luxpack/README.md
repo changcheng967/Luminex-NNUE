@@ -4,6 +4,8 @@ luxpack is Luminex's file format for chess positions that a teacher has scored, 
 
 A reader needs zstd and nothing else. `luxpack.h` writes and reads the format in C++, `tool.cpp` is a command line tool with a converter to binpack, and `plain.py` is a slow reader in plain Python that shares no code with the header. The checks in `test` hold the two against each other.
 
+Version 2, described here, is final since December 27, 2026. What its files mean does not change any more, and every later luxpack will read them. A change of the layout would get a number of its own.
+
 ## Numbers
 
 Both formats were read by one thread on the same machine up to the same training records of 32 bytes (AMD EPYC 9V74, zstd 1.5.5, December 27, 2026). `test/run.sh speed` repeats it anywhere.
@@ -15,7 +17,16 @@ Both formats were read by one thread on the same machine up to the same training
 | luxpack, light | 2.25 bytes | 19.2 ns | 5.30 bytes | 28.9 ns |
 | luxpack, plain | 4.05 bytes | 17.6 ns | 6.58 bytes | 27.5 ns |
 
-A writer packs each column or leaves it as it is, and every reader reads all of these forms. Packed is the smallest, for disks and networks. Light packs only the columns that shrink by a third or more. It is smaller than a binpack and quicker to read for both kinds of positions. In plain nothing is packed. A binpack is ahead in one case alone, by a few percent, when single positions lie in memory and the packed form is read there.
+An older Intel Xeon at 2.3 GHz needs longer for everything and keeps the order:
+
+| | Leela's games | One move off our own games |
+|---|---|---|
+| binpack | 70.2 ns | 53.6 ns |
+| luxpack, packed | 37.1 ns | 54.1 ns |
+| luxpack, light | 34.9 ns | 48.5 ns |
+| luxpack, plain | 32.5 ns | 45.2 ns |
+
+A writer packs each column or leaves it as it is, and every reader reads all of these forms. Packed is the smallest, for disks and networks. Light packs only the columns that shrink by a third or more. It is smaller than a binpack and quicker to read for both kinds of positions. In plain nothing is packed. A binpack is ahead in one case alone, when single positions lie in memory and the packed form is read there: by one to four percent on these two machines, by 14 on a newer Xeon (6982P). The light form is made for that case and is ahead on all three.
 
 What the teacher said beside the value has no room in a binpack. On a million positions out of our own games a row takes 4.6 bytes with the value, 5.0 with win, draw and loss, and 10.3 with the shares of all legal moves, 25 on average.
 
