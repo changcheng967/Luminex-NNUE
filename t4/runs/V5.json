@@ -1,9 +1,40 @@
 {
-  "like": "V4",
+  "like": "V2",
   "name": "V5",
-  "what": "V4 from the state that W3 has reached by then. Against V2's network, fitted to the engine like that one, it says in games whether W3's steps are worth going on with",
+  "what": "800,000 steps on one cosine from the state that W3 had reached at step 256,942, with 3 percent of the weight on both sides of a mistake. Against V2's network, fitted to the engine like that one, it says in games whether W3's steps are worth going on with",
   "start": {
     "run": "W3",
     "now": true
+  },
+  "steps": 800000,
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    }
   }
 }

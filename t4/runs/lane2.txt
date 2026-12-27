@@ -1,3 +1,4 @@
-# what the second card works through, one run a line: a full run of 5 million steps in two parts. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
+# what the second card works through, one run a line: a full run, 4.2 million steps at a constant rate, 800,000 that cool it down and the fit to the engine. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
 W3
 V4
+Q4

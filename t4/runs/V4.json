@@ -1,7 +1,7 @@
 {
   "like": "V2",
   "name": "V4",
-  "what": "The second part of a full run of 5 million steps: 800,000 on one cosine from W3's end, on repaired labels alone, with 3 percent of the weight on both sides of a mistake: positions after a random move and those behind the best answer to it, whose label is free",
+  "what": "The second part of a full run: 800,000 steps on one cosine from W3's end, on repaired labels alone. V5, the same from an early state, had 1.5 percent of the weight on each side of a mistake, this one 2.25 on twice as many different positions, half of them out of our own games (step). A ninth of the positions from inside a search come from our own engine's (tree)",
   "steps": 800000,
   "start": {
     "run": "W3"
@@ -12,28 +12,38 @@
       "draws": 1
     },
     "sfm": {
-      "rows": 0.0637,
-      "weight": 0.02,
+      "rows": 0.0567,
+      "weight": 0.0178,
       "ring": 20000000,
       "draws": 4
     },
     "sfe": {
-      "rows": 0.0263,
-      "weight": 0.01,
+      "rows": 0.0234,
+      "weight": 0.0089,
       "ring": 20000000,
       "draws": 4
     },
     "rm": {
       "rows": 0.045,
-      "weight": 0.015,
+      "weight": 0.0225,
       "ring": 20000000,
       "draws": 4
     },
     "rr": {
       "rows": 0.045,
-      "weight": 0.015,
+      "weight": 0.0225,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.011,
+      "weight": 0.0033,
       "ring": 10000000,
       "draws": 4
     }
-  }
+  },
+  "more": [
+    "step",
+    "tree"
+  ]
 }

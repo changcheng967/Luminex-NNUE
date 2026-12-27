@@ -1,0 +1,10 @@
+{
+  "like": "W3",
+  "name": "W4",
+  "what": "W3 goes on at the same rate while V4 cools its end down on another card, with other files of older games",
+  "steps": 4000000,
+  "seed": 543,
+  "start": {
+    "run": "W3"
+  }
+}

@@ -1,3 +1,5 @@
-# what the third card works through until the end of December 2026. V5 cools down what the second card's long run has reached at its start, Q5 fits that to the engine
-V5
-Q5
+# what the third card works through until the end of December 2026, one run a line. K1 is the control of the short runs with other draws. W4 goes on from W3's end, V6 and Q6 cool and fit that. A run is over when the store holds NAME-net, so a name leaves this list before that package goes. In between Leela scores positions, see ci/lane3.sh
+K1
+W4
+V6
+Q6
