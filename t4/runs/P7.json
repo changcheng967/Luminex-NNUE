@@ -1,0 +1,15 @@
+{
+  "like": "Q2",
+  "name": "P7",
+  "what": "Q2's small layers taught anew on its own mix: all eight begin as the one for 17 to 20 men and learn from their neighbours' positions as in P5, so that they stay alike and an engine could glide from one to the next",
+  "steps": 40000,
+  "lr": 0.0001,
+  "worst": 3,
+  "start": {
+    "url": "https://gitlab.com/api/v4/projects/luminex-chess%2Fluminex-training/packages/generic/Q2-net/0.0.20000/Q2.nnue",
+    "sha256": "bd6eede26da5fb447c96b29b919338bd8101985715ef818d4a5b9bbcf17b4d6e",
+    "over": 0.93214
+  },
+  "seam": 0.4,
+  "origin": 4
+}

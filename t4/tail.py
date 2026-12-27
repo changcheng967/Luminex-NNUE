@@ -109,6 +109,12 @@ class Tail:
         how = dict(lr=lr, betas=betas, eps=eps, amsgrad=True, fused=True)
         return Muon(groups, (self.W2, self.W3), **how) if muon else torch.optim.AdamW(groups, **how)
 
+    def from_one(self, k):
+        """All readouts begin as this one, so that the same unit stands for the same thing in each, and neighbours stay alike when they learn from positions of each other"""
+        for name in self.NAMES[:-1]:
+            x = getattr(self, name)
+            x.copy_(x[k:k + 1].expand_as(x).clone())
+
     def begin_as(self, other, rest):
         """The small layers of a quick look, which gets the sums of some lanes alone, begin as the whole network's, with the mean of what is missing in the second layer's bias. rest [8, 8]"""
         for k in QUICK:

@@ -34,7 +34,7 @@ nothing, all weights at random ("alike": with the same rows in every block of th
 beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `loud`, for a finishing run: the small layers learn positions in which the side to move can win something at once,
 1 whatever Leela plays there, 2 where her move takes nothing, as in all other runs. The first layer's bias stands still as well, and the held-out sets give just such positions. `muon`: the second and the third layer's weights are moved by Muon, see tail.py. `seam`: this share of the
-positions right where the number of men switches the readout learns in the neighbour, see step.py. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+positions right where the number of men switches the readout learns in the neighbour, see step.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "at": STEP} a certain one, which store.forget() has to be told to keep."""
 import argparse
 import glob
@@ -66,7 +66,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "muon", "seam")
+MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "muon", "seam", "origin")
 
 
 def usual(rec, value, quick):
@@ -228,6 +228,9 @@ class Job:
             if any(abs(now[tag] / kept["last"][tag] - 1) > 1e-6 for tag in now):
                 raise Broken(f"the state does not show the losses it was saved with: {now} and {kept['last']}")
         else:
+            if "origin" in self.run:
+                self.S.tail.from_one(self.run["origin"])
+                self.S.refresh()
             self.first = self.look()
         say(f"{self.name} begins at step {done:,} of {self.steps:,}, the trainer is ready after {time.time() - START:.0f} s, {torch.cuda.memory_allocated() / 1e9:.1f} GB of the card are in use")
 
