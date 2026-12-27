@@ -1,0 +1,11 @@
+{
+  "like": "V5",
+  "name": "F9",
+  "what": "The full run's present state cooled as F4 cooled F3's, 200,000 steps at four times the rate. Both differ in nothing but the length of what lies before, so a match between them says what a longer run is worth in games",
+  "start": {
+    "run": "W3",
+    "now": true
+  },
+  "steps": 200000,
+  "lr": 0.00176
+}
