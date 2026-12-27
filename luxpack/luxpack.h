@@ -809,7 +809,7 @@ inline void put_number(std::string& to, i64 v)   // seven bits a byte, the lowes
 {
     u64 z = u64(v) << 1 ^ u64(v >> 63);
     for (; z > 127; z >>= 7)
-        to += char(z & 127 | 128);
+        to += char((z & 127) | 128);
     to += char(z);
 }
 
@@ -898,7 +898,7 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
             else
                 c[MEN] += char(man);
         }
-        c[STAT] += char(int(r.black) | int(r.still >> 7 & 1) << 1 | int(r.still & 1) << 2 | int(r.still >> 63) << 3 | int(r.still >> 56 & 1) << 4);
+        c[STAT] += char(int(r.black) | (int(r.still >> 7 & 1) << 1) | (int(r.still & 1) << 2) | (int(r.still >> 63) << 3) | (int(r.still >> 56 & 1) << 4));
         c[STAT] += char(r.step ? 1 + (first(r.step) & 7) : 0);
         c[STAT] += char(std::min(r.clock, 255));
         last = 512;
@@ -976,8 +976,8 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
     return body;
 }
 
-// Which columns a reader wants besides the positions and won less lost
-enum : unsigned { WANT_DRAWN = 1, WANT_FLAGS = 2, WANT_LIKES = 4, WANT_ALL = 7 };
+// Which columns a reader wants besides the positions and values
+enum : unsigned { WANT_FLAGS = 1, WANT_LIKES = 2, WANT_ALL = 3 };
 
 class Block {
 public:
@@ -1008,7 +1008,7 @@ public:
                 ++k;
             if (at + c.bytes > n)
                 throw std::runtime_error("luxpack: a block that ends too early");
-            const bool take = k < COLUMNS && (k != WOND || (want & WANT_DRAWN) || true) && (k != FLAG || (want & WANT_FLAGS)) && ((k != LIKE && k != TIES) || (want & WANT_LIKES));
+            const bool take = k < COLUMNS && (k != FLAG || (want & WANT_FLAGS)) && ((k != LIKE && k != TIES) || (want & WANT_LIKES));
             if (take) {   // 64 more bytes may be read behind each
                 room[k].resize(std::max(room[k].size(), size_t(c.size) + 64));
                 if (c.packed) {
@@ -1061,26 +1061,39 @@ public:
     }
 
     // Calls take(planes, all, black, a, flags) for every row: the three bits of the men's kinds and Black, by square, the squares with a man, and the value's step on the half circle for the side to move
-    template <class Take> void quick(Take&& take)
+    template <class Take> void quick(Take&& take) { size[SIDE] ? quick_<true>(take) : quick_<false>(take); }
+
+private:
+    struct Got {   // a row that waits for its value
+        v4 planes;
+        u64 all, side;
+    };
+    static constexpr int WAIT = 128;
+
+    // Whether a move is kept or taken back again, and whether a position is a row, cannot be foretold, so both ways are computed and a mask chooses. Beside: there are moves that are taken back
+    template <bool Beside, class Take> void quick_(Take&& take)
     {
-        const u8 *head = room[HEAD].data(), *const heads = head + size[HEAD], *men = room[MEN].data(), *kept = room[LINE].data(), *const kepts = kept + size[LINE], *beside = room[SIDE].data(),
-                 *const besides = beside + size[SIDE], *free = room[FREE].data(), *const frees = free + size[FREE], *back = room[BACK].data(), *const backs = back + size[BACK];
-        const u8 *const type = room[TYPE].data(), *const high = room[WONH].data(), *const low = room[WOND].data(), *const flag = room[FLAG].data();
-        const bool flags = size[FLAG];
+        const u8 *head = room[HEAD].data(), *const heads = head + size[HEAD], *men = room[MEN].data(), *free = room[FREE].data(), *const frees = free + size[FREE], *back = room[BACK].data(), *const backs = back + size[BACK];
+        const u8* text[2] = {room[LINE].data(), room[SIDE].data()};
+        const u8 *const ends[2] = {text[0] + size[LINE], text[1] + size[SIDE]}, *const type = room[TYPE].data();
+        const u8 *high = room[WONH].data(), *low = room[WOND].data(), *const flag = room[FLAG].data(), *const highs = high + rows;
+        const unsigned flags = size[FLAG] ? 3 : 0;
+        const int differ = steps ? HALF_TURN : 0;
         u32 t = 0, row = 0;
         int last = 512;
-        unsigned last_side = 0;
-        const auto give = [&](v4 planes, u64 all, unsigned side) __attribute__((always_inline)) {
-            if (row == rows) [[unlikely]]
+        u64 last_side = 0;
+        Got* out = got;
+        const auto settle = [&]() __attribute__((always_inline)) {
+            if (out - got > highs - high) [[unlikely]]
                 throw std::runtime_error("luxpack: more rows than there are");
-            int a = high[row] << 2 | (low[row] & 3);
-            if (steps) {
-                a = (a + (side == last_side ? last : HALF_TURN - last)) & 1023;
+            for (const Got* g = got; g != out; ++g, ++row) {
+                const int turned = int((g->side ^ last_side) >> 5) * HALF_TURN;   // 1023 - x is x with all ten bits turned
+                const int a = ((*high++ << 2 | (*low++ & 3)) + ((last ^ turned) & differ)) & 1023;
                 last = a;
-                last_side = side;
+                last_side = g->side;
+                take(g->planes, g->all, g->side != 0, a, unsigned(flag[(row >> 2) & (0u - (flags & 1))] >> 2 * (row & 3)) & flags);
             }
-            take(planes, all, side != 0, a, flags ? flag[row >> 2] >> 2 * (row & 3) & 3 : 0);
-            ++row;
+            out = got;
         };
         for (u32 f = 0; f < families; ++f) {
             const i64 many = get_number(head, heads);
@@ -1088,14 +1101,15 @@ public:
             for (int i = 0; i < 3; ++i)
                 get_number(head, heads);
             ++head;
-            Position r = root(f, men);
-            unsigned side = r.black ? 32 : 0;
+            const Position r = root(f, men);
+            settle();
             last = 512;
-            last_side = side;
-            const unsigned own = type[t >> 2] >> 2 * (t & 3) & 3;
+            last_side = r.black ? 32 : 0;
+            u64 side = last_side, all = r.all;
+            v4 planes = r.planes;
+            *out = {planes, all, side};
+            out += (type[t >> 2] >> 2 * (t & 3) & 3) != 0;
             ++t;
-            if (own)
-                give(r.planes, r.all, side);
             if (!many)
                 continue;
             if (many < 0 || t + u64(many) > u64(families) + nodes)
@@ -1104,8 +1118,6 @@ public:
             size_t at = 0;
             if (branches)
                 before.assign(1, line);
-            v4 planes = r.planes;
-            u64 all = r.all;
             for (const u32 end = t + u32(many); t < end; ++t) {
                 unsigned what = type[t >> 2] >> 2 * (t & 3) & 3;
                 if (what == BACK_FIRST) [[unlikely]] {
@@ -1121,14 +1133,15 @@ public:
                     all = line.p.all;
                     side = line.side;
                 }
-                const u8*& text = what == BESIDE ? beside : kept;
-                if (text == (what == BESIDE ? besides : kepts)) [[unlikely]]
+                const unsigned other = Beside ? what == BESIDE : 0;
+                const u64 keep = u64(other) - 1;   // all bits when the move stays
+                if (text[other] == ends[other]) [[unlikely]]
                     throw std::runtime_error("luxpack: moves are missing");
-                const unsigned c = *text++, place = c >> 3, man = side + PLACE.first[place], from = line.where[man], step = PLACE.step[side >> 5][PLACE.what[place]][from][c & 7], to = step & 63, taken = line.at[to];
+                const unsigned c = *text[other]++, place = c >> 3, man = unsigned(side) + PLACE.first[place], from = line.where[man], step = PLACE.step[side >> 5][PLACE.what[place]][from][c & 7], to = step & 63, taken = line.at[to];
                 if ((step & ODD) | (step >> 7 & taken >> 6)) [[unlikely]] {   // castling, a promotion, en passant, a move that is written out or none at all
                     line.p.planes = planes;
                     line.p.all = all;
-                    line.side = side;
+                    line.side = unsigned(side);
                     Way w;
                     if (c == WRITTEN) {
                         if (frees - free < 2)
@@ -1139,47 +1152,56 @@ public:
                     } else {
                         w = line.read(c);
                     }
-                    if (what == BESIDE) {
-                        Line other = line;
-                        other.make(w);
-                        give(other.p.planes, other.p.all, other.side);
-                        continue;
+                    Line next = line;
+                    next.make(w);
+                    *out = {next.p.planes, next.p.all, next.side};
+                    if (keep) {
+                        line = next;
+                        planes = line.p.planes;
+                        all = line.p.all;
+                        side = line.side;
                     }
-                    line.make(w);
-                    planes = line.p.planes;
-                    all = line.p.all;
-                    side = line.side;
                 } else {
-                    const u64 a = 1ull << from, b = 1ull << to;
-                    const v4 next = planes ^ (plane(man) & four(a | b)) ^ (plane(taken) & four(b));
-                    const u64 then = (all ^ a) | b;
-                    if (what == BESIDE) {
-                        give(next, then, side ^ 32);
-                        continue;
+                    const u64 a = 1ull << from, b = 1ull << to, men_ = (all ^ ((all & ~a) | b));
+                    const v4 change = (plane(man) & four(a | b)) ^ (plane(taken) & four(b));
+                    *out = {planes ^ change, all ^ men_, side ^ 32};
+                    if constexpr (Beside) {
+                        const unsigned k = unsigned(keep);
+                        line.at[from] = u8((NOBODY & k) | (man & ~k));
+                        line.at[to] = u8((man & k) | (taken & ~k));
+                        line.where[taken] = u8((GONE & k) | (to & ~k));
+                        line.where[man] = u8((to & k) | (from & ~k));
+                        planes ^= change & four(keep);
+                        all ^= men_ & keep;
+                        side ^= 32 & keep;
+                    } else {
+                        line.at[from] = NOBODY;
+                        line.at[to] = u8(man);
+                        line.where[taken] = GONE;
+                        line.where[man] = u8(to);
+                        planes ^= change;
+                        all ^= men_;
+                        side ^= 32;
                     }
-                    line.at[from] = NOBODY;
-                    line.at[to] = u8(man);
-                    line.where[taken] = GONE;
-                    line.where[man] = u8(to);
-                    planes = next;
-                    all = then;
-                    side ^= 32;
                 }
-                if (what == KEPT)
-                    give(planes, all, side);
-                if (branches) {
+                out += what != ON_THE_WAY;
+                if (out == got + WAIT) [[unlikely]]
+                    settle();
+                if (branches && keep) {
                     line.p.planes = planes;
                     line.p.all = all;
-                    line.side = side;
+                    line.side = unsigned(side);
                     before.resize(++at);
                     before.push_back(line);
                 }
             }
         }
+        settle();
         if (row != rows)
             throw std::runtime_error("luxpack: fewer rows than there are");
     }
 
+public:
     // Everything as it was packed. The rows' positions with clock, castling and en passant go to `positions` when it is given
     void whole(Pack& out, std::vector<Position>* positions = nullptr)
     {
@@ -1278,6 +1300,7 @@ private:
     std::array<std::vector<u8>, COLUMNS> room;
     u32 size[COLUMNS] = {};
     bool steps = false;
+    alignas(32) Got got[WAIT + 1];
     Line line;
     std::vector<Line> before;
     std::unique_ptr<ZSTD_DCtx, size_t (*)(ZSTD_DCtx*)> z{ZSTD_createDCtx(), ZSTD_freeDCtx};

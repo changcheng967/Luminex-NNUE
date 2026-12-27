@@ -3,11 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"; D=${1:-/tmp/luxdata}; mkdir -p "$D" build
 CXX=${CXX:-g++}; F="-O3 -march=native -std=c++20 -Wall -Wextra"
-$CXX $F board_test.cpp -o build/board_test & $CXX $F pack_test.cpp -o build/pack_test -lzstd & $CXX -O3 -march=native -std=c++20 -pthread bar.cpp -o build/bar -lcurl & $CXX -O2 -march=native -std=c++20 -pthread match.cpp -o build/match -lcurl &
+$CXX $F board_test.cpp -o build/board_test & $CXX $F pack_test.cpp -o build/pack_test -lzstd & $CXX -O3 -march=native -std=c++20 -pthread speed.cpp -o build/speed -lcurl -lzstd & $CXX -O2 -march=native -std=c++20 -pthread match.cpp -o build/match -lcurl &
 if [ ! -s "$D/families.txt" ]; then
     curl -fsSL --retry 3 -A binpack-feed/1 -o "$D/rows.binpack" https://huggingface.co/datasets/changcheng967/luminex-training-data/resolve/main/own-steps/152000.binpack
     curl -fsSL --retry 3 -A binpack-feed/1 -o "$D/games.tar" https://bench.luminexchess.com/api/pgns/152/
 fi
+[ -s "$D/games.binpack" ] || curl -fsSL --retry 3 -A binpack-feed/1 -r 0-50331647 -o "$D/games.binpack" "https://huggingface.co/datasets/xushawn/t91-lgs/resolve/main/binpacks/v6-bt4/test91-2026-10-oct-150gb6p.v6.relabel-BT4-tf13tune-histfix.binpack" || true
 wait
 if [ ! -s "$D/families.txt" ]; then
     python3 part.py "$D/games.tar" 3 0 | build/match "$D/rows.binpack" "$D/families.part" 7000
@@ -15,5 +16,5 @@ if [ ! -s "$D/families.txt" ]; then
 fi
 grep -m1 "model name" /proc/cpuinfo
 build/board_test
-for effort in 19 3; do echo "zstd $effort"; build/pack_test "$D/rows.binpack" "$D/families.txt" 400000 $effort; done
-echo "binpack, one thread, its records made:"; build/bar "$D/rows.binpack"
+build/pack_test "$D/rows.binpack" "$D/families.txt" 400000
+build/speed "$D/rows.binpack" "$D/families.txt" "$D/games.binpack"
