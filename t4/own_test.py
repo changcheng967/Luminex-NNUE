@@ -53,7 +53,7 @@ want_rows = want
 texts = list(score.pgns(test))[:1]
 text = texts[0][:3 << 20]
 text = text[:text.rindex(b"\n[Event ")]
-lib, about, one = score.library(), np.zeros(3, np.int64), np.full(5, 2 ** 32 - 1, np.uint32)
+lib, about, one = score.library(), np.zeros(3, np.int64), np.full(6, 2 ** 32 - 1, np.uint32)
 room = len(text) // 4
 rows, moves, before = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.int16), np.empty(room, np.int16)
 h = lib.own_open(3, one.ctypes.data, 7)
@@ -125,6 +125,12 @@ size = lib.own_roots(other, text, len(text), 0, fens, len(text))
 got = met(other, fens.raw[:size].decode().splitlines())
 check(same(got), "and so do the positions that own_roots() names")
 lib.own_close(other)
+few = lib.own_open(8, np.array([*one[:5], 2 ** 30], np.uint32).ctypes.data, -1)   # a quarter of those with 12 men and fewer
+spare = [np.empty_like(x) for x in (rows, moves, before)]
+k = lib.own_rows(few, text, len(text), 0, *[x.ctypes.data for x in spare], room, about.ctypes.data)
+ends = [int((np.unpackbits(x[:, :8], axis=1).sum(1) < 13).sum()) for x in (rows[:n], spare[0][:k])]
+check(0.2 < ends[1] / ends[0] < 0.3 and abs((k - ends[1]) / (n - ends[0]) - 1) < 0.02, f"a last chance of a quarter leaves {ends[1]:,} of {ends[0]:,} rows with 12 men and fewer, and {k - ends[1]:,} of {n - ends[0]:,} others")
+lib.own_close(few)
 # the same rows as a luxpack file, with values made by dice, read by the reader that shares no line with the writer
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "luxpack"))
 import plain

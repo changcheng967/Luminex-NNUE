@@ -58,8 +58,9 @@ PART = 20 << 20   # bytes of a test's file in a unit
 TESTS = {1055: 36997120, 1014: 125501440, 943: 9195520, 878: 23572480, 742: 24268800, 595: 64860160, 592: 65474560, 594: 28764160, 575: 66007040, 574: 15861760, 573: 19015680,
          569: 41728000, 555: 28272640, 546: 28139520, 543: 27965440, 516: 38809600, 510: 60262400, 490: 28456960}
 HELD = {1060: 3665920}   # no run trains on this test's positions, they go into a package of their own and say what a run has learned of the kind
-CHANCES = (1.0, 0.35, 0.06, 0.33, 1.0)   # that a position is chosen: a rare kind, another one with 13 to 23 men, any other, then that it gives a row with a quiet move made, and that it gives one itself
-STEPS = (0.6, 0.6, 0.6, 1.0, 0.0)
+CHANCES = (1.0, 0.35, 0.06, 0.33, 1.0, 1.0)   # that a position is chosen: a rare kind, another one with 13 to 23 men, any other, then that it gives a row with a quiet move made, and that it gives one
+                                              # itself. The last one comes on top for 12 men and fewer
+STEPS = (0.6, 0.6, 0.6, 1.0, 0.0, 0.35)       # half of our games' positions have 12 men and fewer, a third of those that our searches ask about
 SKIP = 6                            # plies behind the opening that many games share
 
 # tests out of whose games our engine's searches begin and quiet moves are made, in turn one that opened with two moves by chance and one with openings that people play, and the bytes of their files
@@ -277,7 +278,7 @@ class Tree(Own):
         self.program = engine()
         with ThreadPoolExecutor(PLAYERS) as pool:
             for number, test, k, parts in self.units:
-                h, about, roots, t0 = self.open(number, (*ROOT, 0, 0, 0)), np.zeros(3, np.int64), [], time.time()
+                h, about, roots, t0 = self.open(number, (*ROOT, 0, 0, 0, 1)), np.zeros(3, np.int64), [], time.time()
                 for text in pgns(test, k, parts):
                     room = ctypes.create_string_buffer(len(text))
                     size = library().own_roots(h, text, len(text), SKIP, room, len(text))

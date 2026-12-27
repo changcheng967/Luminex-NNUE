@@ -124,7 +124,8 @@ struct Own {
     Seen seen;
     std::unique_ptr<Tale> tale;   // null when no file of our own is wanted
     u64 dice;
-    u32 chance[5];   // of 2 to the 32: that a rare kind is chosen, the middle, any other, then that it gives a row with a quiet move made, and that it gives one itself
+    u32 chance[6];   // of 2 to the 32: that a rare kind is chosen, the middle, any other, then that it gives a row with a quiet move made, and that it gives one itself. The last one
+                     // comes on top for 12 men and fewer: games are full of such positions, our searches ask less about them, and an error costs least there
     i64 games = 0, broken = 0, positions = 0, roots = 0;
 };
 
@@ -160,7 +161,7 @@ void look_at(Own& o, Rows& out, const Board& b)
 {
     ++o.positions;
     const int kind = kinds_of(b);
-    if (roll(o.dice) >= o.chance[kind & ~MIDDLE ? 0 : kind ? 1 : 2] || !calm(b))
+    if (roll(o.dice) >= o.chance[kind & ~MIDDLE ? 0 : kind ? 1 : 2] || (count(b.all) < 13 && roll(o.dice) >= o.chance[5]) || !calm(b))
         return;
     if (roll(o.dice) <= o.chance[4] && give(o, out, b, kind) && o.tale)
         o.tale->row();
@@ -407,7 +408,7 @@ void* own_open(u64 seed, const u32* chance, i64 tale)
         o->tale->source = tale;
     }
     o->dice = mix(seed);
-    std::copy_n(chance, 5, o->chance);
+    std::copy_n(chance, 6, o->chance);
     return o;
 }
 
