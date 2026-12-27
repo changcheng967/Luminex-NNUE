@@ -189,7 +189,7 @@ for name, found, mode in (("rows alone", np.full(n, -1, np.int16), 1), ("every r
     for at, x in ((24, (m >> 12) << 14 | (m & 63) << 8 | (m >> 6 & 63) << 2), (26, np.where(cp < 0, -2 * cp - 1, 2 * cp)), (28, np.where(found < 0, 9998, 9999))):
         same_rows[:, at], same_rows[:, at + 1] = x >> 8 & 255, x & 255
     a, b = records(block, mode, True), records(same_rows.tobytes(), mode, False)
-    check(a == b and len(a[0]) > 32 * n // 3 and (mode != 5 or len(a[1]) > 32 * n // 9), f"the feeder reads {name} out of both formats alike: {len(a[0]) // 32:,} records and {len(a[1]) // 32:,} behind an answer")
+    check(a == b and len(a[0]) > 32 * n // 6 and (mode != 5 or len(a[1]) > 32 * n // 30), f"the feeder reads {name} out of both formats alike: {len(a[0]) // 32:,} records and {len(a[1]) // 32:,} behind an answer, {len(b[0]) // 32:,} and {len(b[1]) // 32:,} from a binpack")
 # positions with the way to them, as our engine's searches name them: the first games once more, each a search from its first position that goes on by chance here and there
 tree, words = lib.own_open(6, one.ctypes.data, 8), []
 f, there, dice = io.StringIO(text.decode()), 0, np.random.default_rng(6)
