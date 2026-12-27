@@ -240,7 +240,7 @@ class Job:
         else:
             if "lanes" in self.run:
                 closed, costs = self.S.narrow(self.run["lanes"], torch.cat(tuple(self.sets.values())))
-                say(f"{len(closed)} lanes are closed, the first one costs {costs[0]:.3g}, the last one {costs[-1]:.3g}, all {sum(costs):.3g}. In their order: {closed}")
+                say(f"{len(closed)} lanes are closed. What the first 32, 64 and so on cost together: " + ", ".join(f"{sum(costs[:k]):.3g}" for k in range(32, len(costs) + 1, 32)) + f". In their order: {closed}")
             if "origin" in self.run:
                 self.S.tail.from_one(self.run["origin"])
                 self.S.refresh()
