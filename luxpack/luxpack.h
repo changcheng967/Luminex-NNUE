@@ -484,7 +484,7 @@ inline Position straight(const Board& b)
     return {v4{way(b.t0), way(b.t1), way(b.t2), way(b.black ? b.own : b.all & ~b.own)}, way(b.all), way(b.still), way(b.step), b.clock, b.black};
 }
 
-// Every man has a place among the 32 of his side as long as he lives. The byte of a move is his place, five bits, and his step, three. A man with more than eight steps has two places in a row, or four:
+// Every man has a place among the 32 of his side. The byte of a move is his place, five bits, and his step, three. A man with more than eight steps has two places in a row, or four:
 //   0, 1               the king: a step north, east, north east, north west, south, west, south west, south east, and castling with the rook on the a-file or the h-file
 //   4 to 7             the queen: along the file, along the rank, along the diagonal that climbs towards the h-file, along the other one
 //   8, 9 and 10, 11    the rooks: along the file, along the rank
@@ -494,7 +494,8 @@ inline Position straight(const Board& b)
 //   24 to 31           the pawns: a step, a double step, a take towards the a-file, one towards the h-file, and the first, third and fourth of these with a knight on the last rank, where they give a queen
 // A step along a line is the number of squares to the north, or along ranks and diagonals towards the h-file, and 8 less the number of squares the other way. North is where the man's side plays to.
 // When a family begins the men of a kind take its places in the order of their squares (a1, b1 to h8),
-// and one who comes from a pawn takes the first that is free. If none is free he goes without: his moves are written out, as are en passant and promotions to a rook or a bishop. That is the byte
+// and one who comes from a pawn takes the first that is free: no man has been there, or no man of this kind and side stands where the last one of this place arrived. If none is free he goes without:
+// his moves are written out, as are en passant and promotions to a rook or a bishop, unless he stands on the square of another man of his kind who has been taken. That is the byte
 // WRITTEN, with from + 64 to + 4096 kind in a column of their own. PASSED is a move that a side does not make.
 // A move beside the line is told in the same way, but with the place that its man would have if a family began where it is made
 enum : unsigned { WRITTEN = 16, PASSED = 17, NOBODY = 64, GONE = 64, ODD = 64, NO_STEP = 255 };
@@ -595,53 +596,37 @@ struct Way {   // a move as White sees the board
     u8 from, to, kind;
 };
 
-// A position that moves are played on, with every man's place
+// A position that moves are played on, with every man's place. What a place holds is the square on which its man arrived last, and he may have been taken since. A move names a man by any place that holds
+// his square, so nobody has to keep a list of who stands where
 struct Line {
     Position p;
-    unsigned side = 0;                 // 32 when Black is to move
-    alignas(64) u8 at[64], where[96];  // the man on a square, NOBODY where none stands, and the square of the man who has a place, or had it when he was taken. 32 is added to Black's places
+    unsigned side = 0;          // 32 when Black is to move
+    alignas(32) u8 where[96];   // by place, 32 more for Black, GONE where no man has been. NOBODY's own may be written to
 
     void begin(const Position& root)
     {
         p = root;
         side = root.black ? 32 : 0;
-        std::memset(at, NOBODY, sizeof at);
         std::memset(where, GONE, sizeof where);
         const u64 a = p.planes[0], b = p.planes[1], c = p.planes[2], kinds[6] = {p.all & ~(a | b | c), a & ~(b | c), b & ~(a | c), a & b & ~c, c & ~(a | b), a & c & ~b};
         for (unsigned black = 0; black < 64; black += 32)
             for (int k = 0; k < 6; ++k) {
                 const u8* h = HOMES[k];
-                for (u64 m = kinds[k] & (black ? p.planes[3] : ~p.planes[3]); m; m &= m - 1) {
-                    const unsigned s = first(m), man = (*h == 255 ? WITHOUT[k] : *h++) + black;
-                    at[s] = u8(man);
-                    where[man] = u8(s);
-                }
+                for (u64 m = kinds[k] & (black ? p.planes[3] : ~p.planes[3]); m && *h != 255; m &= m - 1)
+                    where[black + *h++] = u8(first(m));
             }
     }
 
-    // The first free place of a kind for a new man of the side to move
-    unsigned home(unsigned kind) const
+    // Whether a man of this place's kind and side stands on that square
+    bool stands(unsigned man, unsigned s) const { return (p.all >> s & 1) && _mm256_testz_si256(__m256i(p.planes ^ plane(man)), __m256i(on(s))); }
+
+    // The first place that holds the square of a man of the side to move, NOBODY when he has none
+    unsigned place(unsigned kind, unsigned s) const
     {
         for (const u8* h = HOMES[kind]; *h != 255; ++h)
-            if (const unsigned man = side + *h; where[man] == GONE || at[where[man]] != man)
-                return man;
-        return side + WITHOUT[kind];
-    }
-
-    void lift(unsigned s)
-    {
-        const unsigned man = at[s];
-        p.planes ^= plane(man) & four(1ull << s);
-        p.all &= ~(1ull << s);
-        at[s] = NOBODY;
-    }
-
-    void put(unsigned s, unsigned man)
-    {
-        p.planes ^= plane(man) & four(1ull << s);
-        p.all |= 1ull << s;
-        at[s] = u8(man);
-        where[man] = u8(s);
+            if (where[side + *h] == s)
+                return side + *h;
+        return NOBODY;
     }
 
     // Makes any move, whatever kind it is
@@ -650,38 +635,47 @@ struct Line {
         ++p.clock;
         p.step = 0;
         if (w.kind != PASS) {
-            const unsigned man = at[w.from];
-            if (man == NOBODY || w.from == w.to || w.kind == 1 || w.kind > unsigned(PROMOTE) + unsigned(QUEEN))
+            const u64 to = 1ull << w.to, from = 1ull << w.from;
+            const unsigned kind = unsigned(p.planes[0] >> w.from & 1) | unsigned(p.planes[1] >> w.from & 1) << 1 | unsigned(p.planes[2] >> w.from & 1) << 2;
+            if (kind > KING || !stands(side + WITHOUT[kind], w.from) || w.from == w.to || w.kind == 1 || w.kind > unsigned(PROMOTE) + unsigned(QUEEN))
                 throw std::runtime_error("luxpack: a move that is none");
-            const unsigned kind = PLACE.kind[man & 31];
-            if (kind == PAWN || (at[w.to] != NOBODY && w.kind != CASTLE))
+            unsigned man = place(kind, w.from), now = kind;
+            if (kind == PAWN || ((p.all & to) && w.kind != CASTLE))
                 p.clock = 0;
-            const u64 both = 1ull << w.from | 1ull << w.to;
-            p.still &= ~both;
+            p.still &= ~(from | to);
             if (kind == KING)
                 p.still &= side ? ~(RANK << 56) : ~RANK;
+            u64 gone = from | to, rook = 0;
+            unsigned arrives = w.to;
             if (w.kind == CASTLE) {
-                const unsigned rook = at[w.to], king_to = (w.from & 56) + (w.to > w.from ? 6 : 2), rook_to = (w.from & 56) + (w.to > w.from ? 5 : 3);
-                if (rook == NOBODY)
+                const bool east = w.to > w.from;
+                const unsigned rook_to = (w.from & 56) + (east ? 5 : 3);
+                if (kind != KING || !stands(side + WITHOUT[ROOK], w.to))
                     throw std::runtime_error("luxpack: castling without a rook");
-                lift(w.from);
-                lift(w.to);
-                if (at[king_to] != NOBODY || at[rook_to] != NOBODY)
+                where[place(ROOK, w.to)] = u8(rook_to);
+                arrives = (w.from & 56) + (east ? 6 : 2);
+                rook = 1ull << rook_to;
+                if (p.all & (rook | 1ull << arrives) & ~gone)
                     throw std::runtime_error("luxpack: castling through a man");
-                put(king_to, man);
-                put(rook_to, rook);
-            } else {
-                if (w.kind == PASSANT && at[w.to ^ 8] != NOBODY && at[w.to] == NOBODY && (w.to ^ 8) != w.from)
-                    lift(w.to ^ 8);
-                else if (at[w.to] != NOBODY)
-                    lift(w.to);
-                lift(w.from);
-                put(w.to, w.kind > PROMOTE ? home(w.kind - PROMOTE) : man);
-                if (kind == PAWN && (w.from ^ w.to) == 16) {
-                    const u64 to = 1ull << w.to, pawns = p.all & ~(p.planes[0] | p.planes[1] | p.planes[2]), theirs = side ? pawns & ~p.planes[3] : pawns & p.planes[3];
-                    if (((to & ~FILE_A) >> 1 | (to & ~FILE_H) << 1) & theirs)
-                        p.step = 1ull << ((w.from + w.to) / 2);
-                }
+            } else if (w.kind == PASSANT && !(p.all & to) && (w.to ^ 8) != w.from) {
+                gone |= p.all & 1ull << (w.to ^ 8);
+            }
+            p.planes &= ~four(gone);
+            p.all &= ~gone;
+            if (w.kind > PROMOTE) {
+                now = w.kind - PROMOTE;
+                man = NOBODY;
+                for (const u8* h = HOMES[now]; *h != 255 && man == NOBODY; ++h)
+                    if (where[side + *h] == GONE || !stands(side + *h, where[side + *h]))
+                        man = side + *h;
+            }
+            p.planes |= (plane(side + WITHOUT[now]) & four(1ull << arrives)) | (plane(side + WITHOUT[ROOK]) & four(rook));
+            p.all |= 1ull << arrives | rook;
+            where[man] = u8(arrives);
+            if (kind == PAWN && (w.from ^ w.to) == 16) {
+                const u64 pawns = p.all & ~(p.planes[0] | p.planes[1] | p.planes[2]), theirs = side ? pawns & ~p.planes[3] : pawns & p.planes[3];
+                if (((to & ~FILE_A) >> 1 | (to & ~FILE_H) << 1) & theirs)
+                    p.step = 1ull << ((w.from + w.to) / 2);
             }
         }
         side ^= 32;
@@ -695,7 +689,7 @@ struct Line {
             return {0, 0, PASS};
         const u32 e = PLACE.byte[8 * side + c];
         const unsigned man = e >> 16, from = beside ? nth_square(p.planes, p.all, man) : where[man], t = PLACE.step[(e & 65535) + from], what = PLACE.what[c >> 3];
-        if (t == NO_STEP)
+        if (t == NO_STEP || !stands(man, from))
             throw std::runtime_error("luxpack: a byte that is no move");
         return {u8(from), u8(t & 63), u8(what == 1 ? unsigned(CASTLE) : t & ODD ? unsigned(PROMOTE) + unsigned((c & 7) < 4 ? QUEEN : KNIGHT) : unsigned(PLAIN))};
     }
@@ -705,11 +699,11 @@ struct Line {
     {
         if (w.kind == PASS)
             return PASSED;
-        if (at[w.from] == NOBODY)
+        const unsigned kind = unsigned(p.planes[0] >> w.from & 1) | unsigned(p.planes[1] >> w.from & 1) << 1 | unsigned(p.planes[2] >> w.from & 1) << 2;
+        if (kind > KING || !stands(side + WITHOUT[kind], w.from))
             return WRITTEN;
-        const unsigned kind = PLACE.kind[at[w.from] & 31];
         for (const u8* h = HOMES[kind]; *h != 255; ++h) {
-            if ((beside ? nth_square(p.planes, p.all, *h + side) : at[w.from] == *h + side ? w.from : 64u) != w.from)
+            if ((beside ? nth_square(p.planes, p.all, *h + side) : where[*h + side]) != w.from)
                 continue;
             for (unsigned c = 8u * *h; c < 8u * (*h + PARTS[kind]); ++c) {
                 const unsigned t = PLACE.step[(PLACE.byte[8 * side + c] & 65535) + w.from];
@@ -1507,7 +1501,7 @@ private:
             }
             ++row;
         };
-        u8 *const at = line.at, *const where = line.where;
+        u8* const where = line.where;
         begin_lines();
         for (u32 f = 0; f < families; ++f) {
             const i64 many = get_number(head, heads);
@@ -1542,29 +1536,37 @@ private:
             const u8* const bytes = line_bytes(u64(ply), stay);
             v4 planes = r.planes;
             u64 all = r.all;
-            for (u64 t = 0;; ++t, side ^= 256) {
-                seat[t].planes = planes;
-                seat[t].all = all;
-                if (t == stay)
-                    break;
+            Seat* const seats = seat.data();
+            const auto ply_ = [&](u64 t, const u32* bytes_of) __attribute__((always_inline)) {   // a ply of the side whose bytes these are
+                seats[t].planes = planes;
+                seats[t].all = all;
                 const unsigned c = bytes[t];
-                const u32 e = PLACE.byte[side + c];
+                const u32 e = bytes_of[c];
                 const unsigned man = e >> 16, from = where[man], to = PLACE.step[(e & 65535) + from];
                 if (to & ODD) [[unlikely]] {
+                    const unsigned who = unsigned(bytes_of - PLACE.byte);
                     line.p.planes = planes;
                     line.p.all = all;
-                    line.side = side >> 3;
-                    line.make(kept_.odd(c, side, from));
+                    line.side = who >> 3;
+                    line.make(kept_.odd(c, who, from));
                     planes = line.p.planes;
                     all = line.p.all;
-                    continue;
+                    return;
                 }
                 planes = (planes & ~(on(from) | on(to))) | (plane(man) & on(to));   // whoever stood there is gone
                 all = (all & ~BIT[from]) | BIT[to];
-                at[from] = NOBODY;
-                at[to] = u8(man);
                 where[man] = u8(to);
+            };
+            const u32 *const one = PLACE.byte + side, *const other = PLACE.byte + (side ^ 256);
+            u64 t = 0;
+            for (; t + 2 <= stay; t += 2) {
+                ply_(t, one);
+                ply_(t + 1, other);
             }
+            if (t < stay)
+                ply_(t, one);
+            seats[stay].planes = planes;
+            seats[stay].all = all;
             side = r.black ? 256 : 0;
             const Seat* s = seat.data();
             for (const u8* x = begin; x != end; ++x) {
@@ -1582,11 +1584,9 @@ private:
                 const u32 e = PLACE.byte[side + c];
                 const unsigned man = e >> 16, from = nth_square(s->planes, s->all, man), to = PLACE.step[(e & 65535) + from];
                 if (to & ODD) [[unlikely]] {
-                    Position p;
-                    p.planes = s->planes;
-                    p.all = s->all;
-                    p.black = side;
-                    line.begin(p);
+                    line.p.planes = s->planes;
+                    line.p.all = s->all;
+                    line.side = side >> 3;
                     line.make(beside_.odd(c, side, from));
                     give(line.p.planes, line.p.all, side ^ 256);
                     continue;
@@ -1611,8 +1611,6 @@ private:
                 return n.make(written.odd(c, side, from));
             n.p.planes = (l.p.planes & ~(on(from) | on(to))) | (plane(man) & on(to));
             n.p.all = (l.p.all & ~BIT[from]) | BIT[to];
-            n.at[from & 63] = NOBODY;
-            n.at[to] = u8(man);
             n.where[man] = u8(to);
             n.side = l.side ^ 32;
         };

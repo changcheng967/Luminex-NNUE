@@ -88,7 +88,7 @@ The moves that lead on and the row's own move are taken from `LINE` and stay on 
 
 ### Moves
 
-Every man has a place among the 32 of his side as long as he lives. The byte of a move holds the place in its upper five bits and the step in the lower three. No other man has to be looked at to understand it.
+Every man has a place among the 32 of his side. What a place holds is the square on which its man arrived last, and a reader has to keep nothing else to know who moves. The byte of a move holds the place in its upper five bits and the step in the lower three. No other man has to be looked at to understand it.
 
 | Places | Man | Steps |
 |---|---|---|
@@ -101,7 +101,7 @@ Every man has a place among the 32 of his side as long as he lives. The byte of 
 
 North is where the side that moves plays to, and ranks count from its own side. A step along a file counts the squares to the north, one along a rank or a diagonal those towards the h-file, and in the opposite direction it is 8 less the number of squares. A pawn that reaches the last rank by one of its first four steps becomes a queen.
 
-When a family begins, the men of each kind take the places of their kind in the order of their squares, a1 first, whatever their colour. A man who comes from a pawn takes the first place of his kind whose man is not on the board. A man for whom no place is left goes without.
+When a family begins, the men of each kind take the places of their kind in the order of their squares, a1 first, whatever their colour. When a man is taken his place keeps the square. A man who comes from a pawn takes the first place of his kind that is free: no man has been there, or no man of this kind and side stands on the square that it holds. A man for whom no place is left goes without.
 
 A move from `SIDE` is told in the same way, but with the place that its man would have if a family began right there: the second rook of its side by the order of squares has the places 10 and 11, wherever he came from. So a reader finds him without knowing how the line came to this position.
 

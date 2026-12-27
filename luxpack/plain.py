@@ -66,18 +66,18 @@ class Numbers:
 
 
 class Line:
-    """A position and every man's place"""
+    """A position, and for each side and place the square on which its man arrived last"""
 
     def __init__(self, board):
-        self.board, self.place, self.square = board, {}, {}   # the place of the man on a square, and the square of the man at a place, by side
+        self.board, self.square = board, {}
         for side in chess.COLORS:
             for kind in MEN:
                 for home, s in zip(HOMES[kind], sorted(board.pieces(kind, side))):
-                    self.place[s], self.square[side, home] = home, s
+                    self.square[side, home] = s
 
     def copy(self):
         new = Line.__new__(Line)
-        new.board, new.place, new.square = self.board.copy(stack=False), dict(self.place), dict(self.square)
+        new.board, new.square = self.board.copy(stack=False), dict(self.square)
         return new
 
     def read(self, byte, beside):
@@ -109,30 +109,26 @@ class Line:
         assert 0 <= u < 8 and 0 <= v < 8 and north
         return chess.Move(s, chess.square(u, v if side else 7 - v), promotion)
 
+    def place(self, kind, square):
+        """The first place that holds the square of a man of the side to move"""
+        return next((h for h in HOMES[kind] if self.square.get((self.board.turn, h)) == square), None)
+
     def make(self, move):
-        b, side = self.board, self.board.turn
+        b, side, places = self.board, self.board.turn, []   # places: which ones hold another square now
         if move:
-            taken = move.to_square
-            if b.is_en_passant(move):
-                taken = move.to_square + (-8 if side else 8)
-            castled = b.is_castling(move)
-            if taken in self.place:
-                del self.square[not side, self.place.pop(taken)]
-            place = self.place.pop(move.from_square, None)
-            if move.promotion:
-                if place is not None:
-                    del self.square[side, place]
-                place = next((h for h in HOMES[move.promotion] if (side, h) not in self.square), None)
-            if place is not None:
-                self.place[move.to_square], self.square[side, place] = place, move.to_square
-            if castled:
-                east = move.to_square > move.from_square
-                rook, to = move.from_square + (3 if east else -4), move.from_square + (1 if east else -1)
-                home = self.place.pop(rook, None)
-                if home is not None:
-                    self.place[to], self.square[side, home] = home, to
+            to = move.to_square
+            if b.is_castling(move):
+                east = to > move.from_square
+                places.append((self.place(chess.ROOK, move.from_square + (3 if east else -4)), move.from_square + (1 if east else -1)))
+            places.append((self.place(b.piece_type_at(move.from_square), move.from_square), to))
         b.push(move)
         b.clear_stack()
+        if move and move.promotion:   # the first place that is free: nobody has been there, or nobody of this kind and side stands where its man arrived last
+            man = chess.Piece(move.promotion, side)
+            places = [(next((h for h in HOMES[move.promotion] if self.square.get((side, h), to) == to or b.piece_at(self.square[side, h]) != man), None), to)]
+        for home, square in places:
+            if home is not None:
+                self.square[side, home] = square
 
 
 def order(board):

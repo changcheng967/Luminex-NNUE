@@ -202,14 +202,14 @@ bool way_to(const Board& root, const std::string& words, const Board& b, std::ve
                 if (w.size() < 4)
                     return false;
                 m = {u8(w[0] - 'a' + 8 * (w[1] - '1')), u8(w[2] - 'a' + 8 * (w[3] - '1')), 0};
-                if (m.from > 63 || m.to > 63 || l.at[m.from] >> 5 != l.side >> 5)
+                if (m.from > 63 || m.to > 63 || !(l.p.all >> m.from & 1) || bool(l.p.planes[3] >> m.from & 1) != l.p.black)
                     return false;
-                const unsigned man = luxpack::PLACE.kind[l.at[m.from] & 31];
+                const unsigned man = luxpack::kind_at(luxpack::Board{l.p.planes[0], l.p.planes[1], l.p.planes[2]}, m.from);
                 if (w.size() > 4)
                     m.kind = u8(luxpack::PROMOTE + std::string("pnbrq").find(w[4]));
                 else if (man == luxpack::KING && std::abs(int(m.from) - int(m.to)) == 2)
                     m.kind = luxpack::CASTLE, m.to = u8((m.from & 56) + (m.to > m.from ? 7 : 0));
-                else if (man == luxpack::PAWN && (m.from & 7) != (m.to & 7) && l.at[m.to] == luxpack::NOBODY)
+                else if (man == luxpack::PAWN && (m.from & 7) != (m.to & 7) && !(l.p.all >> m.to & 1))
                     m.kind = luxpack::PASSANT;
             }
             l.make(m);
