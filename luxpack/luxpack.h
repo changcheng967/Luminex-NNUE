@@ -925,8 +925,10 @@ inline std::vector<size_t> cuts_of(const std::string& s, const std::vector<size_
     return cuts;
 }
 
-// The families from f on, as many as make a block, as its body. f, node, row and level move on. effort: zstd's level, 0 for columns as they are
-inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& row, size_t& level, int effort = 19)
+// The families from f on, as many as make a block, as its body. f, node, row and level move on. effort: zstd's level, 0 for columns as they are. worth: a column is packed when it then takes less than this
+// part of its bytes. LIGHT leaves the moves alone, which shrink by a fifth and take most of the time: for files that are read from memory
+constexpr double LIGHT = 2.0 / 3;
+inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& row, size_t& level, int effort = 19, double worth = 1)
 {
     const size_t f0 = f, row0 = row;
     std::string c[COLUMNS], rooms[8], bands[BANDS], parts[PARTS_];
@@ -1109,7 +1111,7 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
                     throw std::runtime_error(std::string("luxpack: ") + ZSTD_getErrorName(left));
         }
         out.resize(to.pos);
-        return out.size() < s.size() ? out : std::string();
+        return double(out.size()) < worth * double(s.size()) ? out : std::string();
     };
     const std::string h[2] = {packed(plain_high, true), packed(c[WONH], true)};
     const bool steps = (h[1].empty() ? c[WONH].size() : h[1].size()) < (h[0].empty() ? plain_high.size() : h[0].size());
@@ -1685,10 +1687,10 @@ public:
     Writer(const Writer&) = delete;
     Writer& operator=(const Writer&) = delete;
 
-    void add(const Pack& k, int effort = 19)
+    void add(const Pack& k, int effort = 19, double worth = 1)
     {
         for (size_t f0 = 0, node = 0, row = 0, level = 0; f0 < k.families.size();) {
-            const std::string body = make_block(k, f0, node, row, level, effort);
+            const std::string body = make_block(k, f0, node, row, level, effort, worth);
             u32 v[4];
             std::memcpy(v, body.data(), 16);
             index.append(reinterpret_cast<const char*>(&at), 8);

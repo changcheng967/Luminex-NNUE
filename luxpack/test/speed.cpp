@@ -52,11 +52,11 @@ static void read_block(Reader& R, luxpack::Block& B, const std::string& body)
     R.raw += B.rows;
 }
 
-static std::vector<std::string> blocks_of(const luxpack::Pack& k, int effort)
+static std::vector<std::string> blocks_of(const luxpack::Pack& k, int effort, double worth = 1)
 {
     std::vector<std::string> out;
     for (size_t f = 0, n = 0, r = 0, l = 0; f < k.families.size();)
-        out.push_back(luxpack::make_block(k, f, n, r, l, effort));
+        out.push_back(luxpack::make_block(k, f, n, r, l, effort, worth));
     return out;
 }
 
@@ -150,14 +150,14 @@ int main(int argc, char** argv)
     for (const Kind& k : {Kind{"one random move off our games", &rows, &beside}, Kind{"Leela's games", &games, &whole}}) {
         const auto [t, raw, kept] = time_([&] { old_(*k.old_); });
         std::printf("%s\n  binpack        %7.3f bytes a position, %5.1f ns to a record, %.1f million a second (%llu read, %llu kept)\n", k.name, double(k.old_->size()) / double(raw), t / double(raw) * 1e9, double(raw) / t / 1e6, (unsigned long long)raw, (unsigned long long)kept);
-        for (const int effort : {0, 19}) {
-            const std::vector<std::string> bodies = blocks_of(*k.pack, effort);
+        for (const auto& [form, effort, worth] : {std::tuple{"plain ", 0, 1.0}, {"light ", 19, luxpack::LIGHT}, {"packed", 19, 1.0}}) {
+            const std::vector<std::string> bodies = blocks_of(*k.pack, effort, worth);
             size_t bytes = 0;
             for (const std::string& s : bodies)
                 bytes += s.size() + 8;
             const auto [u, raw2, kept2] = time_([&] { for (const std::string& s : bodies) { block.n = 0; read_block(*R, B, s); } });
             const auto [v, raw3, kept3] = time_([&] { for (const std::string& s : bodies) B.open(reinterpret_cast<const u8*>(s.data()), s.size(), luxpack::WANT_FLAGS); });
-            std::printf("  luxpack %s %6.3f bytes a position, %5.1f ns to a record, %.1f million a second (%llu read, %llu kept), %.1f ns of it unpacking\n", effort ? "packed" : "plain ", double(bytes) / double(raw2), u / double(raw2) * 1e9, double(raw2) / u / 1e6, (unsigned long long)raw2, (unsigned long long)kept2, v / double(raw2) * 1e9);
+            std::printf("  luxpack %s %6.3f bytes a position, %5.1f ns to a record, %.1f million a second (%llu read, %llu kept), %.1f ns of it unpacking\n", form, double(bytes) / double(raw2), u / double(raw2) * 1e9, double(raw2) / u / 1e6, (unsigned long long)raw2, (unsigned long long)kept2, v / double(raw2) * 1e9);
             u32 n; std::memcpy(&n, bodies[0].data() + 20, 4);
             for (u32 i = 0; i < n; ++i) { luxpack::Column c; std::memcpy(&c, bodies[0].data() + 24 + 16 * i, 16); u32 first_rows; std::memcpy(&first_rows, bodies[0].data() + 8, 4); std::printf("   %.4s %.3f/%.3f", c.name, double(c.bytes) / first_rows, double(c.size) / first_rows); }
             std::printf("\n");
