@@ -1,0 +1,20 @@
+name: luxpack
+
+on:
+  push:
+    branches: [ luxpack ]
+    paths: [ "luxpack/**", ".github/workflows/luxpack.yml" ]
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/cache@v4
+      with:
+        path: /tmp/luxdata
+        key: luxdata-152-1
+    - name: Build and check
+      run: |
+        sudo apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null; }
+        bash luxpack/test/run.sh /tmp/luxdata
