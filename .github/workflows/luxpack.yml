@@ -17,6 +17,7 @@ jobs:
         - { os: ubuntu-24.04, what: score }
     name: ${{ matrix.what }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
     steps:
     - uses: actions/checkout@v5
     - uses: actions/cache@v4
@@ -31,4 +32,4 @@ jobs:
         [ ${{ matrix.what }} = speed ] || python3 -m pip install -q numpy chess zstandard 2>/dev/null || python3 -m pip install -q --break-system-packages numpy chess zstandard
         [ ${{ matrix.what }} = score ] || exec bash luxpack/test/run.sh ${{ matrix.what }} /tmp/luxdata
         python3 -m pip install -q --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu
-        cd t4 && python3 -c "import score; score.library()" && { python3 score_test.py & python3 score_test.py late & wait -n && wait -n; }
+        cd t4 && python3 score_test.py && python3 score_test.py late

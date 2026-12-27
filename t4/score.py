@@ -317,8 +317,8 @@ def finished(rows, moves, q, best, answer):
 def told(name, number, parts):
     """What a luxpack file says of itself"""
     return json.dumps({
-        "format": "luxpack, https://github.com/changcheng967/Luminex-NNUE/tree/main/luxpack",
-        "made by": "Luminex, https://github.com/changcheng967/Luminex, t4/score.py",
+        "format": "luxpack, see https://github.com/changcheng967/Luminex-NNUE",
+        "made by": "Luminex, https://github.com/changcheng967/Luminex, score.py",
         "teacher": "one look of BT4-1024x15x32h-swa-6147500, a network of the Leela Chess Zero project, in 16-bit floating point, the position alone without the moves before it",
         "licence": "ODbL 1.0, as the teacher's network and data",
         "rows": {"1": "a position of the game, quiet: no check, and nothing to win by one capture or promotion", "2": "quiet, behind one quiet move made by chance off the game",
