@@ -194,7 +194,12 @@ def families(body):
     rows, many, moves, c, how = columns(body)
     head, more, ties = Numbers(c["HEAD"]), Numbers(c.get("MORE", b"")), iter(c.get("TIES", b""))
     written = {name: iter(struct.iter_unpack("<H", c.get(name, b""))) for name in ("LINW", "SIDW")}
-    run, beside, like = iter(c.get("RUNS", b"")), iter(c.get("SIDE", b"")), 0
+    run, beside = iter(c.get("RUNS", b"")), iter(c.get("SIDE", b""))
+    level, at = [], 0   # for each part of the levels the place of the next one, counted in halves of a byte
+    for size, in struct.iter_unpack("<I", c.get("PART", b"")):
+        level.append(2 * at)
+        at += size
+    assert at == len(c.get("LIKE", b""))
     kept, at = [], 0   # the moves of the lines, a band for sixteen plies, the last one for all later ones
     for size, in struct.iter_unpack("<I", c.get("BAND", b"")):
         kept.append(iter(c["LINE"][at:at + size]))
@@ -203,21 +208,32 @@ def families(body):
     row = source = number = men = 0
 
     def said(line):
-        nonlocal row, like, last, seen
+        nonlocal row, last, seen, share
         board = line.board
-        a = c["WONH"][row] << 2 | c["WOND"][row] & 3
+        a = c["WONH"][row] << 2 | c["WONL"][row // 4] >> 2 * (row % 4) & 3
         if how["WONH"]:   # the difference to what was foretold: the last row's value, seen from this side
             a = a + (last if board.turn == seen else 1023 - last) & 1023
         last, seen = a, board.turn
-        e = c["WOND"][row] >> 2
+        e, room = 0, min(a, 1023 - a) >> 3
+        if "DRAW" in c:   # the difference to the last row's share of the room
+            e = (share[0] * room + share[1] // 2) // share[1] + c["DRAW"][row] & 63
+            share = (e, room) if room else (3, 4)
         r = {"board": board.copy(stack=False), "a": a, "e": e, "value": value(a), "drawn": drawn(e, a)}
         if "FLAG" in c:
             r["flags"] = c["FLAG"][row // 4] >> 2 * (row % 4) & 3
         if "LIKE" in c:
             legal = order(board)
             n = len(legal)
-            levels = [c["LIKE"][like + i // 2] >> 4 * (i & 1) & 15 for i in range(n)]
-            like += (n + 1) // 2
+            levels, lifted = [], board.copy(stack=False)
+            lifted.remove_piece_at(board.king(board.turn))
+            for m in legal:
+                to = m.to_square if not board.is_castling(m) else m.to_square + (1 if m.to_square > m.from_square else -2)
+                by = lifted.attackers(not board.turn, to)
+                what = 1 if board.color_at(to) == (not board.turn) else 2 if by & board.pieces(chess.PAWN, not board.turn) else 3 if by else 0
+                best = max(levels, default=0)
+                part = 8 * what + next(i for i, top in enumerate((0, 1, 2, 3, 5, 7, 10, 15)) if best <= top)
+                levels.append(c["LIKE"][level[part] // 2] >> 4 * (level[part] % 2) & 15)
+                level[part] += 1
             most = [i for i in range(n) if levels[i] == max(levels)]
             r.update(moves=legal, levels=levels, shares=shares(levels), best=legal[most[next(ties) if len(most) > 1 else 0]])
         row += 1
@@ -230,7 +246,7 @@ def families(body):
         about = {"source": source, "number": number, "ply": head.number(), "result": head.byte(), "kept": kinds & 7, "beside": kinds >> 3 & 7, "rows": []}
         board, men = root(c, f, many, men)
         line = [Line(board)]
-        last, seen = 512, board.turn
+        last, seen, share = 512, board.turn, (3, 4)
         if kinds >> 7:
             about["rows"].append({"kind": about["kept"], "depth": 0, **said(line[0])})
         for _ in range(count):

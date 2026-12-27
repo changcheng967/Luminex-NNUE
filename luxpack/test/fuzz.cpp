@@ -16,7 +16,7 @@ int main(int argc, char** argv)
         for (int n = 1 + int(dice() % 4); n; --n) x[4 + dice() % (x.size() - 4)] = char(dice());
         const u32 s = crc32(x.data() + 4, x.size() - 4); std::memcpy(x.data(), &s, 4);
         for (const bool quick : {true, false}) {
-            try { Block z; z.open(reinterpret_cast<const u8*>(x.data()), x.size()); if (quick) z.quick([&](v4 p, u64 all, bool, int v, unsigned) { sum += p[0] ^ all ^ u64(v); }); else { Pack y; z.whole(y); sum += y.said.size(); } ++read; }
+            try { Block z; z.open(reinterpret_cast<const u8*>(x.data()), x.size()); if (quick) z.quick([&](v4 p, u64 all, bool, int v, unsigned, int e) { sum += p[0] ^ all ^ u64(v) ^ u64(e); }); else { Pack y; z.whole(y); sum += y.said.size(); } ++read; }
             catch (const std::exception&) { ++refused; }
         }
     }

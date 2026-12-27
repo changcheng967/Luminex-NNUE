@@ -53,8 +53,11 @@ A block begins with five u32: the version (2), the rows, the families, the moves
 | `LINE` | a byte for each move that is kept, sixteen plies after the other |
 | `SIDE` | a byte for each move that is taken back at once |
 | `LINW`, `SIDW` | two bytes for each move of `LINE` and of `SIDE` that is written out |
-| `WONH`, `WOND` | a byte each for every row: won less lost, and drawn |
-| `FLAG` | two bits for every row |
+| `WONH` | a byte for every row: won less lost, the upper eight bits |
+| `WONL` | its lower two bits, those of the first row in the lowest bits of a byte |
+| `DRAW` | a byte for every row: drawn. It is missing when the teacher has not said how likely a draw is |
+| `FLAG` | two bits for every row, in the same way |
+| `PART` | the number of bytes that `LIKE` has in each of its 32 parts, a u32 each |
 | `LIKE` | how much the teacher likes each legal move, four bits each |
 | `TIES` | a byte for each row in which several moves are liked most |
 
@@ -108,13 +111,15 @@ The byte 16 stands for a move that is written out, in `LINW` if the byte is in `
 
 All values are meant for the side to move.
 
-Won less lost, q, is a step a from 0 to 1023: `q = -cos(pi a / 1023)`. The other side sees `1023 - a`. `WONH` holds the upper eight bits and `WOND` the lower two. When the byte that says how these two columns are meant is 1, they hold the difference to the row before in the same family instead, modulo 1024. If the other side was to move there, its a counts as `1023 - a`, and before the first row a counts as 512 for the side that begins.
+Won less lost, q, is a step a from 0 to 1023: `q = -cos(pi a / 1023)`. The other side sees `1023 - a`. `WONH` holds the upper eight bits and `WONL` the lower two. When the byte that says how these two columns are meant is 1, they hold the difference to the row before in the same family instead, modulo 1024. If the other side was to move there, its a counts as `1023 - a`, and before the first row a counts as 512 for the side that begins.
 
-The upper six bits of `WOND` are the drawn part e. With `m = min(a, 1023 - a) / 8`, rounded down, it is `drawn = (1 - |q|) sin^2(pi e / (2 m))`, and 0 when m is 0.
+Drawn is a step e from 0 to m, where `m = min(a, 1023 - a) / 8`, rounded down, is the room that q leaves: `drawn = (1 - |q|) sin^2(pi e / (2 m))`, and 0 when m is 0. How much of the room is drawn changes slowly in a game, so `DRAW` holds the difference to the same share of the room as in the row before of the same family: with e' and m' of that row it is `e - (e' m + m' / 2) / m'` modulo 64, each division rounded down. Before a family's first row, and behind a row whose m was 0, e' counts as 3 and m' as 4.
 
-`FLAG` has two bits for each row, the lowest of a byte first. The lower one is set when the teacher's best move takes a man or promotes a pawn, the upper one when the side to move is in check. So a trainer that wants quiet positions does not have to look for them.
+Of the two bits in `FLAG` the lower one is set when the teacher's best move takes a man or promotes a pawn, the upper one when the side to move is in check. So a trainer that wants quiet positions does not have to look for them.
 
-`LIKE` has a level from 0 to 15 for every legal move of a row, two in a byte, the lower half first. A row begins a new byte. If p is the share of trust that the teacher gives to a move and p0 the least share of the position, the level is `15 (sqrt(p) - sqrt(p0))`, rounded. Since all shares add up to one, p0 follows from the levels. With n moves, s the sum of level / 15 and t the sum of its squares, `sqrt(p0) = (sqrt(s^2 - n (t - 1)) - s) / n`. When several moves share the highest level, `TIES` tells how many of these stand before her best one.
+`LIKE` has a level from 0 to 15 for every legal move of a row. If p is the share of trust that the teacher gives to a move and p0 the least share of the position, the level is `15 (sqrt(p) - sqrt(p0))`, rounded. Since all shares add up to one, p0 follows from the levels. With n moves, s the sum of level / 15 and t the sum of its squares, `sqrt(p0) = (sqrt(s^2 - n (t - 1)) - s) / n`. When several moves share the highest level, `TIES` tells how many of these stand before her best one.
+
+The levels of a block lie in 32 parts, one part after the other, two levels in a byte, the lower half first. Each part begins a new byte. A row's levels are taken one by one in the order of the moves, each from the part with the number 8 w + t. w is 1 when a man of the other side stands where the move arrives, else 2 when a pawn of that side attacks this square, else 3 when another man of that side attacks it, else 0. Attacks count as if the king of the side to move were not on the board, and castling arrives on the rook's square. t depends on the best level among the moves before in the same row: 0 for 0, 1 for 1, 2 for 2, 3 for 3, 4 for 4 and 5, 5 for 6 and 7, 6 for 8 to 10 and 7 for 11 and more. In this way levels that are alike lie together, and a move is told by what a reader knows of it anyway.
 
 The legal moves are counted in this order, by the square of arrival within each group. Squares and directions are meant as the side to move sees the board.
 

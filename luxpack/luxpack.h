@@ -305,6 +305,16 @@ struct Legal {
                 take(seldom(i - common));
     }
 
+    // Calls take(square) with the square of arrival of each move in their order. Castling arrives on the rook's square
+    template <class Take> void arrivals(Take&& take) const
+    {
+        for (int g = 0; g < GROUPS; ++g)
+            for (u64 m = set[g]; m; m &= m - 1)
+                take(first(m));
+        for (int i = common; i < n; ++i)
+            take(unsigned(seldom(i - common).to));
+    }
+
     Move seldom(int i) const
     {
         for (const int side : {1, 2})
@@ -754,6 +764,22 @@ inline void shares_of(const u8* level, int n, float* share)
 
 // ---------------------------------------------------------------- families and blocks
 
+// The levels of a block lie in 32 parts, by what a reader knows of a move before its level: whether a man of the other side stands where it arrives (1), else whether a pawn of that side attacks the square
+// (2) or another man does when our king is off the board (3), or nobody (0), and the best level of the row's moves before it: 0, 1, 2, 3, 4 and 5, 6 and 7, 8 to 10, 11 and more
+constexpr int PARTS_ = 32;
+LUX_FN unsigned part_of(const Board& b, const Legal& m, unsigned to, unsigned best)
+{
+    const unsigned what = (b.all ^ b.own) >> to & 1 ? 1 : m.stung >> to & 1 ? 2 : m.hit >> to & 1 ? 3 : 0;
+    return what * 8 + (best < 4 ? best : best < 8 ? 2 + best / 2 : best < 11 ? 6 : 7);
+}
+
+// What a row's drawn part is foretold to be: the same share of its room as in the row before of the same family, and three quarters before the first row and behind a row that had no room
+struct Share {
+    int e = 3, m = 4;
+    int of(int room) const { return (e * room + m / 2) / m; }
+    void saw(int drawn, int room) { *this = room ? Share{drawn, room} : Share{}; }
+};
+
 enum : u8 { ON_THE_WAY, KEPT, BESIDE };   // a position that only leads on, a row from which the line goes on, and a row whose move is taken back at once
 enum : u8 { LOUD = 1, CHECKED = 2 };                  // the teacher's best move takes a man or promotes a pawn, and the side to move is in check
 
@@ -789,14 +815,14 @@ struct Pack {   // families, their nodes one family after the other, and what wa
 struct Column {
     char name[4];
     u8 packed;      // 0: as it is, 1: by zstd
-    u8 how;         // WONH and WOND: 1 when they hold the difference to the row before
+    u8 how;         // WONH and WONL: 1 when they hold the difference to the row before
     u16 spare;
     u32 bytes, size;   // in the file, and unpacked
 };
 static_assert(sizeof(Column) == 16);
 
-enum : int { HEAD, ROOT, MEN, STAT, RUNS, MORE, BAND, LINE, SIDE, LINW, SIDW, WONH, WOND, FLAG, LIKE, TIES, COLUMNS };
-constexpr char NAMES[COLUMNS][5] = {"HEAD", "ROOT", "MEN ", "STAT", "RUNS", "MORE", "BAND", "LINE", "SIDE", "LINW", "SIDW", "WONH", "WOND", "FLAG", "LIKE", "TIES"};
+enum : int { HEAD, ROOT, MEN, STAT, RUNS, MORE, BAND, LINE, SIDE, LINW, SIDW, WONH, WONL, DRAW, FLAG, PART, LIKE, TIES, COLUMNS };
+constexpr char NAMES[COLUMNS][5] = {"HEAD", "ROOT", "MEN ", "STAT", "RUNS", "MORE", "BAND", "LINE", "SIDE", "LINW", "SIDW", "WONH", "WONL", "DRAW", "FLAG", "PART", "LIKE", "TIES"};
 constexpr int LONG = 63;   // so many moves before a row, or more, are told in the column MORE
 constexpr u32 VERSION = 2;
 constexpr int BANDS = 64;   // the moves of the lines stand in bands of sixteen plies, all later ones in the last
@@ -909,36 +935,54 @@ inline std::vector<size_t> cuts_of(const std::string& s, const std::vector<size_
 inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& row, size_t& level, int effort = 19)
 {
     const size_t f0 = f, row0 = row;
-    std::string c[COLUMNS], rooms[8], bands[BANDS];
+    std::string c[COLUMNS], rooms[8], bands[BANDS], parts[PARTS_];
+    bool half[PARTS_] = {}, draws = false;
+    Share share;
     u32 rows = 0;
     i64 source = 0, number = 0;
     std::vector<Line> line(1);
     std::string plain_high, plain_low;
     int last = 512;
     unsigned last_side = 0;
-    const auto put_row = [&](unsigned side) {
+    const auto put_row = [&](const Line& at) {
         const Said& s = k.said.at(row++);
-        if (s.won > HALF_TURN || s.drawn > drawn_steps(s.won))
+        const int room = drawn_steps(s.won), two = 2 * (rows % 4);
+        if (s.won > HALF_TURN || s.drawn > room)
             throw std::runtime_error("luxpack: a value outside of its steps");
-        const int seen = (s.won - (side == last_side ? last : HALF_TURN - last)) & 1023;
+        const int seen = (s.won - (at.side == last_side ? last : HALF_TURN - last)) & 1023;
+        if (!two)
+            for (std::string* x : {&c[WONL], &plain_low, &c[FLAG]})
+                *x += char(0);
         c[WONH] += char(seen >> 2);
-        c[WOND] += char((seen & 3) | s.drawn << 2);
+        c[WONL].back() = char(u8(c[WONL].back()) | (seen & 3) << two);
         plain_high += char(s.won >> 2);
-        plain_low += char((s.won & 3) | s.drawn << 2);
+        plain_low.back() = char(u8(plain_low.back()) | (s.won & 3) << two);
+        c[FLAG].back() = char(u8(c[FLAG].back()) | s.flags << two);
+        c[DRAW] += char((s.drawn - share.of(room)) & 63);
+        share.saw(s.drawn, room);
+        draws |= s.drawn;
         last = s.won;
-        last_side = side;
-        if (rows % 4 == 0)
-            c[FLAG] += char(0);
-        c[FLAG].back() = char(u8(c[FLAG].back()) | s.flags << 2 * (rows % 4));
+        last_side = at.side;
         ++rows;
         if (s.moves) {
             const u8* l = &k.levels.at(level);
             level += s.moves;
-            if (level > k.levels.size())
-                throw std::runtime_error("luxpack: levels are missing");
-            for (int i = 0; i < s.moves; i += 2)
-                c[LIKE] += char(l[i] | (i + 1 < s.moves ? l[i + 1] << 4 : 0));
-            const u8 top = *std::max_element(l, l + s.moves);
+            const Board b = turned(at.p);
+            const Legal legal(b);
+            if (level > k.levels.size() || legal.n != s.moves)
+                throw std::runtime_error("luxpack: not a level for each legal move");
+            unsigned best = 0;
+            const u8* x = l;
+            legal.arrivals([&](unsigned to) {
+                const unsigned i = part_of(b, legal, to, best);
+                if (half[i])
+                    parts[i].back() = char(u8(parts[i].back()) | *x << 4);
+                else
+                    parts[i] += char(*x);
+                half[i] = !half[i];
+                best = std::max(best, unsigned(*x++));
+            });
+            const u8 top = u8(best);
             if (std::count(l, l + s.moves, top) > 1) {
                 if (s.best >= s.moves || l[s.best] != top)
                     throw std::runtime_error("luxpack: the best move is not among the most liked");
@@ -981,11 +1025,12 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
         c[STAT] += char(std::min(r.clock, 255));
         last = 512;
         last_side = r.black ? 32 : 0;
-        if (a.row)
-            put_row(last_side);
+        share = {};
         size_t at = 0, waits = 0, back = 0;   // moves on the way that no row has told yet, and moves to take back before them
-        if (runs)
+        if (runs || a.row)
             line[0].begin(r);
+        if (a.row)
+            put_row(line[0]);
         for (u32 i = 0; i < a.nodes; ++i, ++node) {
             if (!runs)
                 continue;   // what follows the last row leads nowhere
@@ -1017,7 +1062,7 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
                     put_number(c[MORE], i64(waits) - LONG);
                 waits = back = 0;
                 --runs;
-                put_row(line[at + 1].side);
+                put_row(line[at + 1]);
             }
             if (x.type != BESIDE)
                 ++at;
@@ -1038,6 +1083,18 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
             const u32 n = u32(bands[i].size());
             c[BAND].insert(0, reinterpret_cast<const char*>(&n), 4);
         }
+    std::vector<size_t> likes;
+    for (const std::string& x : parts) {
+        const u32 n = u32(x.size());
+        c[PART].append(reinterpret_cast<const char*>(&n), 4);
+        c[LIKE] += x;
+        if (n)
+            likes.push_back(c[LIKE].size());
+    }
+    if (c[LIKE].empty())
+        c[PART].clear();
+    if (!draws)
+        c[DRAW].clear();
     // each column packed, if that makes it smaller. The values once as they are and once as differences. Matches of three and four bytes save next to nothing in moves and values and cost a reader time
     const std::unique_ptr<ZSTD_CCtx, size_t (*)(ZSTD_CCtx*)> z(ZSTD_createCCtx(), ZSTD_freeCCtx);
     const auto packed = [&](const std::string& s, bool noise = false, const std::vector<size_t>& cuts = {}) {
@@ -1063,7 +1120,7 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
     const std::string h[2] = {packed(plain_high, true), packed(c[WONH], true)};
     const bool steps = (h[1].empty() ? c[WONH].size() : h[1].size()) < (h[0].empty() ? plain_high.size() : h[0].size());
     if (!steps)
-        c[WONH] = plain_high, c[WOND] = plain_low;
+        c[WONH] = plain_high, c[WONL] = plain_low;
     std::string body(4, 0), data;
     const u32 numbers[4] = {VERSION, rows, u32(f - f0), u32(c[LINE].size() + c[SIDE].size())};
     u32 columns = 0;
@@ -1071,8 +1128,8 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
     for (int i = 0; i < COLUMNS; ++i) {
         if (c[i].empty())
             continue;
-        const std::string p = i == WONH ? h[steps] : i == LINE ? packed(c[i], true, cuts_of(c[i], ends)) : packed(c[i], i == SIDE);
-        Column col{{NAMES[i][0], NAMES[i][1], NAMES[i][2], NAMES[i][3]}, u8(!p.empty()), u8((i == WONH || i == WOND) && steps), 0, u32(p.empty() ? c[i].size() : p.size()), u32(c[i].size())};
+        const std::string p = i == WONH ? h[steps] : i == LINE ? packed(c[i], true, cuts_of(c[i], ends)) : i == LIKE ? packed(c[i], true, cuts_of(c[i], likes)) : packed(c[i], i == SIDE);
+        Column col{{NAMES[i][0], NAMES[i][1], NAMES[i][2], NAMES[i][3]}, u8(!p.empty()), u8((i == WONH || i == WONL) && steps), 0, u32(p.empty() ? c[i].size() : p.size()), u32(c[i].size())};
         list.append(reinterpret_cast<const char*>(&col), sizeof col);
         data += p.empty() ? c[i] : p;
         ++columns;
@@ -1086,7 +1143,7 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
 }
 
 // Which columns a reader wants besides the positions and values
-enum : unsigned { WANT_FLAGS = 1, WANT_LIKES = 2, WANT_ALL = 3 };
+enum : unsigned { WANT_FLAGS = 1, WANT_LIKES = 2, WANT_DRAWN = 4, WANT_ALL = 7 };
 
 class Block {
 public:
@@ -1123,7 +1180,7 @@ public:
                 ++k;
             if (at + c.bytes > n)
                 throw std::runtime_error("luxpack: a block that ends too early");
-            const bool take = k < COLUMNS && (k != FLAG || (want & WANT_FLAGS)) && ((k != LIKE && k != TIES) || (want & WANT_LIKES));
+            const bool take = k < COLUMNS && (k != FLAG || (want & WANT_FLAGS)) && (k != DRAW || (want & WANT_DRAWN)) && ((k != PART && k != LIKE && k != TIES) || (want & WANT_LIKES));
             if (take) {   // 64 more bytes may be read behind each
                 if (c.packed || at + c.bytes + 64 > n) {
                     room[k].resize(std::max(room[k].size(), size_t(c.size) + 64));
@@ -1147,8 +1204,9 @@ public:
             }
             at += c.bytes;
         }
-        if (size[ROOT] != 8 * size_t(families) || size[STAT] != 3 * size_t(families) || size[RUNS] > rows || size[WONH] != rows || size[WOND] != rows
-            || size[LINE] + size[SIDE] != moves || (size[FLAG] && size[FLAG] != (size_t(rows) + 3) / 4) || size[BAND] > 4 * size_t(BANDS) || size[BAND] % 4)
+        if (size[ROOT] != 8 * size_t(families) || size[STAT] != 3 * size_t(families) || size[RUNS] > rows || size[WONH] != rows || size[WONL] != (size_t(rows) + 3) / 4 || (size[DRAW] && size[DRAW] != rows)
+            || size[LINE] + size[SIDE] != moves || (size[FLAG] && size[FLAG] != (size_t(rows) + 3) / 4) || size[BAND] > 4 * size_t(BANDS) || size[BAND] % 4
+            || size[PART] != (size[LIKE] ? 4 * size_t(PARTS_) : 0))
             throw std::runtime_error("luxpack: columns that do not fit together");
         u64 to = 0;
         for (size_t i = 0; i < size_t(BANDS); ++i) {
@@ -1159,7 +1217,13 @@ public:
             to += b;
         }
         starts[BANDS] = col[LINE] + size[LINE];
-        if (to != size[LINE])
+        u64 likes = 0;
+        for (size_t i = 0; i < size[PART] / 4; ++i) {
+            u32 b;
+            std::memcpy(&b, col[PART] + 4 * i, 4);
+            likes += b;
+        }
+        if (to != size[LINE] || likes != size[LIKE])
             throw std::runtime_error("luxpack: columns that do not fit together");
     }
 
@@ -1194,6 +1258,7 @@ public:
     }
 
     // Calls take(planes, all, black, a, flags) for every row: the three bits of the men's kinds and Black, by square, the squares with a man, and the value's step on the half circle for the side to move.
+    // A take that has room for one argument more gets the drawn part's step too, if WANT_DRAWN has been said and the teacher knows it, else 0.
     // A processor loses its time where it has to guess, and nobody can guess when a row comes. So a family's line is played in one go, and all that is kept of it are the positions and where the men stood
     // who make a move beside it. The rows are taken from these afterwards
     template <class Take> void quick(Take&& take) { size[SIDE] ? quick_<true>(take) : quick_<false>(take); }
@@ -1212,7 +1277,15 @@ public:
             i64 number() { return get_number(p, end); }
         };
         const auto cursor = [&](int k) { return Cursor{col[k], col[k] + size[k]}; };
-        Cursor head = cursor(HEAD), run = cursor(RUNS), more = cursor(MORE), beside = cursor(SIDE), line_written = cursor(LINW), side_written = cursor(SIDW), high = cursor(WONH), low = cursor(WOND), like = cursor(LIKE), ties = cursor(TIES);
+        Cursor head = cursor(HEAD), run = cursor(RUNS), more = cursor(MORE), beside = cursor(SIDE), line_written = cursor(LINW), side_written = cursor(SIDW), high = cursor(WONH), draw = cursor(DRAW), ties = cursor(TIES);
+        std::array<u64, PARTS_> level{}, stop{};   // of each part of the levels: how many are read, and how many there can be
+        for (size_t i = 0, begin = 0; i < size[PART] / 4; ++i) {
+            u32 b;
+            std::memcpy(&b, col[PART] + 4 * i, 4);
+            level[i] = 2 * begin;
+            stop[i] = 2 * (begin += b);
+        }
+        Share share;
         const u8* men = col[MEN];
         u32 row = 0;
         int last = 512;
@@ -1221,31 +1294,38 @@ public:
         begin_lines();
         const auto give = [&](const Line& l) {
             Said s;
-            const unsigned lower = low.byte();
-            int a = int(high.byte() << 2 | (lower & 3));
+            int a = int(high.byte() << 2 | (col[WONL][row >> 2] >> 2 * (row & 3) & 3));
             if (steps)
                 a = (a + (l.side == last_side ? last : HALF_TURN - last)) & 1023;
             last = a;
             last_side = l.side;
             s.won = u16(a);
-            s.drawn = u8(lower >> 2);
+            if (size[DRAW]) {
+                const int room = drawn_steps(a);
+                s.drawn = u8((share.of(room) + int(draw.byte())) & 63);
+                share.saw(s.drawn, room);
+            }
             s.flags = size[FLAG] ? col[FLAG][row >> 2] >> 2 * (row & 3) & 3 : 0;
             if (size[LIKE]) {
-                const Legal moves(turned(l.p));
+                const Board b = turned(l.p);
+                const Legal moves(b);
                 if (moves.n > 255)
                     throw std::runtime_error("luxpack: a position with more moves than there can be");
                 s.moves = u8(moves.n);
                 const size_t begin = out.levels.size();
-                for (int i = 0; i < moves.n; i += 2) {
-                    const unsigned two = like.byte();
-                    out.levels.push_back(two & 15);
-                    if (i + 1 < moves.n)
-                        out.levels.push_back(u8(two >> 4));
-                }
+                unsigned top = 0;
+                moves.arrivals([&](unsigned to) {
+                    const unsigned i = part_of(b, moves, to, top);
+                    if (level[i] == stop[i])
+                        throw std::runtime_error("luxpack: levels are missing");
+                    const unsigned x = col[LIKE][level[i] >> 1] >> 4 * (level[i] & 1) & 15;
+                    ++level[i];
+                    out.levels.push_back(u8(x));
+                    top = std::max(top, x);
+                });
                 if (moves.n) {
                     const u8* const l0 = out.levels.data() + begin;
-                    const u8 top = *std::max_element(l0, l0 + moves.n);
-                    int skip = std::count(l0, l0 + moves.n, top) > 1 ? int(ties.byte()) : 0, i = 0;
+                    int skip = std::count(l0, l0 + moves.n, u8(top)) > 1 ? int(ties.byte()) : 0, i = 0;
                     while (i < moves.n && (l0[i] != top || skip-- > 0))
                         ++i;
                     if (i == moves.n)
@@ -1275,6 +1355,7 @@ public:
             before[0].begin(a.root);
             last = 512;
             last_side = before[0].side;
+            share = {};
             if (a.row)
                 give(before[0]);
             size_t deep = 0;
@@ -1403,18 +1484,27 @@ private:
         const u8 *head = col[HEAD], *const heads = head + size[HEAD], *men = col[MEN], *more = col[MORE], *const mores = more + size[MORE], *run = col[RUNS], *const runs = run + size[RUNS];
         const u8 *beside = col[SIDE], *const besides = beside + size[SIDE];
         Written kept_{col[LINW], col[LINW] + size[LINW]}, beside_{col[SIDW], col[SIDW] + size[SIDW]};
-        const u8 *const high = col[WONH], *const low = col[WOND], *const flag = col[FLAG];
+        const u8 *const high = col[WONH], *const low = col[WONL], *const flag = col[FLAG], *const draw = size[DRAW] ? col[DRAW] : nullptr;
         const unsigned flags = size[FLAG] ? 3 : 0;
         const int differ = steps ? HALF_TURN : 0;
         u32 row = 0;
         int last = 512;
         unsigned last_side = 0;
+        Share share;
         const auto give = [&](v4 planes, u64 all, unsigned side) __attribute__((always_inline)) {   // side: 256 when Black is to move
             const int turned = int((side ^ last_side) >> 8) * HALF_TURN;   // 1023 - x is x with all ten bits turned
-            const int a = ((high[row] << 2 | (low[row] & 3)) + ((last ^ turned) & differ)) & 1023;
+            const unsigned two = 2 * (row & 3);
+            const int a = ((high[row] << 2 | (low[row >> 2] >> two & 3)) + ((last ^ turned) & differ)) & 1023;
+            const unsigned said = unsigned(flag[(row >> 2) & (0u - (flags & 1))] >> two) & flags;
             last = a;
             last_side = side;
-            take(planes, all, side != 0, a, unsigned(flag[(row >> 2) & (0u - (flags & 1))] >> 2 * (row & 3)) & flags);
+            if constexpr (requires { take(planes, all, true, a, said, 0); }) {
+                const int room = drawn_steps(a), e = draw ? (share.of(room) + draw[row]) & 63 : 0;
+                share.saw(e, room);
+                take(planes, all, side != 0, a, said, e);
+            } else {
+                take(planes, all, side != 0, a, said);
+            }
             ++row;
         };
         u8 *const at = line.at, *const where = line.where;
@@ -1430,6 +1520,7 @@ private:
             unsigned side = r.black ? 256 : 0;
             last = 512;
             last_side = side;
+            share = {};
             if (many < 0 || many > runs - run || ply < 0 || many + (kinds >> 7) > i64(rows - row))
                 throw std::runtime_error("luxpack: more rows than there are");
             if (kinds >> 7)
