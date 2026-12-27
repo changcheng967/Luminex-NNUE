@@ -21,9 +21,10 @@ searches. Here our own engine, built from its public source, searches positions 
 
 The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9998, Leela's value as the score and the move that she likes most.
 Rows out of our own games and searches have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
-The same rows go into a file of our own format, the package NAME-lux. There they stand beside the games that they come from, with all that Leela says of them: won, drawn and lost and her liking for every legal
+The same rows go into a file of our own format, the package NAME-luxpack. There they stand beside the games that they come from, with all that Leela says of them: won, drawn and lost and her liking for every legal
 move, see luxpack/README.md.
-A job on Leela's games writes one about every forty minutes, one on our own a file for each unit, so little is lost with it."""
+A job on Leela's games writes one about every forty minutes, one on our own a file for each unit. It begins no unit that it could not end in time, since the next job would have to begin that one
+anew. Then its exit code is 4, and the next job may follow at once."""
 import argparse
 import bz2
 import ctypes
@@ -69,6 +70,7 @@ ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864
          476: 19240960, 573: 19015680, 544: 16568320, 484: 16199680, 574: 15861760, 478: 15749120, 437: 14120960, 423: 13905920, 425: 13895680, 413: 12840960, 489: 12646400,
          551: 12328960, 589: 11878400}
 ENGINE = "ceb780818c0dbd6f743febb787271299c357b672"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
+NETWORK = ("https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024w_04q_i8.nnue", "0b05b5ff242d1aaedc572f72b4170555f26fa9a42d56dd9d72b58a03135db5c6")   # main's
 NODES, EACH, PLAYERS = 60_000, 200, 3                 # a search's nodes, how many positions stand behind one that it names, engines at once
 ANSWER = 500                                          # nodes to find the best answer to a move made by chance
 ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
@@ -223,7 +225,7 @@ def engine():
     """Our engine as a program and main's network, out of their public places"""
     import net
     folder = os.path.join(tempfile.gettempdir(), "engine")
-    path, network = os.path.join(folder, "luminex"), net.fetch(folder)
+    path, network = os.path.join(folder, "luminex"), net.fetch(folder, *NETWORK)
     if os.path.exists(path):
         return path, network
     with urllib.request.urlopen(f"https://codeload.github.com/changcheng967/Luminex/tar.gz/{ENGINE}", timeout=120) as r, tarfile.open(fileobj=io.BytesIO(r.read())) as t:
@@ -328,8 +330,9 @@ def told(name, number, parts):
 class File:
     """A binpack that grows by whole chunks"""
 
-    def __init__(self, folder):
-        self.path = os.path.join(folder, "rows.binpack")
+    def __init__(self):
+        self.folder = tempfile.mkdtemp()
+        self.path = os.path.join(self.folder, "rows.binpack")
         self.f, self.rows, self.wait, self.begun = open(self.path, "wb"), 0, [], time.time()
 
     def add(self, rows, last=False):
@@ -363,14 +366,30 @@ def main():
     a = a.parse_args()
     until, job = store.began() + 60 * a.minutes, int(os.environ.get("CI_JOB_ID", 0))
     ours = a.own or a.step or a.tree
+    if ours:   # what the last unit needs lies behind the time at which the others stop
+        until += 60 * 8
     source = (Tree(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree else Own(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, STEPS) if a.step else
               Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job))
     if ours and not source.units:
         return
     judge = leela.Judge(leela.fetch(tempfile.gettempdir()), batch=BATCH)
-    folder = tempfile.mkdtemp()
-    out, part, done, t0, change, wait = File(folder), 0, 0, None, 0.0, []
-    while time.time() < until and done < a.rows:
+    out, part, done, t0, change, wait = File(), 0, 0, None, 0.0, []
+    begun, longest, late, saver, saving = time.time(), 0.0, False, ThreadPoolExecutor(1), None
+
+    def save(out, number, tale, whole):
+        """A unit's two files, while the card goes on with the next one"""
+        store.put(a.name, number, "rows.binpack", out.path)
+        path, parts = os.path.join(out.folder, "rows.luxpack"), next(u[3] for u in source.units if u[0] == number)
+        written = library().own_write(tale, path.encode(), told(a.name, number, parts).encode(), *source.kinds) if out.rows and whole else 0
+        if written == out.rows > 0:
+            print(f"[score] {written:,} rows in {os.path.getsize(path) / written:.2f} bytes each, {os.path.getsize(out.path) / written:.2f} as a binpack", flush=True)
+            store.put(f"{a.name}-luxpack", number, "rows.luxpack", path)
+        else:   # the binpack is what the runs of today read
+            print(f"[score] no luxpack file: {written:,} of {out.rows:,} rows, {library().feed_error().decode()[:200]}", flush=True)
+        library().own_close(tale)
+        shutil.rmtree(out.folder)
+
+    while time.time() < until and done < a.rows and not late:
         got = source.ready.get(timeout=900)
         if got is None:
             break
@@ -397,30 +416,27 @@ def main():
         if over:
             (number, tale), wait = got, []
             out.close()
-            store.put(a.name, number, "rows.binpack", out.path)
-            path, parts = os.path.join(folder, "rows.luxpack"), next(u[3] for u in source.units if u[0] == number)
-            written = library().own_write(tale, path.encode(), told(a.name, number, parts).encode(), *source.kinds) if out.rows and not have - n else 0
-            if written == out.rows > 0:
-                print(f"[score] {written:,} rows in {os.path.getsize(path) / written:.2f} bytes each, {os.path.getsize(out.path) / written:.2f} as a binpack", flush=True)
-                store.put(f"{a.name}-lux", number, "rows.luxpack", path)
-            else:   # the binpack is what the runs of today read
-                print(f"[score] no luxpack file: {written:,} of {out.rows:,} rows, {library().feed_error().decode()[:200]}", flush=True)
-            library().own_close(tale)
-            out = File(folder)
+            if saving:
+                saving.result()   # what went wrong there ends the job here
+            saving, out = saver.submit(save, out, number, tale, have == n), File()
+            begun, longest = time.time(), max(longest, time.time() - begun)
+            late = begun + 1.1 * longest > until
         if not ours and time.time() - out.begun > SAVE:
             part += 1
             out.close()
             store.put(a.name, 100 * job + part, "rows.binpack", out.path)
-            out = File(folder)
+            out = File()
         if done // 1_000_000 != (done - n) // 1_000_000 or done >= a.rows:
             print(f"[score] {done:,} rows, {(done - done0) / max(1e-9, time.time() - t0):,.0f} a second" + ("" if ours else f", a move costs {change / done:.4f} of expected score in the mean"), flush=True)
     source.over = True
     out.close()
     if out.rows and not ours:   # a unit that is not over begins anew in another job
         store.put(a.name, 100 * job + part + 1, "rows.binpack", out.path)
-    print(f"[score] OVER: {done:,} rows", flush=True)
+    if saving:
+        saving.result()
+    print(f"[score] OVER: {done:,} rows" + (f", no time for another unit of {longest / 60:.0f} minutes" if late else ""), flush=True)
     sys.stdout.flush()
-    os._exit(0)   # the threads may stand in a download
+    os._exit(4 if late else 0)   # the threads may stand in a download
 
 
 if __name__ == "__main__":
