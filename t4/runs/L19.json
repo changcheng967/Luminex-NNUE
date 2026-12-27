@@ -1,0 +1,45 @@
+{
+  "like": "X0",
+  "name": "L19",
+  "what": "One of sixteen runs, X0 the first of them, that ask six questions at once, each with a yes in half of them. Here: 60 GB of Leela's older games beside the newer ones, twice the weight on both sides of a random move, half of the searched positions out of our own engine's searches",
+  "older": 60,
+  "more": [
+    "tree"
+  ],
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0319,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0131,
+      "weight": 0.005,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

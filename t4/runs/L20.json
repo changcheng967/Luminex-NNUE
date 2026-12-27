@@ -1,0 +1,46 @@
+{
+  "like": "X0",
+  "name": "L20",
+  "what": "One of sixteen runs, X0 the first of them, that ask six questions at once, each with a yes in half of them. Here: a game's position weighs by its number of men as our searches ask about it (`men`), 60 GB of Leela's older games beside the newer ones, twice the weight on both sides of a random move",
+  "men": [
+    0.2,
+    1.0,
+    1.1,
+    1.3,
+    1.6,
+    1.95,
+    1.55,
+    0.25
+  ],
+  "older": 60,
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

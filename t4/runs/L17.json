@@ -1,0 +1,39 @@
+{
+  "like": "X0",
+  "name": "L17",
+  "what": "One of sixteen runs, X0 the first of them, that ask six questions at once, each with a yes in half of them. Here: twice the weight on both sides of a random move, the random moves off our own games in place of the public ones",
+  "more": [
+    "step"
+  ],
+  "random": 0,
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

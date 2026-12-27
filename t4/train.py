@@ -500,6 +500,9 @@ def main():
             s["ring"] //= 10
     say(f"{time.strftime('%Y-%m-%d', time.gmtime())}, {run['name']}: {run['what']}")
     say(f"{torch.cuda.get_device_name(0)}, PyTorch {torch.__version__}, {os.cpu_count()} processors. This job began {(START - store.began()) / 60:.1f} minutes ago")
+    if not test and not a.minutes and time.time() > store.began() + 60 * run["minutes"] - 180:
+        say("that leaves no time to train, the next job goes on")
+        return 1
     job = Job(run, a.data, a.work, a.minutes)
     saved = [] if test else store.steps(job.name)
     done = saved[0][0] if saved else 0
@@ -540,7 +543,7 @@ def main():
         if store.TOKEN:   # its network is in the store, and its states serve only a run that begins where it ends
             store.forget(job.name, keep=int(awaited(job.name)))
     job.close()
-    return 0
+    return int(job.S.done < job.steps)   # so that a script which takes one run after the other stops when the job's time is over
 
 
 def guarded():
