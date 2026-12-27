@@ -201,16 +201,16 @@ def chances(text=GAMES3):
     return first.astype(np.uint8), more.astype(np.uint8), chance, (2.0 ** 32 / chance.astype(np.float64)).astype(np.float32)
 
 
-def built(name):
-    """A C++ file beside this one as a library, built when that is not there or older"""
+def built(name, *more):
+    """A C++ file beside this one as a library, built when that is not there or older. more: libraries that it needs besides curl's"""
     src, so = os.path.join(HERE, name), os.path.join(HERE, f"lib{name.removesuffix('.cpp')}.so")
-    parts = [src, os.path.join(HERE, "feed.cpp")]
+    parts = [src, os.path.join(HERE, "feed.cpp"), *([os.path.join(HERE, "..", "luxpack", "luxpack.h")] if more else [])]
     if not os.path.exists(so) or os.path.getmtime(so) < max(map(os.path.getmtime, parts)):
         tmp, cxx = f"{so}.{os.getpid()}", os.environ.get("CXX", "g++")
         need = "It needs a compiler and curl's headers: apt-get install -y g++ libcurl4-openssl-dev ca-certificates"
         if shutil.which(cxx) is None:
             raise RuntimeError(f"no {cxx} to build {name} with. {need}")
-        r = subprocess.run([cxx, "-O3", "-march=native", "-std=c++20", "-shared", "-fPIC", "-pthread", src, "-o", tmp, "-lcurl"], capture_output=True, text=True)
+        r = subprocess.run([cxx, "-O3", "-march=native", "-std=c++20", "-shared", "-fPIC", "-pthread", src, "-o", tmp, "-lcurl", *more], capture_output=True, text=True)
         if r.returncode:
             raise RuntimeError(f"{cxx} on {name}: {r.stderr.strip()[-3000:]}\n{need}")
         os.replace(tmp, so)

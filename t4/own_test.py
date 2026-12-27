@@ -4,7 +4,9 @@ positions once more by way of a FEN, as our engine names those that its search m
     python t4/own_test.py [TEST [ROWS]]"""
 import ctypes
 import io
+import os
 import sys
+import tempfile
 import time
 
 import chess
@@ -46,13 +48,14 @@ def kinds(b):
 
 
 test, want = int(sys.argv[1]) if len(sys.argv) > 1 else 944, int(sys.argv[2]) if len(sys.argv) > 2 else 2000
+want_rows = want
 texts = list(score.pgns(test))[:1]
 text = texts[0][:3 << 20]
 text = text[:text.rindex(b"\n[Event ")]
 lib, about, one = score.library(), np.zeros(3, np.int64), np.full(5, 2 ** 32 - 1, np.uint32)
 room = len(text) // 4
 rows, moves, before = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.int16), np.empty(room, np.int16)
-h = lib.own_open(3, one.ctypes.data)
+h = lib.own_open(3, one.ctypes.data, 7)
 t = time.time()
 n = lib.own_rows(h, text, len(text), 0, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room, about.ctypes.data)
 t = time.time() - t
@@ -112,14 +115,35 @@ def same(got):
 
 
 walked = {bytes(x[:24]): (bytes(y), bytes(x[30:32])) for x, y in zip(rows[:n], moves[:n])}
-other = lib.own_open(4, one.ctypes.data)
+other = lib.own_open(4, one.ctypes.data, -1)
 got = met(other, named)
 check(same(got), f"python-chess's FENs of {games} games give the rows that the games gave")
 lib.own_close(other)
-other, fens = lib.own_open(5, one.ctypes.data), ctypes.create_string_buffer(len(text))
+other, fens = lib.own_open(5, one.ctypes.data, -1), ctypes.create_string_buffer(len(text))
 size = lib.own_roots(other, text, len(text), 0, fens, len(text))
 got = met(other, fens.raw[:size].decode().splitlines())
 check(same(got), "and so do the positions that own_roots() names")
 lib.own_close(other)
+# the same rows as a luxpack file, with values made by dice, read by the reader that shares no line with the writer
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "luxpack"))
+import plain
+dice, count = np.random.default_rng(5), (moves[:n] >= 0).sum(1)
+q, best = dice.uniform(-1, 1, n).astype(np.float32), (dice.random(n) * count).astype(np.int16)
+d, levels = ((1 - np.abs(q)) * dice.random(n)).astype(np.float32), (dice.integers(0, 9, moves[:n].shape) * (moves[:n] >= 0)).astype(np.uint8)
+levels[np.arange(n), best] = 12
+lib.own_said(h, rows.ctypes.data, moves.ctypes.data, n, q.ctypes.data, d.ctypes.data, best.ctypes.data, levels.ctypes.data)
+path = os.path.join(tempfile.gettempdir(), "own_test.luxpack")
+check(lib.own_write(h, path.encode(), b"{}", 1, 2) == n, f"{n:,} rows go into a luxpack file, {os.path.getsize(path) / n:.2f} bytes each with shares made by dice")
+i = wrong = 0
+with open(path, "rb") as f:
+    for r in (r for name, body, _ in plain.chunks(f.read()) if name == "LUXB" for f in plain.families(body) for r in f["rows"]):
+        if i == 5 * want_rows:
+            break
+        b = offpath_test.board(rows[i])
+        ply = (int(rows[i, 28]) << 8 | int(rows[i, 29])) - 8100
+        wrong += r["board"].epd(en_passant="legal") != b.epd(en_passant="legal") or min(255, b.halfmove_clock) != r["board"].halfmove_clock or abs(r["value"] - q[i]) > 0.0016 or abs(r["drawn"] - d[i]) > 0.026
+        wrong += r["levels"] != list(levels[i, :count[i]]) or r["moves"].index(r["best"]) != best[i] or r["kind"] != (2 if ply >> 5 & 1 else 1)
+        i += 1
+check(not wrong, f"{i:,} rows of the file are what the scorer meant, {wrong} are not")
 print("OWN GAMES PASS" if not bad else f"OWN GAMES FAIL: {bad}")
 sys.exit(bool(bad))

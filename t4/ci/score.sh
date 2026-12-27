@@ -4,6 +4,6 @@
 set -uo pipefail
 [ "$(date -u +%Y%m%d%H)" -lt 2026123120 ] || exit 3
 apt-get -o Acquire::Retries=3 update -qq
-apt-get -o Acquire::Retries=3 install -y -qq g++ libcurl4-openssl-dev ca-certificates > /dev/null || exit 1
+apt-get -o Acquire::Retries=3 install -y -qq g++ libcurl4-openssl-dev libzstd-dev ca-certificates > /dev/null || exit 1
 python t4/score.py "$1" "--$1" --card "${2:-0}" "${3:-1}" || exit 1
 python t4/score.py off || exit 1

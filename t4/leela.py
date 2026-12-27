@@ -1,10 +1,11 @@
 """What Leela's network says of a position at one look, for millions of positions on one card.
 
     judge = Judge(fetch("/tmp"))
-    q, d, best = judge(rows, moves)
+    q, d, best = judge(rows, moves, levels)
 
 rows: (n, 34) bytes on the card, positions as a binpack writes them. moves: (n, m) of 16 bits, each position's legal moves as from + 64 * to, with -1 behind the last one. q is won less lost
-and d drawn, for the side to move. best is the place in `moves` of the move that the network likes most. Without moves it is None. search.cpp makes the input itself and asks with look().
+and d drawn, for the side to move. best is the place in `moves` of the move that the network likes most. Without moves it is None. levels, when it is given, takes a byte for each move, how much
+she likes it: the square root of its share less that of the least liked one, in fifteenths, as luxpack keeps it. search.cpp makes the input itself and asks with look().
 
 The network is BT4-1024x15x32h-swa-6147500 of the Leela Chess Zero project, which gives it to everybody under the Open Database License. How a position becomes its input and how its layers
 follow each other is written after lc0 v0.32.1 (src/neural/encoder.cc, src/neural/onnx/converter.cc). leela_test.py compares what comes out with lc0's own values.
@@ -229,7 +230,7 @@ class Judge:
         return self.said(self.whole(unpacked(mask, clock, self.kind)))
 
     @torch.inference_mode()
-    def __call__(self, rows, moves=None):
+    def __call__(self, rows, moves=None, levels=None):
         qs, ds, bests = [], [], []
         for at in range(0, len(rows), self.batch):
             x, dark = planes(rows[at:at + self.batch], self.kind)
@@ -238,7 +239,13 @@ class Judge:
             ds.append(v[:, 1])
             if moves is not None:
                 m = moves[at:at + self.batch]
-                bests.append(way.gather(1, self.places(m, dark)).masked_fill(m < 0, -torch.inf).argmax(1))
+                there = m >= 0
+                like = way.gather(1, self.places(m, dark)).masked_fill(~there, -torch.inf)
+                bests.append(like.argmax(1))
+                if levels is not None:
+                    root = like.softmax(1).sqrt()
+                    least = root.masked_fill(~there, 2).amin(1, keepdim=True)
+                    levels[at:at + self.batch] = ((root - least) * 15 + 0.5).clamp(0, 15).byte() * there
         return torch.cat(qs), torch.cat(ds), torch.cat(bests) if bests else None
 
 

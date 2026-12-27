@@ -21,12 +21,15 @@ searches. Here our own engine, built from its public source, searches positions 
 
 The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9998, Leela's value as the score and the move that she likes most.
 Rows out of our own games and searches have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
+The same rows go into a file of our own format, the package NAME-lux. There they stand beside the games that they come from, with all that Leela says of them: won, drawn and lost and her liking for every legal
+move, see luxpack/README.md.
 A job on Leela's games writes one about every forty minutes, one on our own a file for each unit, so little is lost with it."""
 import argparse
 import bz2
 import ctypes
 import glob
 import io
+import json
 import os
 import queue
 import shutil
@@ -76,10 +79,12 @@ _LIB = None
 def library():
     global _LIB
     if _LIB is None:
-        lib = feed.built("own.cpp")   # which holds offpath.cpp and search.cpp too
+        lib = feed.built("own.cpp", "-lzstd")   # which holds offpath.cpp and search.cpp too
         p, n, u = ctypes.c_void_p, ctypes.c_int64, ctypes.c_uint64
         lib.off_rows.restype, lib.off_rows.argtypes = n, [p, u, u, ctypes.c_uint32, p, p, p, n]
-        lib.own_open.restype, lib.own_open.argtypes, lib.own_close.restype, lib.own_close.argtypes = p, [u, p], None, [p]
+        lib.own_open.restype, lib.own_open.argtypes, lib.own_close.restype, lib.own_close.argtypes = p, [u, p, n], None, [p]
+        lib.own_said.restype, lib.own_said.argtypes = None, [p, p, p, n, p, p, p, p]
+        lib.own_write.restype, lib.own_write.argtypes = n, [p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
         lib.own_rows.restype, lib.own_rows.argtypes = n, [p, p, u, ctypes.c_int, p, p, p, n, p]
         lib.own_roots.restype, lib.own_roots.argtypes = n, [p, p, u, ctypes.c_int, p, n]
         lib.own_met.restype, lib.own_met.argtypes = n, [p, p, u, p, p, p, n, p]
@@ -98,7 +103,7 @@ def off(chunks, seed, share):
     n = lib.off_rows(chunks.ctypes.data, len(chunks), seed, int(share * 2 ** 32), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room)
     if n < 0:
         raise RuntimeError("a chunk of games is broken")
-    return rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16)
+    return rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16), None
 
 
 def pull(f, k, room=STRETCH + (4 << 20)):
@@ -163,7 +168,10 @@ def places(moves, words):
 
 
 class Own:
-    """Rows of our own games, each with the place of the best answer among its moves, or -1 where Leela shall name it. Between two units comes a number"""
+    """Rows of our own games, each with the place of the best answer among its moves, or -1 where Leela shall name it, and what keeps their games for a luxpack file. Between two units come a unit's number
+    and that"""
+
+    kinds = 1, 2   # what a row on the line and one beside it are in a luxpack file, see told()
 
     def __init__(self, name, seed, card=(0, 1), tests=TESTS, part=PART, chances=CHANCES):
         self.chances, self.place = chances, threading.local()
@@ -175,7 +183,7 @@ class Own:
         threading.Thread(target=self.work, daemon=True).start()
 
     def open(self, number, chances):
-        return library().own_open(self.seed + number, np.minimum(np.array(chances) * 2.0 ** 32, 2.0 ** 32 - 1).astype(np.uint32).ctypes.data)
+        return library().own_open(self.seed + number, np.minimum(np.array(chances) * 2.0 ** 32, 2.0 ** 32 - 1).astype(np.uint32).ctypes.data, number // 1000)
 
     def player(self):
         """This thread's own engine"""
@@ -206,10 +214,9 @@ class Own:
                 n = library().own_rows(h, text, len(text), SKIP, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room, about.ctypes.data)
                 for i in range(0, n, 8192):
                     r, m = rows[i:min(i + 8192, n)], moves[i:min(i + 8192, n)]
-                    self.ready.put((r, m, before[i:min(i + 8192, n)], self.answered(pool, r, m) if pool else np.full(len(r), -1, np.int16)))
-            library().own_close(h)
+                    self.ready.put((r, m, before[i:min(i + 8192, n)], self.answered(pool, r, m) if pool else np.full(len(r), -1, np.int16), h))
             print(f"[score] test {test}, part {k + 1} of {parts}: {about[0]:,} games, {about[1]} broken, {about[2]:,} positions", flush=True)
-            self.ready.put(number)
+            self.ready.put((number, h))
 
 
 def engine():
@@ -260,7 +267,9 @@ class Player:
 
 
 class Tree(Own):
-    """Rows of positions that our own searches have met. Between two units comes None"""
+    """Rows of positions that our own searches have met"""
+
+    kinds = 3, 3
 
     def work(self):
         self.program = engine()
@@ -278,11 +287,10 @@ class Tree(Own):
                         text = "".join(wait).encode()
                         rows, moves, before = np.empty((len(wait), 34), np.uint8), np.empty((len(wait), library().off_most()), np.int16), np.empty(len(wait), np.int16)
                         n = library().own_met(h, text, len(text), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, len(wait), about.ctypes.data)
-                        self.ready.put((rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16)))
+                        self.ready.put((rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16), h))
                         wait, given = [], given + n
-                library().own_close(h)
                 print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of them calm and new, {time.time() - t0:.0f} s", flush=True)
-                self.ready.put(number)
+                self.ready.put((number, h))
         self.ready.put(None)
 
 
@@ -302,6 +310,19 @@ def finished(rows, moves, q, best, answer):
     for at, x in ((24, way), (26, word)):
         rows[:, at], rows[:, at + 1] = (x >> 8 & 255).byte(), (x & 255).byte()
     return rows
+
+
+def told(name, number, parts):
+    """What a luxpack file says of itself"""
+    return json.dumps({
+        "format": "luxpack 1, https://github.com/changcheng967/Luminex-NNUE/tree/main/luxpack",
+        "made by": "Luminex, https://github.com/changcheng967/Luminex, t4/score.py",
+        "teacher": "one look of BT4-1024x15x32h-swa-6147500, a network of the Leela Chess Zero project, in 16-bit floating point, the position alone without the moves before it",
+        "licence": "ODbL 1.0, as the teacher's network and data",
+        "rows": {"1": "a position of the game, quiet: no check, and nothing to win by one capture or promotion", "2": "quiet, behind one quiet move made by chance off the game",
+                 "3": "quiet, one of so many that a search of Luminex asked its network about"},
+        "source": "the number of a test of ours, its games are at https://bench.luminexchess.com/api/pgns/NUMBER/. number: the game's place in this part of them, for rows of kind 3 that of the position",
+        "package": name, "part": f"{number % 1000 + 1} of {parts} of test {number // 1000}", "made": time.strftime("%Y-%m-%d", time.gmtime())})
 
 
 class File:
@@ -353,15 +374,20 @@ def main():
         got = source.ready.get(timeout=900)
         if got is None:
             break
-        over = isinstance(got, int)   # a unit of our own games
+        over = isinstance(got[0], int)   # a unit of our own games
         wait += [] if over else [got]
         have = sum(len(w[0]) for w in wait)
         n = min(have if over else have // ROUND * ROUND, a.rows - done)   # the network takes whole batches alone, so the rest waits for more
         if n:
-            rows, moves, before, answer = (np.concatenate(x) for x in zip(*wait))
-            wait = [(rows[n:], moves[n:], before[n:], answer[n:])]
+            tale = wait[0][4]   # all that waits is of one unit
+            rows, moves, before, answer = (np.concatenate(x) for x in list(zip(*wait))[:4])
+            wait = [(rows[n:], moves[n:], before[n:], answer[n:], tale)]
             r, m, a1 = (torch.from_numpy(x[:n]).pin_memory().cuda(non_blocking=True) for x in (rows, moves, answer))
-            q, _, best = judge(r, m)
+            levels = torch.empty(m.shape, dtype=torch.uint8, device="cuda") if tale else None
+            q, d, best = judge(r, m, levels)
+            if tale:
+                q1, d1, b1, l1 = q.float().cpu().numpy(), d.float().cpu().numpy(), best.short().cpu().numpy(), levels.cpu().numpy()
+                library().own_said(tale, rows.ctypes.data, moves.ctypes.data, n, q1.ctypes.data, d1.ctypes.data, b1.ctypes.data, l1.ctypes.data)
             out.add(finished(r, m, q, best, a1.long()).cpu().numpy())
             if t0 is None:   # the first pass builds the kernels
                 t0, done0 = time.time(), done + n
@@ -369,8 +395,17 @@ def main():
             old = torch.from_numpy(before[:n].astype(np.float32)).cuda()
             change += float((torch.sigmoid(leela.centipawns(q) / 400) - torch.sigmoid(old / 400)).sum())
         if over:
+            (number, tale), wait = got, []
             out.close()
-            store.put(a.name, got, "rows.binpack", out.path)
+            store.put(a.name, number, "rows.binpack", out.path)
+            path, parts = os.path.join(folder, "rows.luxpack"), next(u[3] for u in source.units if u[0] == number)
+            written = library().own_write(tale, path.encode(), told(a.name, number, parts).encode(), *source.kinds) if out.rows and not have - n else 0
+            if written == out.rows > 0:
+                print(f"[score] {written:,} rows in {os.path.getsize(path) / written:.2f} bytes each, {os.path.getsize(out.path) / written:.2f} as a binpack", flush=True)
+                store.put(f"{a.name}-lux", number, "rows.luxpack", path)
+            else:   # the binpack is what the runs of today read
+                print(f"[score] no luxpack file: {written:,} of {out.rows:,} rows, {library().feed_error().decode()[:200]}", flush=True)
+            library().own_close(tale)
             out = File(folder)
         if not ours and time.time() - out.begun > SAVE:
             part += 1

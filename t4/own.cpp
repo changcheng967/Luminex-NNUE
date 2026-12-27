@@ -2,8 +2,12 @@
 // in which our network is farther from Leela than Stockfish's (20,800 positions of a match, December 2026) come with a higher chance than the rest. And positions that our engine's search
 // meets when it begins in such a game, own_roots() and own_met().
 //
-// Build: g++ -O3 -march=native -std=c++20 -shared -fPIC -pthread own.cpp -o libown.so -lcurl
+// The same rows go into a file of our own format, where they stand beside the games that they come from and keep all that Leela says of them, see ../luxpack.
+//
+// Build: g++ -O3 -march=native -std=c++20 -shared -fPIC -pthread own.cpp -o libown.so -lcurl -lzstd
 #include "search.cpp"
+
+#include "../luxpack/luxpack.h"
 
 namespace {
 
@@ -59,8 +63,64 @@ struct Seen {   // positions that have given a row, so that none comes twice
     }
 };
 
+// What becomes a luxpack file: a family is a game with its rows, or a position that a search has met. The rows come in the order in which they are given to the caller
+struct Tale {
+    luxpack::Pack pack;
+    i64 source = 0;
+
+    static luxpack::Position position(const Board& b)
+    {
+        luxpack::Position p;
+        for (int k = 0; k < 4; ++k)
+            p.planes[k] = b.planes[k];
+        p.all = b.all;
+        p.still = b.still & (1ull | 1ull << 7 | 1ull << 56 | 1ull << 63);
+        p.step = b.step;
+        p.clock = std::min(b.clock, 255);
+        p.black = !b.white;
+        return p;
+    }
+    void begin(const Board& b, i64 number)
+    {
+        end();
+        pack.families.emplace_back();
+        pack.families.back().root = position(b);
+        pack.families.back().source = source;
+        pack.families.back().number = number;
+        given = false;
+    }
+    void move(int code, bool beside = false)
+    {
+        luxpack::Node n;
+        n.move = {u8(code & 63), u8(code >> 6 & 63), u8(code >> 12)};
+        n.type = beside ? luxpack::BESIDE : luxpack::ON_THE_WAY;
+        pack.nodes.push_back(n);
+        ++pack.families.back().nodes;
+        given |= beside;
+    }
+    void row()   // the position that the line has reached is one
+    {
+        luxpack::Family& f = pack.families.back();
+        if (f.nodes)
+            pack.nodes.back().type = luxpack::KEPT;
+        else
+            f.row = true;
+        given = true;
+    }
+    void end()   // a game without a row leaves nothing
+    {
+        if (pack.families.empty() || given)
+            return;
+        pack.nodes.resize(pack.nodes.size() - pack.families.back().nodes);
+        pack.families.pop_back();
+        given = true;
+    }
+    bool given = true;
+};
+
 struct Own {
     Seen seen;
+    std::unique_ptr<Tale> tale;   // null when no file of our own is wanted
     u64 dice;
     u32 chance[5];   // of 2 to the 32: that a rare kind is chosen, the middle, any other, then that it gives a row with a quiet move made, and that it gives one itself
     i64 games = 0, broken = 0, positions = 0;
@@ -72,17 +132,26 @@ FN bool calm(const Board& b)   // no check, and nothing to win by one capture
     return !hit(b.all, b.planes[0], b.planes[1], b.planes[2], b.planes[3], b.white) && !(b.white ? pending<true>(g) : pending<false>(g));
 }
 
-void give(Own& o, Rows& out, const Board& b, int kind)
+// Writes a row, and its legal moves in the order in which a luxpack file counts them. False when it gives none
+bool give(Own& o, Rows& out, const Board& b, int kind)
 {
     const i64 before = out.n;
     if (out.n == out.room || !o.seen.add(b.key))
-        return;
+        return false;
     b.white ? write<true>(out, game_of(b), unsigned(b.clock), 0) : write<false>(out, game_of(b), unsigned(b.clock), 0);
     if (out.n > before) {
         const unsigned ply = FIRST + unsigned(kind);
         out.row[34 * before + 28] = u8(ply >> 8);
         out.row[34 * before + 29] = u8(ply & 255);
+        std::int16_t* const list = out.move + before * MOST;
+        int n = 0;
+        luxpack::Legal(luxpack::turned(Tale::position(b))).each([&](luxpack::Move m) {
+            const int turn = b.white ? 0 : 56;
+            if (n < MOST)
+                list[n++] = std::int16_t((m.from ^ turn) | (m.to ^ turn) << 6 | m.kind << 12);
+        });
     }
+    return out.n > before;
 }
 
 void look_at(Own& o, Rows& out, const Board& b)
@@ -91,8 +160,8 @@ void look_at(Own& o, Rows& out, const Board& b)
     const int kind = kinds_of(b);
     if (roll(o.dice) >= o.chance[kind & ~MIDDLE ? 0 : kind ? 1 : 2] || !calm(b))
         return;
-    if (roll(o.dice) <= o.chance[4])
-        give(o, out, b, kind);
+    if (roll(o.dice) <= o.chance[4] && give(o, out, b, kind) && o.tale)
+        o.tale->row();
     if (roll(o.dice) >= o.chance[3])
         return;
     std::vector<Game> quiet;
@@ -101,14 +170,18 @@ void look_at(Own& o, Rows& out, const Board& b)
             quiet.push_back(h);
     });
     for (int tries = 0; tries < 8 && !quiet.empty(); ++tries) {
-        const Board n = after(b, quiet[u64(roll(o.dice)) * quiet.size() >> 32]);
-        if (calm(n))
-            return give(o, out, n, kinds_of(n) | STEPPED);
+        const Game& h = quiet[u64(roll(o.dice)) * quiet.size() >> 32];
+        const Board n = after(b, h);
+        if (!calm(n))
+            continue;
+        if (give(o, out, n, kinds_of(n) | STEPPED) && o.tale)
+            o.tale->move(int(first(h.from) | first(h.to) << 6), true);
+        return;
     }
 }
 
-// The move that a word of a game stands for, as people write it: Nf3, exd5, R1e2, e8=Q+, O-O. Fills `next` with the board behind it
-bool play(const Board& b, std::string w, Board& next)
+// The move that a word of a game stands for, as people write it: Nf3, exd5, R1e2, e8=Q+, O-O. Fills `next` with the board behind it and `code` with from, to and kind, or gives false
+bool play(const Board& b, std::string w, Board& next, int& code)
 {
     while (!w.empty() && std::strchr("+#!?", w.back()))
         w.pop_back();
@@ -144,14 +217,17 @@ bool play(const Board& b, std::string w, Board& next)
         const int man = int(b.planes[0] >> s & 1) | int(b.planes[1] >> s & 1) << 1 | int(b.planes[2] >> s & 1) << 2;
         const bool good = castle ? how == 2 && (t > s) == (castle == 1)
                                  : how != 2 && man == type && int(t) == to && (how > 3 ? how - 3 : 0) == promoted && (file < 0 || int(s & 7) == file) && (rank < 0 || int(s >> 3) == rank);
-        if (good && ++found == 1)
+        if (good && ++found == 1) {
             next = after(b, h);
+            code = int(s | t << 6 | unsigned(how) << 12);
+        }
     });
     return found == 1;
 }
 
-// Calls look(board, said) for the positions of a PGN file's games that lie more than `skip` plies behind the opening. said: pawns by the last comment, 99 for a mate
-template <class Look> void read_games(Own& o, const char* text, u64 bytes, int skip, Look&& look)
+// Calls look(board, said) for the positions of a PGN file's games that lie more than `skip` plies behind the opening. said: pawns by the last comment, 99 for a mate. Before that heard(board, code) hears
+// of each game's first position, with code -1, and of every move
+template <class Look, class Heard> void read_games(Own& o, const char* text, u64 bytes, int skip, Look&& look, Heard&& heard)
 {
     const char *p = text, *const end = text + bytes;
     const auto line_end = [&](const char* q) { const void* e = std::memchr(q, '\n', size_t(end - q)); return e ? static_cast<const char*>(e) : end; };
@@ -178,6 +254,8 @@ template <class Look> void read_games(Own& o, const char* text, u64 bytes, int s
         }
         fen.clear();
         ++o.games;
+        if (good)
+            heard(b, -1);
         float said = 0;
         for (int ply = 0; p < end && *p != '[';) {
             if (*p == ' ' || *p == '\n' || *p == '\r') {
@@ -200,12 +278,14 @@ template <class Look> void read_games(Own& o, const char* text, u64 bytes, int s
                 if (!good)
                     continue;
                 Board n;
-                if (!play(b, word, n)) {
+                int code = 0;
+                if (!play(b, word, n, code)) {
                     good = false;
                     last = word;
                     continue;
                 }
                 b = n;
+                heard(b, code);
                 if (++ply > skip)
                     look(b, said);
             }
@@ -220,9 +300,14 @@ template <class Look> void read_games(Own& o, const char* text, u64 bytes, int s
 
 extern "C" {
 
-void* own_open(u64 seed, const u32* chance)
+// tale: rows are kept for a luxpack file as well, with this number for where they come from. -1 for none
+void* own_open(u64 seed, const u32* chance, i64 tale)
 {
     auto* o = new Own;
+    if (tale >= 0) {
+        o->tale = std::make_unique<Tale>();
+        o->tale->source = tale;
+    }
     o->dice = mix(seed);
     std::copy_n(chance, 5, o->chance);
     return o;
@@ -235,7 +320,12 @@ i64 own_rows(void* h, const char* text, u64 bytes, int skip, u8* row, std::int16
 {
     Own& o = *static_cast<Own*>(h);
     Rows out{row, move, before, 0, room};
-    read_games(o, text, bytes, skip, [&](const Board& b, float) { look_at(o, out, b); });
+    read_games(o, text, bytes, skip, [&](const Board& b, float) { look_at(o, out, b); }, [&](const Board& b, int code) {
+        if (o.tale)
+            code < 0 ? o.tale->begin(b, o.games - 1) : o.tale->move(code);
+    });
+    if (o.tale)
+        o.tale->end();
     about[0] = o.games;
     about[1] = o.broken;
     about[2] = o.positions;
@@ -255,7 +345,7 @@ i64 own_roots(void* h, const char* text, u64 bytes, int skip, char* fens, i64 ro
             std::memcpy(fens + n, s.data(), s.size());
             n += i64(s.size());
         }
-    });
+    }, [](const Board&, int) {});
     return n;
 }
 
@@ -282,8 +372,10 @@ i64 own_met(void* h, const char* text, u64 bytes, u8* row, std::int16_t* move, s
             b.step = beside ? passant(b.planes, g.us, g.them, b.step, pawn, beside) : 0;
             b.key = key_of(b);
         }
-        if (calm(b))
-            give(o, out, b, kinds_of(b) | MET);
+        if (calm(b) && give(o, out, b, kinds_of(b) | MET) && o.tale) {
+            o.tale->begin(b, about[0] - 1);
+            o.tale->row();
+        }
     }
     return out.n;
 }
@@ -312,6 +404,42 @@ i64 own_lines(const u8* row, i64 n, char* out, i64 room)
         k += i64(s.size());
     }
     return k;
+}
+
+// What Leela said of the next n rows, in their order: won less lost and drawn for the side to move, the place of her best move among the legal ones and the level of each, see luxpack.h. row and move:
+// as own_rows() gave them
+void own_said(void* h, const u8* row, const std::int16_t* move, i64 n, const float* q, const float* d, const std::int16_t* best, const u8* level)
+{
+    luxpack::Pack& k = static_cast<Own*>(h)->tale->pack;
+    for (i64 i = 0; i < n; ++i, row += 34, move += MOST, level += MOST) {
+        luxpack::Said s;
+        s.won = u16(luxpack::value_step(q[i]));
+        s.drawn = u8(luxpack::drawn_step(d[i], s.won));
+        while (s.moves < MOST && move[s.moves] >= 0)
+            ++s.moves;
+        s.best = u8(best[i]);
+        const int m = move[best[i]], kind = m >> 12;
+        s.flags = u8(kind == 3 || kind > 3 || (kind != 2 && (be64(row) >> (m >> 6 & 63) & 1)));   // LOUD. No row is in check
+        k.said.push_back(s);
+        k.levels.insert(k.levels.end(), level, level + s.moves);
+    }
+}
+
+// Writes the luxpack file. kinds: what a row on the line and one beside it are. Gives its rows, or -1 and feed_error()
+i64 own_write(void* h, const char* path, const char* text, int kept, int beside)
+{
+    try {
+        luxpack::Pack& k = static_cast<Own*>(h)->tale->pack;
+        for (luxpack::Family& f : k.families)
+            f.kept = u8(kept), f.beside = u8(beside);
+        luxpack::Writer w(path, text);
+        w.add(k);
+        w.close();
+        return i64(w.rows);
+    } catch (const std::exception& e) {
+        set_error(e.what());
+        return -1;
+    }
 }
 
 int own_kinds(const char* fen) { return kinds_of(read_fen(fen)); }
