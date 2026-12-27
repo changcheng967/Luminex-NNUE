@@ -13,6 +13,7 @@ import chess
 import chess.pgn
 import numpy as np
 
+import feed
 import offpath_test
 import score
 
@@ -147,6 +148,48 @@ with open(path, "rb") as f:
         wrong += (r["moves"].index(r["found"]) if "found" in r else -1) != found[i]
         i += 1
 check(not wrong, f"{i:,} rows of the file are what the scorer meant, {wrong} are not")
+# the feeder takes the same records out of a luxpack file as out of a binpack with the same rows, those behind a found move too
+said = feed.library()
+said.feed_chances.restype = ctypes.c_void_p
+odds = said.feed_chances(np.zeros(1501, np.uint8).ctypes.data, np.zeros(64, np.uint8).ctypes.data, np.full(128, 2 ** 32 - 1, np.uint32).ctypes.data, np.ones(128, np.float32).ctypes.data, 128)
+
+
+def records(chunk, mode, lux):
+    """What the feeder makes of a chunk without its header, all in the file's order"""
+    a, b, state, counts = np.empty((2 * n, 32), np.uint8), np.empty((2 * n, 32), np.uint8), np.array([9], np.uint64), np.zeros(4, np.int64)
+    k = said.feed_decode(chunk, len(chunk), odds, state.ctypes.data, mode, 1000 if lux else 0, a.ctypes.data, b.ctypes.data, 2 * n, counts.ctypes.data)
+    return a[:max(k, 0)].tobytes(), b[:counts[3]].tobytes()
+
+
+def plain_or_castling(i, k):
+    """The number of a move of row i that takes no man in a way that a binpack's reader does not see, k or one behind it"""
+    while moves[i, k] >> 12 not in (0, 2):
+        k = (k + 1) % count[i]
+    return k
+
+
+best = np.array([plain_or_castling(i, best[i]) for i in range(n)], np.int16)
+for name, found, mode in (("rows alone", np.full(n, -1, np.int16), 1), ("every row", np.full(n, -1, np.int16), 2), ("rows and answers", np.where(found < 0, -1, np.array([plain_or_castling(i, max(0, found[i])) for i in range(n)])).astype(np.int16), 5)):
+    again = lib.own_open(3, one.ctypes.data, 7)
+    assert lib.own_rows(again, text, len(text), 0, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, len(rows), about.ctypes.data) == n
+    levels[:] = 0
+    levels[np.arange(n), best] = 12
+    lib.own_said(again, rows.ctypes.data, moves.ctypes.data, n, q.ctypes.data, d.ctypes.data, best.ctypes.data, levels.ctypes.data, found.ctypes.data)
+    assert lib.own_write(again, path.encode(), b"{}", 1, 2) == n
+    lib.own_close(again)
+    with open(path, "rb") as f:
+        data = f.read()
+    at = next(at for name_, body, at in plain.chunks(data) if name_ == "LUXB")
+    block = data[at + 8:at + 8 + int.from_bytes(data[at + 4:at + 8], "little")]
+    step = np.clip(np.rint(np.arccos(-q.astype(np.float64)) * 1023 / np.pi), 0, 1023)
+    v = -np.cos(np.pi * step / 1023)
+    cp = np.clip(np.rint(660.6 * v / (1 - 0.9751875 * v ** 10)), -30000, 30000).astype(int)
+    m = moves[np.arange(n), np.where(found < 0, best, found)].astype(int)
+    same_rows = rows[:n].copy()
+    for at, x in ((24, (m >> 12) << 14 | (m & 63) << 8 | (m >> 6 & 63) << 2), (26, np.where(cp < 0, -2 * cp - 1, 2 * cp)), (28, np.where(found < 0, 9998, 9999))):
+        same_rows[:, at], same_rows[:, at + 1] = x >> 8 & 255, x & 255
+    a, b = records(block, mode, True), records(same_rows.tobytes(), mode, False)
+    check(a == b and len(a[0]) > 32 * n // 3 and (mode != 5 or len(a[1]) > 32 * n // 9), f"the feeder reads {name} out of both formats alike: {len(a[0]) // 32:,} records and {len(a[1]) // 32:,} behind an answer")
 # positions with the way to them, as our engine's searches name them: the first games once more, each a search from its first position that goes on by chance here and there
 tree, words = lib.own_open(6, one.ctypes.data, 8), []
 f, there, dice = io.StringIO(text.decode()), 0, np.random.default_rng(6)

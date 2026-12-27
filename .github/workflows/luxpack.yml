@@ -3,7 +3,7 @@ name: luxpack
 on:
   push:
     branches: [ luxpack ]
-    paths: [ "luxpack/**", "t4/own.cpp", "t4/own_test.py", "t4/score.py", "t4/score_test.py", ".github/workflows/luxpack.yml" ]
+    paths: [ "luxpack/**", "t4/feed.cpp", "t4/feed.py", "t4/own.cpp", "t4/own_test.py", "t4/score.py", "t4/score_test.py", ".github/workflows/luxpack.yml" ]
 
 jobs:
   check:

@@ -4,6 +4,7 @@
 // The way of a position:
 //   fetch    a few connections read stretches of the files, 32 MB each and in random order over all of them, by HTTP range requests.
 //            A binpack is a row of independent chunks of about 1 MB. A stretch is cut into its chunks and these go into the window
+//            A luxpack file, our own format, is a row of independent blocks as well, and a block is a chunk here
 //   window   a file on the local disk that holds some GB of every source at any time. A new chunk takes the place of one that was read
 //            most often, so the window goes through all files while the machine is there
 //   decode   threads take chunks out of the window at random, follow the games through, keep what the table of chances lets stay and
@@ -16,7 +17,7 @@
 // position's men are gathered with PEXT and PDEP instead of one by one. Known ideas in it, all described in the Chess Programming Wiki: reach
 // along rays cut at the first man (classical approach) and a board in four bit planes (quad bitboards).
 //
-// Build: g++ -O3 -march=native -std=c++20 -shared -fPIC -pthread feed.cpp -o libfeed.so -lcurl
+// Build: g++ -O3 -march=native -std=c++20 -shared -fPIC -pthread feed.cpp -o libfeed.so -lcurl -lzstd
 #include <curl/curl.h>
 #include <fcntl.h>
 #include <immintrin.h>
@@ -49,6 +50,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "../luxpack/luxpack.h"
 
 #if !defined(__AVX2__) || !defined(__BMI2__) || !defined(__LZCNT__)
 #error "feed.cpp needs a processor with AVX2 and BMI2, and -march=native"
@@ -237,6 +240,7 @@ struct Reader {   // what a thread needs to read chunks
     u64 raw = 0, marked = 0, kept = 0;
     u8 at[72];               // the man on a square, right where one stands
     Snap snap[BATCH + 8];
+    std::unique_ptr<luxpack::Block> lux;   // made for the first block of that kind
     Reader() { std::memset(at, NOBODY, sizeof at); }
 };
 
@@ -575,6 +579,71 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
     return true;
 }
 
+// The same for a block of a luxpack file. A row's place in its game says nothing here. With `answers` come the positions behind the best moves that a search has found, as in answer()
+template <bool Every> static bool read_lux(Reader& R, const u8* p, u32 n)
+{
+    static const std::array<std::int16_t, 1024> label = [] {   // centipawns by the value's step
+        std::array<std::int16_t, 1024> t{};
+        for (int a = 0; a < 1024; ++a) {
+            const double q = luxpack::value_of(a);
+            t[size_t(a)] = std::int16_t(std::clamp(std::lround(660.6 * q / (1 - 0.9751875 * std::pow(q, 10))), -30000L, 30000L));
+        }
+        return t;
+    }();
+    Snap* out = R.snap;
+    const auto put = [&](v4 planes, u64 all, bool black, int score, bool takes, bool answered) {
+        Game g{};
+        g.planes = planes;
+        g.us = black ? planes[3] : all & ~planes[3];
+        g.them = all ^ g.us;
+        g.to = takes ? g.them : 0;   // enter() asks no more of a move
+        g.score = score;
+        Snap* const next = enter<Every>(*R.odds, out, R.state, R.marked, g, !black, R.loud == 1);
+        if (next != out && answered)
+            out->tail |= 1ull << 41;
+        out = next;
+        if (out - R.snap >= BATCH) {
+            settle<Every>(R, out);
+            out = R.snap;
+        }
+    };
+    try {
+        if (!R.lux)
+            R.lux = std::make_unique<luxpack::Block>();
+        luxpack::Block& b = *R.lux;
+        if (!R.answers) {
+            b.open(p, n, luxpack::WANT_FLAGS);
+            b.quick([&](luxpack::v4 planes, u64 all, bool black, int a, unsigned said) { put(v4(planes), all, black, label[size_t(a)], said & luxpack::LOUD, false); });
+        } else {
+            luxpack::Pack k;
+            std::vector<luxpack::Position> at;
+            b.open(p, n);
+            b.whole(k, &at);
+            for (size_t i = 0; i < at.size(); ++i) {
+                const luxpack::Said& s = k.said[i];
+                const luxpack::Position& q = at[i];
+                const int score = label[s.won];
+                const luxpack::Move m = s.found == 255 ? luxpack::Move{} : luxpack::Legal(luxpack::turned(q)).pick(s.found);
+                const u64 to = s.found == 255 ? 0 : 1ull << (m.to ^ (q.black ? 56 : 0));
+                const bool takes = s.found == 255 ? s.flags & luxpack::LOUD : m.kind != luxpack::CASTLE && (to & q.all);   // a binpack has the found move in the row, too
+                put(v4(q.planes), q.all, q.black, score, takes, false);
+                if (s.found == 255)
+                    continue;
+                luxpack::Line l;
+                l.begin(q);
+                l.make({u8(m.from ^ (q.black ? 56 : 0)), u8(m.to ^ (q.black ? 56 : 0)), m.kind});
+                if (!wins_something(v4(l.p.planes), l.p.all, !l.p.black))
+                    put(v4(l.p.planes), l.p.all, l.p.black, -score, false, true);
+            }
+        }
+        R.raw += b.rows;
+    } catch (const std::exception&) {
+        return false;
+    }
+    settle<Every>(R, out);
+    return true;
+}
+
 // ---------------------------------------------------------------- the files on Hugging Face
 
 constexpr u32 ROOM = (1 << 20) + (1 << 16);   // the largest chunk: 1 MiB and what a game more takes
@@ -614,6 +683,7 @@ struct File {
     double until = 0;               // how long we use it
     std::atomic<double> shut{0};    // it is left alone until then
     std::atomic<int> failures{0};   // stretches in a row that did not come
+    bool lux = false;               // a luxpack file
 };
 
 using Keep = std::function<bool(u64 at, const u8* data, u32 n)>;   // takes a chunk, whose header stands at byte `at` of the file
@@ -626,8 +696,9 @@ struct Cutter {
     bool in_step = false;    // whether a chunk is known to begin at the front
     bool done = false;
     int lost = 0;            // how often no chunk stood where one had to
+    const char* name;        // what a chunk begins with
 
-    Cutter(u64 from, u64 to, u64 length) : at(from), stop(to), size(length), buf(size_t(5) << 19) {}
+    Cutter(u64 from, u64 to, u64 length, bool lux) : at(from), stop(to), size(length), buf(size_t(5) << 19), name(lux ? "LUXB" : "BINP") {}
 
     bool take(const char* p, size_t n, const Keep& keep)
     {
@@ -638,13 +709,18 @@ struct Cutter {
         std::memcpy(buf.data() + have, p, n);
         have += n;
         size_t i = 0;
+        const auto last = [&](const u8* b) { return *name == 'L' && !std::memcmp(b, "LUXI", 4); };   // the index behind a luxpack file's last block
         while (at + i < stop && have - i >= 8) {
             const u8* b = buf.data() + i;
             u32 m = 0;
             const size_t left = have - i;
             std::memcpy(&m, b + 4, 4);
-            const bool head = !std::memcmp(b, "BINP", 4) && m >= 34 && m <= ROOM;
+            const bool head = !std::memcmp(b, name, 4) && m >= 34 && m <= ROOM;
             if (in_step) {
+                if (last(b)) {
+                    done = true;
+                    return true;
+                }
                 if (!head) {
                     in_step = false;
                     ++lost;
@@ -656,13 +732,13 @@ struct Cutter {
                     return false;
                 i += size_t(8) + m;
             } else if (!head) {
-                const void* q = memmem(b + 1, left - 1, "BINP", 4);
+                const void* q = memmem(b + 1, left - 1, name, 4);
                 i = q ? size_t(static_cast<const u8*>(q) - buf.data()) : have - 3;
             } else if (at + i + 8 + m == size) {
                 in_step = true;
             } else if (left < size_t(12) + m) {
                 break;
-            } else if (!std::memcmp(b + 8 + m, "BINP", 4)) {   // four letters may stand there by chance, a second header where the size says does not
+            } else if (!std::memcmp(b + 8 + m, name, 4) || last(b + 8 + m)) {   // four letters may stand there by chance, a second header where the size says does not
                 in_step = true;
             } else {
                 ++i;
@@ -723,7 +799,7 @@ public:
     // Reads the chunks that begin in [from, to) of a file. It goes on where it was after a failure, and gives up after some. False: given up
     bool stretch(File& f, u64 from, u64 to, Traffic& traffic, const Keep& keep)
     {
-        Cutter cut(from, to, f.size);
+        Cutter cut(from, to, f.size, f.lux);
         traffic_ = &traffic;
         const u64 end = std::min(to + ROOM + 8, f.end);
         for (int tries = 0; !stop_;) {
@@ -937,6 +1013,7 @@ struct Slot {   // a chunk's place in the window
     u8 state = EMPTY;
     u32 size = 0, uses = 0;
     u64 last = 0;   // the number of its last reading among all of the source
+    bool lux = false;
 };
 
 struct Source {
@@ -997,6 +1074,7 @@ int parse(const std::string& line, File& f)
         throw std::runtime_error("this is no line about a file: " + line);
     f.name = x[1];
     f.url = x[2];
+    f.lux = f.url.ends_with(".luxpack");
     f.size = std::strtoull(x[3].c_str(), nullptr, 10);
     f.end = std::min<u64>(f.size, std::strtoull(x[4].c_str(), nullptr, 10));
     f.sum = x[5];
@@ -1325,14 +1403,14 @@ private:
                 }
             }
             Source& s = *t.source;
-            c.stretch(*t.file, t.from, t.to, s.traffic, [&](u64, const u8* data, u32 n) { return store(s, data, n); });
+            c.stretch(*t.file, t.from, t.to, s.traffic, [&](u64, const u8* data, u32 n) { return store(s, data, n, t.file->lux); });
             std::lock_guard<std::mutex> lk(mu_);
             s.coming -= t.to - t.from;
             --s.busy;
         }
     }
 
-    bool store(Source& s, const u8* data, u32 n)
+    bool store(Source& s, const u8* data, u32 n, bool lux)
     {
         int k;
         {
@@ -1347,7 +1425,7 @@ private:
         window_write(s.base + u64(k) * ROOM, data, n);
         {
             std::lock_guard<std::mutex> lk(mu_);
-            s.slot[k] = Slot{FULL, n, 0, 0};
+            s.slot[k] = Slot{FULL, n, 0, 0, lux};
             s.fresh.push_back(u32(k));
             ++s.chunks;
         }
@@ -1381,6 +1459,7 @@ private:
             s.slot[k].last = ++s.readings;
             ++s.slot[k].uses;
             const u32 n = s.slot[k].size;
+            const bool lux = s.slot[k].lux;
             std::unique_ptr<Block> got[2];
             for (Outlet& o : outlet)   // a chunk of searched positions gives two kinds. One that has plenty is left out
                 if (o.source == &s && (&o == need || int(o.ready.size()) + o.coming < 2 * READY)) {
@@ -1406,7 +1485,7 @@ private:
                     got[j]->n = got[j]->at = 0;
             }
             R->answers = got[1] && &s == &source[2];
-            const bool good = data && read_chunk<false>(*R, data, data + n);
+            const bool good = data && (lux ? read_lux<false>(*R, data, n) : read_chunk<false>(*R, data, data + n));
             const double u = now();
             lk.lock();
             s.disk += t - r;
@@ -1538,7 +1617,7 @@ void feed_loud(const u8* rec, i64 n, u8* out)
 
 // ---- for feed_test.py
 
-// One chunk without its header. mode 0: as the feeder reads it, 1: the same in the file's order, 2: every position but the marked ones in
+// One chunk without its header. split: 1000 and more for a block of a luxpack file, 1000 more than it says. mode 0: as the feeder reads it, 1: the same in the file's order, 2: every position but the marked ones in
 // the file's order, 5: as 1, with the positions behind the answers. Records of fewer men than `split` go to the second buffer, or those positions. counts: positions read, marked ones left out, kept. Gives
 // the records of the first buffer, -1 for broken data
 i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mode, int split, void* out, void* out2, i64 room, i64* counts)
@@ -1550,12 +1629,15 @@ i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mod
     R->odds = static_cast<const Chances*>(chances);
     R->state = *state;
     R->dice = mix(*state);
-    R->split = unsigned(split);
+    const bool lux = split >= 1000;
+    R->split = unsigned(split) % 1000;
     R->ordered = mode != 0;
     R->answers = mode == 5;
     R->into[0] = &a;
     R->into[1] = &b;
-    const bool good = mode == 2 ? read_chunk<true>(*R, copy.data(), copy.data() + n) : read_chunk<false>(*R, copy.data(), copy.data() + n);
+    const bool good = lux         ? (mode == 2 ? read_lux<true>(*R, copy.data(), n) : read_lux<false>(*R, copy.data(), n))
+                      : mode == 2 ? read_chunk<true>(*R, copy.data(), copy.data() + n)
+                                  : read_chunk<false>(*R, copy.data(), copy.data() + n);
     *state = R->state;
     counts[0] = i64(R->raw);
     counts[1] = i64(R->marked);
@@ -1627,7 +1709,7 @@ i64 feed_pull(const char* line, u64 from, u64 to, u8* out, i64 room, i64* info)
         const bool good = c.stretch(f, from, to, traffic, [&](u64 at, const u8* data, u32 n) {
             if (have + 8 + i64(n) > room)
                 return false;
-            std::memcpy(out + have, "BINP", 4);
+            std::memcpy(out + have, f.lux ? "LUXB" : "BINP", 4);
             std::memcpy(out + have + 4, &n, 4);
             std::memcpy(out + have + 8, data, n);
             have += 8 + i64(n);

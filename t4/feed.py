@@ -93,7 +93,7 @@ OLDER = {   # Leela's games of older years. Their labels were made without the r
                                   ("test80-2023-07-jul-2tb7p.min-v2.v6", 16521032727), ("test80-2023-08-aug-2tb7p.v6.min", 7294509271), ("test80-2023-09-sep-2tb7p.min-v2.v6", 8627821314),
                                   ("test80-2023-10-oct-2tb7p.min-v2.v6", 7981817319), ("test80-2023-11-nov-2tb7p.min-v2.v6", 7214046403), ("test80-2023-12-dec-2tb7p.min-v2.v6", 7987875858)),
     "vondele/from_kaggle_1_relabel": tuple((f"leela96-filt-v2.min.split_{k}", size) for k, size in enumerate((19550050458, 19548579082, 19549769139, 19549070571, 19548894060)))}
-STORED = {"off": "random", "step": "random", "own": "extra", "tree": "extra",   # packages in the project's own store that score.py makes, and the source that they join
+STORED = {"off": "random", "step": "random", "own": "extra", "tree": "extra", "step-luxpack": "random", "own-luxpack": "extra", "tree-luxpack": "extra",   # packages in the project's own store that score.py makes, and the source that they join
           "away50": "games", "away100": "games"}                               # the games of seven months with other values, made by twins.py
 RANDOM = (615448796, 614437942, 615293076, 615135384, 639619588, 639658450, 639959418, 663480334)
 SEARCHED = [int(x) for x in """
@@ -201,16 +201,16 @@ def chances(text=GAMES3):
     return first.astype(np.uint8), more.astype(np.uint8), chance, (2.0 ** 32 / chance.astype(np.float64)).astype(np.float32)
 
 
-def built(name, *more):
-    """A C++ file beside this one as a library, built when that is not there or older. more: libraries that it needs besides curl's"""
+def built(name):
+    """A C++ file beside this one as a library, built when that is not there or older"""
     src, so = os.path.join(HERE, name), os.path.join(HERE, f"lib{name.removesuffix('.cpp')}.so")
-    parts = [src, os.path.join(HERE, "feed.cpp"), *([os.path.join(HERE, "..", "luxpack", "luxpack.h")] if more else [])]
+    parts = [src, os.path.join(HERE, "feed.cpp"), os.path.join(HERE, "..", "luxpack", "luxpack.h")]
     if not os.path.exists(so) or os.path.getmtime(so) < max(map(os.path.getmtime, parts)):
         tmp, cxx = f"{so}.{os.getpid()}", os.environ.get("CXX", "g++")
-        need = "It needs a compiler and curl's headers: apt-get install -y g++ libcurl4-openssl-dev ca-certificates"
+        need = "It needs a compiler and the headers of curl and zstd: apt-get install -y g++ libcurl4-openssl-dev libzstd-dev ca-certificates"
         if shutil.which(cxx) is None:
             raise RuntimeError(f"no {cxx} to build {name} with. {need}")
-        r = subprocess.run([cxx, "-O3", "-march=native", "-std=c++20", "-shared", "-fPIC", "-pthread", src, "-o", tmp, "-lcurl", *more], capture_output=True, text=True)
+        r = subprocess.run([cxx, "-O3", "-march=native", "-std=c++20", "-shared", "-fPIC", "-pthread", src, "-o", tmp, "-lcurl", "-lzstd"], capture_output=True, text=True)
         if r.returncode:
             raise RuntimeError(f"{cxx} on {name}: {r.stderr.strip()[-3000:]}\n{need}")
         os.replace(tmp, so)

@@ -81,7 +81,7 @@ _LIB = None
 def library():
     global _LIB
     if _LIB is None:
-        lib = feed.built("own.cpp", "-lzstd")   # which holds offpath.cpp and search.cpp too
+        lib = feed.built("own.cpp")   # which holds offpath.cpp and search.cpp too
         p, n, u = ctypes.c_void_p, ctypes.c_int64, ctypes.c_uint64
         lib.off_rows.restype, lib.off_rows.argtypes = n, [p, u, u, ctypes.c_uint32, p, p, p, n]
         lib.own_open.restype, lib.own_open.argtypes, lib.own_close.restype, lib.own_close.argtypes = p, [u, p, n], None, [p]
