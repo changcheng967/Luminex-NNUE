@@ -1,0 +1,3 @@
+# what a run should learn, each 50,000 steps from V5's end and played against X0. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
+N3
+N4

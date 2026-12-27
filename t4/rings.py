@@ -143,6 +143,11 @@ class Rings:
             at += r.k
         return rec.view(torch.uint8)
 
+    def weight(self):
+        """The mean of the weights that the first source's records carry"""
+        r = self.rings[0]
+        return float(r.data[:r.full * r.k].view(torch.float32)[:, 7].mean(dtype=torch.float64))
+
     def news(self):
         said = [(r.kind, *r.news()) for r in self.rings]
         text = "rings full" if all(full == 1 for _, full, _ in said) else "rings " + ", ".join(f"{kind} {full:.0%}" for kind, full, _ in said)
