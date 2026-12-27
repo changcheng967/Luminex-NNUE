@@ -75,6 +75,11 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #define TWORDS (ROWS * 16)   // words of a tile
 #define OUTS 9
 #define DENSE 64             // rows of a block that go over the tensor cores at most, eight at a time
+// With JOINED a block serves a region of the king's places, and his row stands in the lists. Then forward() takes the row of zeros for him, and the sum over all views, which the bias needs,
+// goes to the row of a pawn on b1, which nobody uses
+#ifndef JOINED
+#define JOINED 0
+#endif
 #define KING_ROW(b) (640 + ((31 - ((b) & 31)) >> 2) * 8 + 4 + ((31 - ((b) & 31)) & 3))   // the view's own king stands on this one square of its block, in every view
 DEV int imin(int a, int b) { return a < b ? a : b; }
 DEV int imax(int a, int b) { return a > b ? a : b; }
@@ -206,7 +211,7 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                                                               const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early) {
     int unit = blockIdx.x;
     if (unit >= ustart[BLOCKS]) return;
-    int b = block_of(ustart, unit), king = KING_ROW(b) * 4;
+    int b = block_of(ustart, unit), king = JOINED ? 0 : KING_ROW(b) * 4;
     int tid = threadIdx.x, lane = tid & 31, q = lane >> 2, s = lane & 3;
     int first = bg[b] + (unit - ustart[b]) * (4 * FW) + (tid >> 5), end = bg[b + 1];
     const int many = sets[b];
@@ -374,7 +379,7 @@ extern "C" __global__ __launch_bounds__(1024) void sort_out(const int* bg, const
     __syncthreads();
     for (int i = tid; i < BLOCKS * 24; i += 1024)
         if (bits[i]) atomicOr(used + i, bits[i]);
-    if (tid < BLOCKS && bg[tid + 1] > bg[tid]) atomicOr(used + tid * 24 + (KING_ROW(tid) >> 5), 1u << (KING_ROW(tid) & 31));
+    if (!JOINED && tid < BLOCKS && bg[tid + 1] > bg[tid]) atomicOr(used + tid * 24 + (KING_ROW(tid) >> 5), 1u << (KING_ROW(tid) & 31));
 }
 
 // The steps that a row was left out of, all at once, before a forward pass reads it. last [96 * 768]: the step after which backward() left it. In k steps without a gradient m falls by b1^k,
@@ -534,7 +539,7 @@ DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's
 extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* most, const int* gkind,
                                                                const uint4* lists, const int* dense, const int* sets, const u32* mask, const u32* cc, const u32* gzh, const uint4* w2b, const float* gain, u32* gx,
                                                                float* dw2, int* dbias, const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed) {
-    const int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31, king = KING_ROW(b);
+    const int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31, king = JOINED ? 1 : KING_ROW(b);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3;
     for (int i = tid; i < (int)(sizeof(Room) / 16); i += BW * 32) ((uint4*)room)[i] = make_uint4(0u, 0u, 0u, 0u);
     __syncthreads();
@@ -670,7 +675,7 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
     const size_t base = (size_t)unit * (TWORDS / 4);
     for (int i = tid; i < ROWS * 4; i += BW * 32) {   // eight weights
         const int row = i >> 2, square = row & 63;
-        if (row < 128 ? square < 8 || square >= 56 : row >> 6 == 10 && row != king) continue;   // no pawn ever stands there, and the view's own king has one square
+        if (row < 128 ? square < 8 || square >= 56 : !JOINED && row >> 6 == 10 && row != king) continue;   // no pawn ever stands there, and the view's own king has one square
         if (lazy && !(used[b * 24 + (row >> 5)] >> (row & 31) & 1u)) continue;
         if (SPLIT && (row < 128 ? (i & 3) < 2 : row < 640 && (i & 3) >= 2)) {   // these weights stay nought
             if (t == 0 && (i & 3) == 0) last[b * ROWS + row] = done + 1;

@@ -21,6 +21,9 @@ typedef unsigned char u8;
 #define WARPS 16          // of a block, two blocks fill a multiprocessor
 #define SHARE 256         // positions a block takes
 #endif
+#ifndef JOINED
+#define JOINED 0          // 1: the view's own king has a row in the list as everybody has, since his region has several squares, see REGIONS in rows.h
+#endif
 #define PAIRS 80          // pairs of men that are told, about 60 are the most seen. With the seven other rows and nine zeros they fill a list of 96
 
 // The bits of a man's word: his row of the board table in White's view (0 to 9) and in Black's (16 to 25), his square (26 to 31) and what he does
@@ -171,7 +174,7 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             const int ahead = (begins ? men - evens : evens) - (((begins ? odd : even) & king) != 0);
             int j = rank - ((alike & before & king) != 0) + ((s & 1) != begins ? ahead : 0);
             u32 row = v ? (own >> 10) & 0xFFC0u : own << 6;
-            if (king & me) { j = men - 1; row = 0; }
+            if (king & me) { j = men - 1; row = JOINED ? row : 0; }
             if (!on) { j = lane; row = 0; }
             lists[(u64)slot[v] * 32 + j] = (u16)row;
         }

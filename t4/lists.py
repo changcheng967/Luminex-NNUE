@@ -112,7 +112,7 @@ def book_of(lo, hi):
 
 
 class Lists:
-    def __init__(self, rows, slots, dev="cuda"):
+    def __init__(self, rows, slots, dev="cuda", joined=False):   # joined: JOINED in lists.h
         shapes, balances = vocabulary(rows.shapes), vocabulary(rows.balances)
         to = lambda x: torch.from_numpy(x).to(dev)   # noqa: E731
         lo, hi = (np.concatenate(x) for x in zip((shapes[0] & 0xFFFFFFFF, shapes[0] >> 32), balance_words(balances[0])))
@@ -126,7 +126,7 @@ class Lists:
         self.book_hi = self.book[:, 1].clone()
         self.moves, self.small = to(moves.view(np.int16)), to(small_tables().view(np.int32))
         self.row = to(row_numbers(rows.attack_table, len(shapes[0]), len(balances[0])))
-        self.defines = dict(constants, WARPS=16, SHARE=256)   # warps in a block, positions a block takes
+        self.defines = dict(constants, WARPS=16, SHARE=256, JOINED=int(joined))   # warps in a block, positions a block takes
         with open(os.path.join(HERE, "lists.h"), encoding="utf-8") as f:
             self.mod = Module(f.read(), self.defines, "lists.h")
         self.k = self.mod.kernel("make_lists", carveout="shared")

@@ -133,7 +133,7 @@ class Reference:
         for name, (q, s) in N.tail8(net).items():
             self.whole[name], self.scales[name] = q.to(device).float(), s.to(device)
             self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(128 if plain and name == "W2" else 127))).to(device)
-        self.plain, self.rows = plain, rows or Rows(net.pawn, net.baln, device)
+        self.plain, self.rows = plain, rows or Rows(net.pawn, net.baln, device, getattr(net, "regions", None))
         self.gates = getattr(net, "gates", None)
         self.shared = relation_lanes(self.gates, device)
 

@@ -1,0 +1,9 @@
+{
+  "like": "V5",
+  "name": "X0",
+  "what": "50,000 steps on one cosine from V5's end on its own mix, the control for the shapes X1 to X6, which are read by their held-out losses",
+  "start": {
+    "run": "V5"
+  },
+  "steps": 50000
+}

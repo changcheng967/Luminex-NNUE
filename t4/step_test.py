@@ -1,5 +1,6 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
     python t4/step_test.py FOLDER        the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder"""
+import json
 import os
 import sys
 
@@ -126,6 +127,18 @@ for form in ("pairs", "pawns", "fours"):   # the second layer reads products wit
     compare(T, start, 3, form + ", ", shut("cuda") if form == "pawns" else None)
     if form == "fours":
         print(f"{T.opened(few):.1%} of the gates are open")
+tables = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "regions.json"), encoding="utf-8"))
+for fact in (0, 1, 3, 4):   # regions of the king's places, alone and with a fact that chooses between two sets of rows
+    start = files.joined(net, [fact, tables[str(fact)]], rec)
+    T = Step(start, N)
+    T.choose(rec)
+    far = heldout.measure(sets["DISJOINT"], T.values(sets["DISJOINT"]))["loss"] / heldout.measure(sets["DISJOINT"], S.values(sets["DISJOINT"]))["loss"] - 1
+    check(f"regions with the fact {fact} begin near the network", 0 <= far < 0.2, f"{far:+.2%} of its loss on games")
+    compare(T, start, tag=f"regions with the fact {fact}, ")
+    if not fact:
+        whole = files.spread(start)
+        off = (Step(whole, N).values(few) - T.values(few)).abs()
+        check("regions in the engine's blocks", float(off.max()) < 1, f"largest difference {float(off.max()):.3f} centipawns")
 del T
 
 # the forms of smalls.py begin where the network stands, and what they share with it has the same gradient

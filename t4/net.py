@@ -215,6 +215,56 @@ def gated(net, gates, seed=1):
     return fresh(new, L1 if GATES[gates] == 1 else 2 * L1, seed)
 
 
+def joined(net, regions, rec, device="cuda"):
+    """A network whose board table has the blocks that regions = (fact, table) name, see REGIONS in rows.h, for a training run to begin with. A row is the mean of the given network's rows that it
+    stands for, by their use in the records rec, and what is left between two places of a region goes into the row of the view's own king. No engine's file for a fact yet, spread() makes one without"""
+    from rows import Rows
+    new, own = copy.copy(net), 10 * 64   # the first row of the view's own king
+    new.regions = regions
+    old, now = (Rows(net.pawn, net.baln, device, r)(rec)[0].long() for r in (getattr(net, "regions", None), regions))
+    pair, many = torch.unique((old * BOARD_ROWS + now)[old >= 0], return_counts=True)
+    old, now, many = pair // BOARD_ROWS, pair % BOARD_ROWS, many.double()
+    W = net.board.to(device)
+    W = W.double() / 2.0 ** 27 if W.dtype == torch.int32 else W.double() / (1 if W.is_floating_point() else 2048)
+    king = (old % 768 >= own) & (old % 768 < own + 64)   # one of these pairs for each place and block that go together
+    part, at = torch.unique((old // 768) * 96 + now // 768, return_inverse=True)   # the places in their new blocks
+    views = torch.zeros(len(part), dtype=torch.float64, device=device).index_add_(0, at[king], many[king])
+    off, men = torch.zeros((len(part), L1), dtype=torch.float64, device=device), torch.zeros(len(part), dtype=torch.float64, device=device).index_add_(0, at[~king], many[~king])
+    o, n, a, m = old[~king], now[~king], at[~king], many[~king]
+    uses = torch.zeros(BOARD_ROWS, dtype=torch.float64, device=device).index_add_(0, n, m)
+    B = torch.zeros((BOARD_ROWS, L1), dtype=torch.float64, device=device)
+    for _ in range(4):   # the rows of a region, then how far each man of a place lies from them in the mean
+        B.zero_()
+        for i in range(0, len(o), 65536):
+            s = slice(i, i + 65536)
+            B.index_add_(0, n[s], (W[o[s]] - off[a[s]]) * m[s, None])
+        B /= uses.clamp(min=1)[:, None]
+        far = torch.zeros_like(off)
+        for i in range(0, len(o), 65536):
+            s = slice(i, i + 65536)
+            far.index_add_(0, a[s], (W[o[s]] - B[n[s]]) * m[s, None])
+        off = far / men.clamp(min=1)[:, None]
+    places = torch.tensor(regions[1], device=device).view(3, -1, 32)
+    for block in range(96):   # a row that no record uses: the mean of all places of its region
+        there = [32 * p + q for p, _, q in (places == block).nonzero().tolist()]
+        none = (uses[768 * block:768 * (block + 1)] == 0).nonzero().view(-1)
+        if there and len(none):
+            B[768 * block + none] = W.view(96, 768, L1)[torch.tensor(there, device=device)][:, none].mean(0)
+    B[now[king]] = W[old[king]] + (far / views.clamp(min=1)[:, None])[at[king]]
+    new.board = torch.round(B * 2.0 ** 27).int().cpu()
+    return new
+
+
+def spread(net):
+    """The network of a table without a fact in the engine's own blocks, one for each place of the king: every place has its region's rows"""
+    fact, table = net.regions
+    if fact:
+        raise ValueError("the engine cannot choose its rows by a fact yet")
+    new = copy.copy(net)
+    new.board, new.regions = net.board.view(96, 768, L1)[torch.tensor(table)].reshape(BOARD_ROWS, L1).clone(), None
+    return new
+
+
 def drawn(net, gates=None, seed=1, alike=False):
     """A network that knows nothing yet: the board table drawn at random, the relation table and the first layer's bias at nought. The given one lends its vocabularies. gates: the form.
     alike: all 96 blocks begin with the same 768 rows, so that a lane, which the second layer reads alike for every block, means the same in each of them from the start"""

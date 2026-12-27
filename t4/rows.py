@@ -113,11 +113,15 @@ def hash_table(keys, draws=48):
 
 
 class Rows:
-    def __init__(self, pawn, baln, device="cuda"):
+    def __init__(self, pawn, baln, device="cuda", regions=None):
+        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h"""
         shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
         balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
         self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift,
                             BALANCE_KEYS=len(baln), BALANCE_MUL=f"{balance_mul:#x}ull", BALANCE_SHIFT=balance_shift)
+        if regions:
+            fact, table = regions
+            self.defines.update(FACT=fact, CLASSES=len(table) // 96, REGIONS="{" + ",".join(map(str, table)) + "}")
         self.shapes, self.balances = (torch.from_numpy(t.view(np.int64)).to(device) for t in (shapes, balances))
         self.attack_table = attack_table()
         self.attacks = torch.from_numpy(self.attack_table.reshape(-1)).to(device)

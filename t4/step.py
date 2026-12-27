@@ -11,7 +11,7 @@ gradients pass it as if it were not there.
 Step(net, 131072, without=("pairs",)) leaves families of relation rows out, by their names in rows.FAMILIES: no view has them and their weights are nought. small names a form of the small layers
 that smalls.py knows, for experiments: such a network has no file for the engine yet. decided is Tail's, a loss that cares less for positions that are won or lost anyway, and so
 are uneven, which weighs a value that is too high more than one that is too low, and level, which weighs even positions less. A network with
-gates, as net.gated() makes one, says so itself. plain: the second layer reads a lane times itself in steps of 1/128, see PLAIN in board.h."""
+gates, as net.gated() makes one, and one with regions of the king's places, as net.joined() does, say so themselves. plain: the second layer reads a lane times itself in steps of 1/128, see PLAIN in board.h."""
 import math
 import os
 
@@ -57,16 +57,17 @@ class Step:
         Kusupati and others 2022"""
         self.N, self.dev, self.timer, self.engine, self.seam = positions, dev, Timer(), engine, seam
         self.timer.on = False
-        rows = Rows(net.pawn, net.baln, dev)
+        joined = bool(getattr(net, "regions", None))
+        rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None
         if nest:
             self.quick.W2 = self.tail.W2   # for the scales of its whole numbers
         S = self.board.slots
-        self.rows, self.lists, self.relation = rows, Lists(rows, S), Pairs(S, self.timer)
+        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer)
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
         self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind = 0, True, False

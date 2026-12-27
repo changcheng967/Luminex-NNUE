@@ -108,12 +108,34 @@ struct List {   // the rows of one view: the first cap of them are kept, all are
 // The readout for a number of men, four of them to each. A run that softens the seams sets a bit in a record's flags, 6 for the readout below its own and 7 for the one above, see step.py
 HD int readout_of(int men, int flags) { return ((men - 1) >> 2) + (flags >> 7 & 1) - (flags >> 6 & 1); }
 
+// A network may join places of the king into regions, whose rows serve all of them, and choose its rows by one more fact. REGIONS is its table then, the block for each phase, each answer to
+// FACT (its two CLASSES, or one with 0) and each of the 32 places, and the row of the view's own king tells where in his region he stands
+#ifdef REGIONS
+#ifdef __CUDACC__
+static __constant__ const unsigned char BLOCK_OF[] = REGIONS;
+#else
+static const unsigned char BLOCK_OF[] = REGIONS;
+#endif
+HD int fact_of(const Board& b, int black) {
+    const u64 q[2] = {b.occ & ~b.c3 & b.c2 & ~b.c1 & ~b.c0, b.c3 & ~b.c2 & b.c1 & ~b.c0}, r[2] = {~b.c3 & ~b.c2 & b.c1 & b.c0, b.c3 & ~b.c2 & ~b.c1 & b.c0};
+    return FACT == 1 ? q[!black] != 0                                                         // the other side has a queen
+         : FACT == 2 ? (q[0] | q[1]) != 0                                                     // somebody has one
+         : FACT == 3 ? ((king_of(b, 0) ^ king_of(b, 1)) & 4) != 0                             // the kings stand on different halves of the board
+         : FACT == 4 ? (q[!black] | r[!black]) != 0 : 0;                                      // the other side has a queen or a rook
+}
+#endif
+
 // A view's kind: its block of the board table (32 places of its king, and 32 more for 13 to 25 men, 64 more for 12 and fewer) times 16, plus 8
 // for the side that is not to move, plus the output bucket.
 HD int view_key(const Board& b, int men, int white_to_move, int black, int readout) {
     int k = king_of(b, black) ^ (black ? 56 : 0);
     if ((k & 7) < 4) k ^= 7;
-    int block = 31 - ((k >> 3) * 4 + (k & 7) - 4) + (men >= 26 ? 0 : men >= 13 ? 32 : 64);
+    int phase = men >= 26 ? 0 : men >= 13 ? 1 : 2, block = 31 - ((k >> 3) * 4 + (k & 7) - 4);
+#ifdef REGIONS
+    block = BLOCK_OF[(phase * CLASSES + fact_of(b, black)) * 32 + block];
+#else
+    block += 32 * phase;
+#endif
     return block * 16 + (white_to_move == black) * 8 + readout;
 }
 
