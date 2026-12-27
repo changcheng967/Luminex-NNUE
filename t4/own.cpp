@@ -529,7 +529,7 @@ i64 own_lines(const u8* row, i64 n, char* out, i64 room)
 
 // What Leela said of the next n rows, in their order: won less lost and drawn for the side to move, the place of her best move among the legal ones and the level of each, see luxpack.h. row and move:
 // as own_rows() gave them
-void own_said(void* h, const u8* row, const std::int16_t* move, i64 n, const float* q, const float* d, const std::int16_t* best, const u8* level)
+void own_said(void* h, const u8* row, const std::int16_t* move, i64 n, const float* q, const float* d, const std::int16_t* best, const u8* level, const std::int16_t* found)
 {
     luxpack::Pack& k = static_cast<Own*>(h)->tale->pack;
     for (i64 i = 0; i < n; ++i, row += 34, move += MOST, level += MOST) {
@@ -539,6 +539,7 @@ void own_said(void* h, const u8* row, const std::int16_t* move, i64 n, const flo
         while (s.moves < MOST && move[s.moves] >= 0)
             ++s.moves;
         s.best = u8(best[i]);
+        s.found = found[i] < 0 ? 255 : u8(found[i]);
         const int m = move[best[i]], kind = m >> 12;
         s.flags = u8(kind == 3 || kind > 3 || (kind != 2 && (be64(row) >> (m >> 6 & 63) & 1)));   // LOUD. No row is in check
         k.said.push_back(s);

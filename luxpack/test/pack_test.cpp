@@ -23,7 +23,7 @@ static void add_levels(Pack& k)
     for (const Family& a : k.families) {
         std::vector<Line> line(1); line[0].begin(a.root);
         const auto one = [&](const Line& l) { const Legal m(turned(l.p)); std::vector<float> p(size_t(m.n)); double sum = 0; for (float& x : p) sum += x = float(std::exp(2 * bell(dice)) + 0.01); for (float& x : p) x = float(x / sum);
-            Said& s = k.said[r++]; s.moves = u8(m.n); const size_t at = k.levels.size(); k.levels.resize(at + p.size()); levels_of(p.data(), m.n, &k.levels[at]); if (m.n) s.best = u8(std::max_element(p.begin(), p.end()) - p.begin()); };
+            Said& s = k.said[r++]; s.moves = u8(m.n); const size_t at = k.levels.size(); k.levels.resize(at + p.size()); levels_of(p.data(), m.n, &k.levels[at]); if (m.n) s.best = u8(std::max_element(p.begin(), p.end()) - p.begin()); if (m.n && dice() % 3) s.found = dice() % 2 ? s.best : u8(dice() % unsigned(m.n)); };
         if (a.row) one(line[0]);
         for (u32 i = 0; i < a.nodes; ++i, ++n) { const Node& x = k.nodes[n]; line.resize(line.size() - x.back); Line l = line.back(); l.make(x.move); if (x.type != ON_THE_WAY) one(l); if (x.type != BESIDE) line.push_back(l); }
     }

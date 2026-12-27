@@ -57,6 +57,7 @@ A block begins with five u32: the version (2), the rows, the families, the moves
 | `PART` | the number of bytes that `LIKE` has in each of its 32 parts, a u32 each |
 | `LIKE` | how much the teacher likes each legal move, four bits each |
 | `TIES` | a byte for each row in which several moves are liked most |
+| `SEEK` | a byte for every row: the best move that a search has found. It is missing when none has looked |
 
 ### Families
 
@@ -115,6 +116,8 @@ Drawn is a step e from 0 to m, where `m = min(a, 1023 - a) / 8`, rounded down, i
 Of the two bits in `FLAG` the lower one is set when the teacher's best move takes a man or promotes a pawn, the upper one when the side to move is in check. So a trainer that wants quiet positions does not have to look for them.
 
 `LIKE` has a level from 0 to 15 for every legal move of a row. If p is the share of trust that the teacher gives to a move and p0 the least share of the position, the level is `15 (sqrt(p) - sqrt(p0))`, rounded. Since all shares add up to one, p0 follows from the levels. With n moves, s the sum of level / 15 and t the sum of its squares, `sqrt(p0) = (sqrt(s^2 - n (t - 1)) - s) / n`. When several moves share the highest level, `TIES` tells how many of these stand before her best one.
+
+`SEEK` is 0 where no search has looked for the best move, 1 where it found the teacher's own best one, and else 2 more than the move's number in the order below. The position behind such a move is one more to learn from, since a best move keeps the value.
 
 The levels of a block lie in 32 parts, one part after the other, two levels in a byte, the lower half first. Each part begins a new byte. A row's levels are taken one by one in the order of the moves, each from the part with the number 8 w + t. w is 1 when a man of the other side stands where the move arrives, else 2 when a pawn of that side attacks this square, else 3 when another man of that side attacks it, else 0. Attacks count as if the king of the side to move were not on the board, and castling arrives on the rook's square. t depends on the best level among the moves before in the same row: 0 for 0, 1 for 1, 2 for 2, 3 for 3, 4 for 4 and 5, 5 for 6 and 7, 6 for 8 to 10 and 7 for 11 and more. In this way levels that are alike lie together, and a move is told by what a reader knows of it anyway.
 

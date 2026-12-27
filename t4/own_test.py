@@ -131,7 +131,8 @@ dice, count = np.random.default_rng(5), (moves[:n] >= 0).sum(1)
 q, best = dice.uniform(-1, 1, n).astype(np.float32), (dice.random(n) * count).astype(np.int16)
 d, levels = ((1 - np.abs(q)) * dice.random(n)).astype(np.float32), (dice.integers(0, 9, moves[:n].shape) * (moves[:n] >= 0)).astype(np.uint8)
 levels[np.arange(n), best] = 12
-lib.own_said(h, rows.ctypes.data, moves.ctypes.data, n, q.ctypes.data, d.ctypes.data, best.ctypes.data, levels.ctypes.data)
+found = np.where(dice.random(n) < 0.5, -1, np.where(dice.random(n) < 0.5, best, (dice.random(n) * count).astype(np.int16))).astype(np.int16)   # what a search has found, if one has looked
+lib.own_said(h, rows.ctypes.data, moves.ctypes.data, n, q.ctypes.data, d.ctypes.data, best.ctypes.data, levels.ctypes.data, found.ctypes.data)
 path = os.path.join(tempfile.gettempdir(), "own_test.luxpack")
 check(lib.own_write(h, path.encode(), b"{}", 1, 2) == n, f"{n:,} rows go into a luxpack file, {os.path.getsize(path) / n:.2f} bytes each with shares made by dice")
 i = wrong = 0
@@ -143,6 +144,7 @@ with open(path, "rb") as f:
         ply = (int(rows[i, 28]) << 8 | int(rows[i, 29])) - 8100
         wrong += r["board"].epd(en_passant="legal") != b.epd(en_passant="legal") or min(255, b.halfmove_clock) != r["board"].halfmove_clock or abs(r["value"] - q[i]) > 0.0016 or abs(r["drawn"] - d[i]) > 0.026
         wrong += r["levels"] != list(levels[i, :count[i]]) or r["moves"].index(r["best"]) != best[i] or r["kind"] != (2 if ply >> 5 & 1 else 1)
+        wrong += (r["moves"].index(r["found"]) if "found" in r else -1) != found[i]
         i += 1
 check(not wrong, f"{i:,} rows of the file are what the scorer meant, {wrong} are not")
 # positions with the way to them, as our engine's searches name them: the first games once more, each a search from its first position that goes on by chance here and there
@@ -170,7 +172,7 @@ r, m, z = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.in
 k = lib.own_met(tree, told_, len(told_), r.ctypes.data, m.ctypes.data, z.ctypes.data, room, seen.ctypes.data)
 zero, first = np.zeros(k, np.float32), np.zeros((k, m.shape[1]), np.uint8)
 first[:, 0] = 1   # her best move is the first one everywhere
-lib.own_said(tree, r.ctypes.data, m.ctypes.data, k, zero.ctypes.data, zero.ctypes.data, np.zeros(k, np.int16).ctypes.data, first.ctypes.data)
+lib.own_said(tree, r.ctypes.data, m.ctypes.data, k, zero.ctypes.data, zero.ctypes.data, np.zeros(k, np.int16).ctypes.data, first.ctypes.data, np.full(k, -1, np.int16).ctypes.data)
 path = os.path.join(tempfile.gettempdir(), "own_tree.luxpack")
 check(k > 300 and seen[2] <= 1 and lib.own_write(tree, path.encode(), b"{}", 3, 3) == k, f"{seen[0]:,} positions with a way, {seen[2]} of them led elsewhere, give {k:,} rows in {os.path.getsize(path):,} bytes")
 with open(path, "rb") as f:

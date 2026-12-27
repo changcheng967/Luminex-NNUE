@@ -1,10 +1,10 @@
 // The command line tool of luxpack.
 //
 //   luxpack info FILE               what the file says of itself, its rows and the bytes of each column
-//   luxpack rows FILE [N]           the first rows as text: FEN, the value's step and the drawn one, flags, her best move, and the level of each legal move
+//   luxpack rows FILE [N]           the first rows as text: FEN, the value's step and the drawn one, flags, her best move, and the level of each legal move, and the best one that a search has found
 //   luxpack pack FILE OUT [FORM]    the same rows once more, as `packed` (the smallest, for disks and networks), `light` (the moves left as they are, quickest to read from memory for its size) or `plain`
 //   luxpack binpack FILE OUT        its rows as a binpack, 34 bytes each: position, her best move and her value in the centipawns that Leela's public binpacks have,
-//                                   660.6 q / (1 - 0.9751875 q^10). The rest has no place there
+//                                   660.6 q / (1 - 0.9751875 q^10). Where a search has looked for the best move it is that one, with the ply 9999. The rest has no place there
 //
 // Build: g++ -O3 -march=native -std=c++20 tool.cpp -o luxpack -lzstd
 #include "luxpack.h"
@@ -83,6 +83,8 @@ static int rows(File& f, u64 most)
                 l.each([&](Move m) { line += " " + name_of(way_of(m, at[r].black)) + ":" + std::to_string(k.levels[level + size_t(j++)]); });
                 level += s.moves;
             }
+            if (s.found != 255)
+                line += " | found " + name_of(way_of(Legal(turned(at[r])).pick(s.found), at[r].black));
             std::puts(line.c_str());
         }
     }
@@ -123,15 +125,16 @@ static int binpack(File& f, const char* path)
                 const unsigned code = bit & stepped ? 12 : bit & p.still ? 13 + dark : kind == KING && dark && p.black ? 15 : 2 * kind + dark;
                 row[8 + n / 2] |= u8(code << 4 * (n & 1));
             }
-            if (s.moves) {
-                const Way w = way_of(Legal(turned(p)).pick(s.best), p.black);
+            const bool found = s.found != 255;
+            if (s.moves || found) {
+                const Way w = way_of(Legal(turned(p)).pick(found ? s.found : s.best), p.black);
                 const unsigned type = w.kind == CASTLE ? 2 : w.kind == PASSANT ? 3 : w.kind > PROMOTE ? 1 : 0, code = type << 14 | w.from << 8 | w.to << 2 | (type == 1 ? w.kind - PROMOTE - KNIGHT : 0);
                 row[24] = u8(code >> 8), row[25] = u8(code);
             }
             const double q = value_of(s.won), cp = std::clamp(660.6 * q / (1 - 0.9751875 * std::pow(q, 10)), -30000.0, 30000.0);
             const int c = int(std::lround(cp)), word = c < 0 ? -2 * c - 1 : 2 * c;
             row[26] = u8(word >> 8), row[27] = u8(word);
-            row[28] = 9998 >> 8, row[29] = 9998 & 255;   // a position without a game, as others write it
+            row[28] = 9998 >> 8, row[29] = u8(found ? 9999 & 255 : 9998 & 255);   // a position without a game, as others write it
             row[30] = u8(p.clock >> 8), row[31] = u8(p.clock);
             wait.append(reinterpret_cast<const char*>(row), 34);
             if (wait.size() == CHUNK)

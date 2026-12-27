@@ -85,7 +85,7 @@ def library():
         p, n, u = ctypes.c_void_p, ctypes.c_int64, ctypes.c_uint64
         lib.off_rows.restype, lib.off_rows.argtypes = n, [p, u, u, ctypes.c_uint32, p, p, p, n]
         lib.own_open.restype, lib.own_open.argtypes, lib.own_close.restype, lib.own_close.argtypes = p, [u, p, n], None, [p]
-        lib.own_said.restype, lib.own_said.argtypes = None, [p, p, p, n, p, p, p, p]
+        lib.own_said.restype, lib.own_said.argtypes = None, [p, p, p, n, p, p, p, p, p]
         lib.own_write.restype, lib.own_write.argtypes = n, [p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
         lib.own_rows.restype, lib.own_rows.argtypes = n, [p, p, u, ctypes.c_int, p, p, p, n, p]
         lib.own_roots.restype, lib.own_roots.argtypes = n, [p, p, u, ctypes.c_int, p, n]
@@ -406,7 +406,7 @@ def main():
             q, d, best = judge(r, m, levels)
             if tale:
                 q1, d1, b1, l1 = q.float().cpu().numpy(), d.float().cpu().numpy(), best.short().cpu().numpy(), levels.cpu().numpy()
-                library().own_said(tale, rows.ctypes.data, moves.ctypes.data, n, q1.ctypes.data, d1.ctypes.data, b1.ctypes.data, l1.ctypes.data)
+                library().own_said(tale, rows.ctypes.data, moves.ctypes.data, n, q1.ctypes.data, d1.ctypes.data, b1.ctypes.data, l1.ctypes.data, answer.ctypes.data)
             out.add(finished(r, m, q, best, a1.long()).cpu().numpy())
             if t0 is None:   # the first pass builds the kernels
                 t0, done0 = time.time(), done + n

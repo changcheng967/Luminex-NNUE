@@ -788,6 +788,8 @@ struct Said {
     u8 drawn = 0, flags = 0;
     u8 best = 255;     // the number of her best move, 255 when it is not known
     u8 moves = 0;      // legal ones, for which levels are given. None: no levels
+    u8 found = 255;    // the number of the best move that a search has found, 255 when none has looked
+    u8 spare = 0;
 };
 
 struct Family {
@@ -815,8 +817,8 @@ struct Column {
 };
 static_assert(sizeof(Column) == 16);
 
-enum : int { HEAD, ROOT, MEN, STAT, RUNS, MORE, BAND, LINE, SIDE, LINW, SIDW, WONH, WONL, DRAW, FLAG, PART, LIKE, TIES, COLUMNS };
-constexpr char NAMES[COLUMNS][5] = {"HEAD", "ROOT", "MEN ", "STAT", "RUNS", "MORE", "BAND", "LINE", "SIDE", "LINW", "SIDW", "WONH", "WONL", "DRAW", "FLAG", "PART", "LIKE", "TIES"};
+enum : int { HEAD, ROOT, MEN, STAT, RUNS, MORE, BAND, LINE, SIDE, LINW, SIDW, WONH, WONL, DRAW, FLAG, PART, LIKE, TIES, SEEK, COLUMNS };
+constexpr char NAMES[COLUMNS][5] = {"HEAD", "ROOT", "MEN ", "STAT", "RUNS", "MORE", "BAND", "LINE", "SIDE", "LINW", "SIDW", "WONH", "WONL", "DRAW", "FLAG", "PART", "LIKE", "TIES", "SEEK"};
 constexpr int LONG = 63;   // so many moves before a row, or more, are told in the column MORE
 constexpr u32 VERSION = 2;
 constexpr int BANDS = 64;   // the moves of the lines stand in bands of sixteen plies, all later ones in the last
@@ -932,7 +934,7 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
 {
     const size_t f0 = f, row0 = row;
     std::string c[COLUMNS], rooms[8], bands[BANDS], parts[PARTS_];
-    bool half[PARTS_] = {}, draws = false;
+    bool half[PARTS_] = {}, draws = false, seeks = false;
     Share share;
     u32 rows = 0;
     i64 source = 0, number = 0;
@@ -957,6 +959,10 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
         c[DRAW] += char((s.drawn - share.of(room)) & 63);
         share.saw(s.drawn, room);
         draws |= s.drawn;
+        if (s.found != 255 && s.found >= (s.moves ? s.moves : 253))
+            throw std::runtime_error("luxpack: a search has found no such move");
+        c[SEEK] += char(s.found == 255 ? 0 : s.moves && s.found == s.best ? 1 : s.found + 2);
+        seeks |= s.found != 255;
         last = s.won;
         last_side = at.side;
         ++rows;
@@ -1091,6 +1097,8 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
         c[PART].clear();
     if (!draws)
         c[DRAW].clear();
+    if (!seeks)
+        c[SEEK].clear();
     // each column packed, if that makes it smaller. The values once as they are and once as differences. Matches of three and four bytes save next to nothing in moves and values and cost a reader time
     const std::unique_ptr<ZSTD_CCtx, size_t (*)(ZSTD_CCtx*)> z(ZSTD_createCCtx(), ZSTD_freeCCtx);
     const auto packed = [&](const std::string& s, bool noise = false, const std::vector<size_t>& cuts = {}) {
@@ -1179,7 +1187,7 @@ public:
                 ++k;
             if (at + c.bytes > n)
                 throw std::runtime_error("luxpack: a block that ends too early");
-            const bool take = k < COLUMNS && (k != FLAG || (want & WANT_FLAGS)) && (k != DRAW || (want & WANT_DRAWN)) && ((k != PART && k != LIKE && k != TIES) || (want & WANT_LIKES));
+            const bool take = k < COLUMNS && (k != FLAG || (want & WANT_FLAGS)) && (k != DRAW || (want & WANT_DRAWN)) && ((k != PART && k != LIKE && k != TIES && k != SEEK) || (want & WANT_LIKES));
             if (take) {   // 64 more bytes may be read behind each
                 if (c.packed || at + c.bytes + 64 > n) {
                     room[k].resize(std::max(room[k].size(), size_t(c.size) + 64));
@@ -1203,7 +1211,7 @@ public:
             }
             at += c.bytes;
         }
-        if (size[ROOT] != 8 * size_t(families) || size[STAT] != 3 * size_t(families) || size[RUNS] > rows || size[WONH] != rows || size[WONL] != (size_t(rows) + 3) / 4 || (size[DRAW] && size[DRAW] != rows)
+        if (size[ROOT] != 8 * size_t(families) || size[STAT] != 3 * size_t(families) || size[RUNS] > rows || size[WONH] != rows || size[WONL] != (size_t(rows) + 3) / 4 || (size[DRAW] && size[DRAW] != rows) || (size[SEEK] && size[SEEK] != rows)
             || size[LINE] + size[SIDE] != moves || (size[FLAG] && size[FLAG] != (size_t(rows) + 3) / 4) || size[BAND] > 4 * size_t(BANDS) || size[BAND] % 4
             || size[PART] != (size[LIKE] ? 4 * size_t(PARTS_) : 0))
             throw std::runtime_error("luxpack: columns that do not fit together");
@@ -1331,6 +1339,12 @@ public:
                         throw std::runtime_error("luxpack: no such best move");
                     s.best = u8(i);
                 }
+            }
+            if (size[SEEK]) {   // 1: the teacher's best one
+                const unsigned x = col[SEEK][row];
+                if ((x == 1 && s.best == 255) || (x > 1 && s.moves && x - 2 >= s.moves))
+                    throw std::runtime_error("luxpack: a search has found no such move");
+                s.found = x == 0 ? 255 : x == 1 ? s.best : u8(x - 2);
             }
             out.said.push_back(s);
             if (positions)

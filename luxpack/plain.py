@@ -232,6 +232,8 @@ def families(body):
                 level[part] += 1
             most = [i for i in range(n) if levels[i] == max(levels)]
             r.update(moves=legal, levels=levels, shares=shares(levels), best=legal[most[next(ties) if len(most) > 1 else 0]])
+        if x := c["SEEK"][row] if "SEEK" in c else 0:   # the best move that a search has found, 1 for the teacher's own
+            r["found"] = r["best"] if x == 1 else order(board)[x - 2]
         row += 1
         return r
 
@@ -284,6 +286,8 @@ def main():
                 line = f"{' '.join(r['board'].fen(en_passant='xfen').split()[:5])} 1 | {r['a']} {r['e']} {r.get('flags', 0)}"
                 if "best" in r:
                     line += f" | {r['best'].uci()} |" + "".join(f" {m.uci()}:{x}" for m, x in zip(r["moves"], r["levels"]))
+                if "found" in r:
+                    line += f" | found {r['found'].uci()}"
                 print(line)
 
 
