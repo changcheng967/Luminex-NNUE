@@ -23,7 +23,7 @@ jobs:
     - uses: actions/cache@v4
       with:
         path: /tmp/luxdata
-        key: luxdata-152-1
+        key: luxdata-152-${{ hashFiles('luxpack/test/match.cpp', 'luxpack/test/part.py', 't4/own.cpp', 't4/offpath.cpp') }}   # made anew when what makes it changes
     - name: Build and run
       env:
         NEEDRESTART_SUSPEND: 1

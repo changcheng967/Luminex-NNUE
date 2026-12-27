@@ -48,7 +48,7 @@ int main(int argc, char** argv)
                     used[size_t(it->second)] = 1; ++found;
                     out << "r " << first(h.from) << " " << first(h.to) << " " << how << " " << it->second << "\n";
                 });
-        });
+        }, [](const Board&, int) {});
         a = b;
     }
     std::fprintf(stderr, "%d games, %ld plies, %ld rows found\n", games, long(plies), long(found));
