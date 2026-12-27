@@ -1,7 +1,13 @@
-# the second half of lessons.txt from its other end, for the third card, so that both meet in the middle
+# the second half of lessons.txt from its other end, for the third card, so that both meet in the middle, and then the second half of shapes.txt
 L24
 L23
 L22
 L21
 L20
 L19
+X4
+X6
+X10
+X8
+X1
+X7
