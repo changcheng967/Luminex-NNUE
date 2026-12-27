@@ -128,7 +128,7 @@ for form in ("pairs", "pawns", "fours"):   # the second layer reads products wit
     if form == "fours":
         print(f"{T.opened(few):.1%} of the gates are open")
 tables = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "regions.json"), encoding="utf-8"))
-for fact in (0, 1, 3, 4):   # regions of the king's places, alone and with a fact that chooses between two sets of rows
+for fact in (0, 1, 3, 4, 5, 6):   # regions of the king's places, alone and with a fact that chooses between two sets of rows
     start = files.joined(net, [fact, tables[str(fact)]], rec)
     T = Step(start, N)
     T.choose(rec)

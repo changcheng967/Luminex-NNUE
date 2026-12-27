@@ -117,11 +117,15 @@ static __constant__ const unsigned char BLOCK_OF[] = REGIONS;
 static const unsigned char BLOCK_OF[] = REGIONS;
 #endif
 HD int fact_of(const Board& b, int black) {
+    const u64 pawns[2] = {b.occ & ~b.c3 & ~b.c2 & ~b.c1 & ~b.c0, ~b.c3 & b.c2 & b.c1 & ~b.c0};
+    const int men = count64(b.occ);
     const u64 q[2] = {b.occ & ~b.c3 & b.c2 & ~b.c1 & ~b.c0, b.c3 & ~b.c2 & b.c1 & ~b.c0}, r[2] = {~b.c3 & ~b.c2 & b.c1 & b.c0, b.c3 & ~b.c2 & ~b.c1 & b.c0};
     return FACT == 1 ? q[!black] != 0                                                         // the other side has a queen
          : FACT == 2 ? (q[0] | q[1]) != 0                                                     // somebody has one
          : FACT == 3 ? ((king_of(b, 0) ^ king_of(b, 1)) & 4) != 0                             // the kings stand on different halves of the board
-         : FACT == 4 ? (q[!black] | r[!black]) != 0 : 0;                                      // the other side has a queen or a rook
+         : FACT == 4 ? (q[!black] | r[!black]) != 0                                           // the other side has a queen or a rook
+         : FACT == 5 ? count64((pawns[0] << 8) & pawns[1]) >= 3                               // three pairs of pawns and more stand locked head on
+         : FACT == 6 ? count64(pawns[0] | pawns[1]) >= (men >= 26 ? 15 : men >= 13 ? 11 : 6) : 0;   // many pawns for so many men
 }
 #endif
 
