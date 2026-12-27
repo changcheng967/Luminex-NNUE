@@ -190,7 +190,8 @@ def shares(levels):
 def families(body):
     """The families of a block: what is said of each, and its rows"""
     rows, many, moves, c, how = columns(body)
-    head, more, free, ties = Numbers(c["HEAD"]), Numbers(c.get("MORE", b"")), iter(struct.iter_unpack("<H", c.get("FREE", b""))), iter(c.get("TIES", b""))
+    head, more, ties = Numbers(c["HEAD"]), Numbers(c.get("MORE", b"")), iter(c.get("TIES", b""))
+    written = {name: iter(struct.iter_unpack("<H", c.get(name, b""))) for name in ("LINW", "SIDW")}
     run, kept, beside, like = iter(c.get("RUNS", b"")), iter(c.get("LINE", b"")), iter(c.get("SIDE", b"")), 0
     row = source = number = men = 0
 
@@ -236,7 +237,7 @@ def families(body):
                 aside = not left and x & 1
                 byte = next(beside if aside else kept)
                 if byte == WRITTEN:
-                    w = next(free)[0]
+                    w = next(written["SIDW" if aside else "LINW"])[0]
                     s, to, k = w & 63, w >> 6 & 63, w >> 12
                     move = chess.Move.null() if k == 8 else chess.Move(s, s + (2 if to > s else -2)) if k == 2 else chess.Move(s, to, k - 2 if k > 3 else None)
                 else:

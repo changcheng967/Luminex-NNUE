@@ -51,7 +51,7 @@ A block begins with five u32: the version (1), the rows, the families, the moves
 | `MORE` | larger numbers for `RUNS` |
 | `LINE` | a byte for each move that is kept |
 | `SIDE` | a byte for each move that is taken back at once |
-| `FREE` | two bytes for each move that is written out |
+| `LINW`, `SIDW` | two bytes for each move of `LINE` and of `SIDE` that is written out |
 | `WONH`, `WOND` | a byte each for every row: won less lost, and drawn |
 | `FLAG` | two bits for every row |
 | `LIKE` | how much the teacher likes each legal move, four bits each |
@@ -99,7 +99,7 @@ North is where the side that moves plays to, and ranks count from its own side. 
 
 When a family begins, the men of each kind take the places of their kind in the order of their squares, a1 first, whatever their colour. A man who comes from a pawn takes the first place of his kind whose man is not on the board. A man for whom no place is left goes without.
 
-The byte 16 stands for a move that is written out in `FREE` as from + 64 to + 4096 kind. The kinds are 0 for a plain move, 2 for castling (written as the king's way onto his own rook), 3 for en passant, 4 to 7 for a promotion to a knight, bishop, rook or queen, and 8 for a side that passes. En passant, promotions to a rook or a bishop and all moves of men without a place are written out. The byte 17 stands for a side that passes, as searches do.
+The byte 16 stands for a move that is written out, in `LINW` if the byte is in `LINE` and in `SIDW` if it is in `SIDE`, as from + 64 to + 4096 kind. The kinds are 0 for a plain move, 2 for castling (written as the king's way onto his own rook), 3 for en passant, 4 to 7 for a promotion to a knight, bishop, rook or queen, and 8 for a side that passes. En passant, promotions to a rook or a bishop and all moves of men without a place are written out. The byte 17 stands for a side that passes, as searches do.
 
 ### What the teacher said
 
