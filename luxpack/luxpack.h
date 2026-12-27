@@ -1004,6 +1004,8 @@ public:
             throw std::runtime_error("luxpack: a block of version " + std::to_string(v[1]));
         rows = v[2], families = v[3], moves = v[4];
         std::fill(std::begin(size), std::end(size), 0u);
+        for (std::vector<u8>& r : room)   // a column that is not there may be looked at too
+            r.resize(std::max(r.size(), size_t(64)));
         steps = false;
         size_t at = 24 + size_t(v[5]) * sizeof(Column);
         for (u32 i = 0; i < v[5]; ++i) {
