@@ -127,7 +127,7 @@ check(same(got), "and so do the positions that own_roots() names")
 lib.own_close(other)
 few = lib.own_open(8, np.array([*one[:5], 2 ** 30], np.uint32).ctypes.data, -1)   # a quarter of those with 12 men and fewer
 spare = [np.empty_like(x) for x in (rows, moves, before)]
-k = lib.own_rows(few, text, len(text), 0, *[x.ctypes.data for x in spare], room, about.ctypes.data)
+k = lib.own_rows(few, text, len(text), 0, *[x.ctypes.data for x in spare], len(rows), about.ctypes.data)
 ends = [int((np.unpackbits(x[:, :8], axis=1).sum(1) < 13).sum()) for x in (rows[:n], spare[0][:k])]
 check(0.2 < ends[1] / ends[0] < 0.3 and abs((k - ends[1]) / (n - ends[0]) - 1) < 0.02, f"a last chance of a quarter leaves {ends[1]:,} of {ends[0]:,} rows with 12 men and fewer, and {k - ends[1]:,} of {n - ends[0]:,} others")
 lib.own_close(few)
