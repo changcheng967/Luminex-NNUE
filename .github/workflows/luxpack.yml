@@ -3,7 +3,7 @@ name: luxpack
 on:
   push:
     branches: [ luxpack ]
-    paths: [ "luxpack/**", ".github/workflows/luxpack.yml" ]
+    paths: [ "luxpack/**", "t4/own.cpp", "t4/own_test.py", "t4/score.py", ".github/workflows/luxpack.yml" ]
 
 jobs:
   check:
@@ -17,5 +17,5 @@ jobs:
     - name: Build and check
       run: |
         sudo apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null; }
-        python3 -m pip install -q --break-system-packages chess zstandard
+        python3 -m pip install -q --break-system-packages numpy chess zstandard
         bash luxpack/test/run.sh /tmp/luxdata

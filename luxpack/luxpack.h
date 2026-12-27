@@ -490,7 +490,7 @@ enum : unsigned { WRITTEN = 16, PASSED = 17, NOBODY = 64, GONE = 64, ODD = 64, N
 struct Places {
     u8 step[2 * 9 * 8 * 65] = {};   // where a step ends, ODD when more happens than a man going there: by side, what the place stands for, step and square. The last rows are for what is no place and
                                     // for a man who has never been, so that broken data end in NO_STEP and nowhere else
-    u32 byte[2][256] = {};          // by side and byte: where its row begins in the table above, and 65536 times the man
+    u32 byte[512] = {};             // by byte, 256 more for Black: where its row begins in the table above, and 65536 times the man
     u8 what[32] = {}, first[32] = {}, kind[32] = {};
     u64 plane[65][4] = {};          // a man's bits, each spread over a whole board, by his place and 32 more for Black
 };
@@ -548,7 +548,7 @@ constexpr Places make_places()
     }
     for (int side = 0; side < 2; ++side)
         for (int c = 0; c < 256; ++c)
-            t.byte[side][c] = u32(row(side, t.what[c >> 3], c & 7)) | u32(t.first[c >> 3] + 32 * side) << 16;
+            t.byte[256 * side + c] = u32(row(side, t.what[c >> 3], c & 7)) | u32(t.first[c >> 3] + 32 * side) << 16;
     for (int p = 0; p < 64; ++p)
         for (int j = 0; j < 4; ++j)
             t.plane[p][j] = (j == 3 ? p >> 5 : t.kind[p & 31] >> j & 1) ? ~0ull : 0;
@@ -661,7 +661,7 @@ struct Line {
     {
         if (c == PASSED)
             return {0, 0, PASS};
-        const u32 e = PLACE.byte[side >> 5][c];
+        const u32 e = PLACE.byte[8 * side + c];
         const unsigned from = where[e >> 16], t = PLACE.step[(e & 65535) + from], what = PLACE.what[c >> 3];
         if (t == NO_STEP)
             throw std::runtime_error("luxpack: a byte that is no move");
@@ -677,7 +677,7 @@ struct Line {
         if (at[w.from] == NOBODY || man == WITHOUT[kind])
             return WRITTEN;
         for (unsigned c = 8 * man; c < 8 * (man + PARTS[kind]); ++c) {
-            const unsigned t = PLACE.step[(PLACE.byte[side >> 5][c] & 65535) + w.from];
+            const unsigned t = PLACE.step[(PLACE.byte[8 * side + c] & 65535) + w.from];
             if (t != NO_STEP && (t & 63) == w.to && read(c).kind == w.kind)
                 return c;
         }
@@ -1152,7 +1152,7 @@ public:
             };
             const auto go = [&]() __attribute__((always_inline)) {   // a move that stays
                 const unsigned c = *kept++;
-                const u32 e = PLACE.byte[0][side + c];
+                const u32 e = PLACE.byte[side + c];
                 const unsigned man = e >> 16, from = where[man], to = PLACE.step[(e & 65535) + from];
                 if (to & ODD) [[unlikely]]
                     return odd(c, true);
@@ -1193,7 +1193,7 @@ public:
                     if (beside == besides) [[unlikely]]
                         throw std::runtime_error("luxpack: moves are missing");
                     const unsigned c = *beside++;
-                    const u32 e = PLACE.byte[0][side + c];
+                    const u32 e = PLACE.byte[side + c];
                     const unsigned man = e >> 16, from = where[man], to = PLACE.step[(e & 65535) + from];
                     if (to & ODD) [[unlikely]] {
                         odd(c, false);

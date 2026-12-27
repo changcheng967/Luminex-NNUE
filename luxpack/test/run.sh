@@ -24,4 +24,5 @@ N=6000   # rows for the reader in plain Python, which shares no line with the he
 cmp build/rows.txt build/plain.txt && echo "$(wc -l < build/plain.txt) rows are the same for python-chess"; head -2 build/plain.txt | cut -c1-300
 build/luxpack binpack build/test.luxpack build/test.binpack; ls -l build/test.luxpack build/test.binpack | awk '{print $5, $9}'
 build/fuzz build/test.luxpack 1500
+(cd ../../t4 && python3 own_test.py 1060 2000)
 build/speed "$D/rows.binpack" "$D/families.txt" "$D/games.binpack"
