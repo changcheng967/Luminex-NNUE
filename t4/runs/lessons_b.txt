@@ -1,0 +1,6 @@
+# the second half of lessons.txt from its other end, for the third card, so that both meet in the middle
+L24
+L23
+L22
+L21
+L20
