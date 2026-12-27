@@ -133,12 +133,11 @@ for fact in (0, 1, 3, 4, 5, 6, 7, 9):   # regions of the king's places, alone an
     T = Step(start, N)
     T.choose(rec)
     far = heldout.measure(sets["DISJOINT"], T.values(sets["DISJOINT"]))["loss"] / heldout.measure(sets["DISJOINT"], S.values(sets["DISJOINT"]))["loss"] - 1
-    check(f"regions with the fact {fact} begin near the network", 0 <= far < 0.2, f"{far:+.2%} of its loss on games")
-    compare(T, start, tag=f"regions with the fact {fact}, ")
-    if not fact:
-        whole = files.spread(start)
-        off = (Step(whole, N).values(few) - T.values(few)).abs()
+    check(f"regions with the fact {fact} begin near the network", 0 <= far < 0.6, f"{far:+.2%} of its loss on games")   # least squares over whole positions come only 5 to 10 percent nearer than the means
+    if not fact:   # before compare(), which takes a step
+        off = (Step(files.spread(start), N).values(few) - T.values(few)).abs()
         check("regions in the engine's blocks", float(off.max()) < 1, f"largest difference {float(off.max()):.3f} centipawns")
+    compare(T, start, tag=f"regions with the fact {fact}, ")
 del T
 
 # the forms of smalls.py begin where the network stands, and what they share with it has the same gradient
