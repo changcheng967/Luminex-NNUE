@@ -1,0 +1,10 @@
+{
+  "like": "V5",
+  "name": "F6",
+  "what": "The same as F4 at twice the rate and in half the steps, from F5's end",
+  "start": {
+    "run": "F5"
+  },
+  "steps": 400000,
+  "lr": 0.00088
+}

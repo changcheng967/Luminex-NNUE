@@ -1,0 +1,10 @@
+{
+  "like": "V5",
+  "name": "F4",
+  "what": "V5's cosine at four times the rate and in a quarter of the steps, from F3's end. Where a run learns by the sum of its rate alone this ends where V5 did, after 264,236 steps in place of 1,056,942",
+  "start": {
+    "run": "F3"
+  },
+  "steps": 200000,
+  "lr": 0.00176
+}

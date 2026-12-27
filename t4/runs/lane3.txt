@@ -1,4 +1,8 @@
-# what the third card works through until the end of December 2026, one run a line. W4 goes on from W3's end, V6 and Q6 cool and fit that. A run is over when the store holds NAME-net, so a name leaves this list before that package goes. In between Leela scores positions, see ci/lane3.sh
+# what the third card works through until the end of December 2026, one run a line. W4 goes on from W3's end, V6 and Q6 cool and fit that. F3 to F6 ask before that whether a run may learn at twice or four times the rate. A run is over when the store holds NAME-net, so a name leaves this list before that package goes. In between Leela scores positions, see ci/lane3.sh
 W4
+F3
+F4
+F5
+F6
 V6
 Q6
