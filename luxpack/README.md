@@ -6,21 +6,18 @@ A reader needs zstd and nothing else. `luxpack.h` writes and reads the format in
 
 ## Numbers
 
-Both formats were read by one thread on the same machine (AMD EPYC 9V45) up to the same training records of 32 bytes, December 27, 2026.
+Both formats were read by one thread on the same machine up to the same training records of 32 bytes (AMD EPYC 9V74, zstd 1.5.5, December 27, 2026). `test/run.sh speed` repeats it anywhere.
 
-| Leela's games, 48 MB of test91 | binpack | luxpack |
-|---|---|---|
-| size | 49.8 MB | 33.2 MB |
-| time to 13.3 million records | 0.50 s | 0.28 s |
+| A position with its value | Leela's games, 48 MB of test91 | | One move off our own games | |
+|---|---|---|---|---|
+| binpack | 2.57 bytes | 36.1 ns | 34 bytes | 31.5 ns |
+| luxpack, packed | 2.01 bytes | 20.3 ns | 4.33 bytes | 32.6 ns |
+| luxpack, light | 2.25 bytes | 19.2 ns | 5.30 bytes | 28.9 ns |
+| luxpack, plain | 4.05 bytes | 17.6 ns | 6.58 bytes | 27.5 ns |
 
-| Positions one move off our own games | binpack | luxpack |
-|---|---|---|
-| bytes for a position with its value | 34 | 4.5 |
-| the same with win, draw and loss | no room for it | 5.1 |
-| the same with the shares of all legal moves | no room for it | about 11 |
-| from memory to a record | 22 ns | 30 ns |
+A writer packs each column or leaves it as it is, and every reader reads all of these forms. Packed is the smallest, for disks and networks. Light packs only the columns that shrink by a third or more. It is smaller than a binpack and quicker to read for both kinds of positions. In plain nothing is packed. A binpack is ahead in one case alone, by a few percent, when single positions lie in memory and the packed form is read there.
 
-A single row of a binpack is unpacked faster from memory, because it holds a whole position. From a disk or over a network luxpack is ahead, since seven times fewer bytes have to come.
+What the teacher said beside the value has no room in a binpack. On a million positions out of our own games a row takes 4.6 bytes with the value, 5.0 with win, draw and loss, and 10.3 with the shares of all legal moves, 25 on average.
 
 Values are kept in 1,023 steps on a half circle. That is within 0.0016 of the teacher's number on the scale from -1 to 1, about what 16-bit arithmetic gets wrong by itself.
 
@@ -88,7 +85,7 @@ The moves that lead on and the row's own move are taken from `LINE` and stay on 
 
 ### Moves
 
-Every man has a place among the 32 of his side. What a place holds is the square on which its man arrived last, and a reader has to keep nothing else to know who moves. The byte of a move holds the place in its upper five bits and the step in the lower three. No other man has to be looked at to understand it.
+The rules are those of standard chess. Every man has a place among the 32 of his side. What a place holds is the square on which its man arrived last, and a reader has to keep nothing else to know who moves. The byte of a move holds the place in its upper five bits and the step in the lower three. No other man has to be looked at to understand it.
 
 | Places | Man | Steps |
 |---|---|---|
@@ -137,6 +134,7 @@ The legal moves are counted in this order, by the square of arrival within each 
 g++ -O3 -march=native -std=c++20 tool.cpp -o luxpack -lzstd
 ./luxpack info FILE
 ./luxpack rows FILE 10
+./luxpack pack FILE OUT light
 ./luxpack binpack FILE OUT
 ```
 
@@ -151,8 +149,8 @@ for (size_t i = 0; i < file.blocks.size(); ++i) {
 }
 ```
 
-`Block::whole()` gives everything back, moves and shares too. The header needs a processor with AVX2 and BMI2.
+A function with room for one number more gets the drawn part's step as well, with `WANT_DRAWN`. `Block::whole()` gives everything back, moves and shares too. The header needs a processor with AVX2 and BMI2.
 
 ## Whose ideas
 
-The format, its places, its order of moves and its scale for values and shares are Luminex's. Telling positions by the moves that lead to them is an old idea and what Tomasz Sobczyk's binpack does, which was the measure for this format. Columns that are packed one by one come from databases. That the square root of a chance has the same error everywhere goes back to Ronald Fisher (1922). Runs along the lines of a board are found with the doubling of Peter Kogge and Harold Stone, as the Chess Programming Wiki describes it for chess. zstd is by Yann Collet.
+The format, its places, its order of moves and its scale for values and shares are Luminex's. Telling positions by the moves that lead to them is an old idea and what Tomasz Sobczyk's binpack does, which was the measure for this format. Columns that are packed one by one come from databases. That a number is told best among its like, as the levels are, is the idea of context modelling (John Cleary and Ian Witten, 1984). That the square root of a chance has the same error everywhere goes back to Ronald Fisher (1922). Runs along the lines of a board are found with the doubling of Peter Kogge and Harold Stone, as the Chess Programming Wiki describes it for chess. zstd is by Yann Collet.

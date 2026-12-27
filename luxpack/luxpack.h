@@ -1144,6 +1144,7 @@ enum : unsigned { WANT_FLAGS = 1, WANT_LIKES = 2, WANT_DRAWN = 4, WANT_ALL = 7 }
 class Block {
 public:
     u32 rows = 0, families = 0, moves = 0;
+    std::vector<Column> columns;   // all that the block has, those too that this reader does not know
 
     // Takes a block's body, which has to stay as long as the block is read. The columns that are wanted are unpacked. Throws when a byte is wrong
     void open(const u8* body, size_t n, unsigned want = WANT_ALL)
@@ -1163,12 +1164,14 @@ public:
             col[k] = room[k].data();
         }
         steps = false;
+        columns.clear();
         size_t at = 24 + size_t(v[5]) * sizeof(Column);
         for (u32 i = 0; i < v[5]; ++i) {
             Column c;
             if (n < 24 + (size_t(i) + 1) * sizeof c)
                 throw std::runtime_error("luxpack: a block that ends too early");
             std::memcpy(&c, body + 24 + i * sizeof c, sizeof c);
+            columns.push_back(c);
             if (c.size > (1u << 28))
                 throw std::runtime_error("luxpack: a column of the wrong size");
             int k = 0;

@@ -29,6 +29,11 @@ build/luxpack info build/test.luxpack
 N=6000   # rows for the reader in plain Python, which shares no line with the header
 build/luxpack rows build/test.luxpack $N > build/rows.txt & python3 ../plain.py build/test.luxpack $N > build/plain.txt & wait
 cmp build/rows.txt build/plain.txt && echo "$(wc -l < build/plain.txt) rows are the same for python-chess"; head -1 build/plain.txt | cut -c1-200
+build/luxpack rows build/test.luxpack 100000 > build/all.txt
+for form in plain light packed; do
+    build/luxpack pack build/test.luxpack build/$form.luxpack $form
+    build/luxpack rows build/$form.luxpack 100000 | cmp - build/all.txt && echo "the $form form holds the same rows"
+done
 build/luxpack binpack build/test.luxpack build/test.binpack; ls -l build/test.luxpack build/test.binpack | awk '{print $5, $9}'
 build/fuzz build/test.luxpack 1500
 cd ../../t4 && python3 own_test.py 1060 2000

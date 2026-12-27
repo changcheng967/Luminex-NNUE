@@ -2,6 +2,7 @@
 //
 //   luxpack info FILE               what the file says of itself, its rows and the bytes of each column
 //   luxpack rows FILE [N]           the first rows as text: FEN, the value's step and the drawn one, flags, her best move, and the level of each legal move
+//   luxpack pack FILE OUT [FORM]    the same rows once more, as `packed` (the smallest, for disks and networks), `light` (the moves left as they are, quickest to read from memory for its size) or `plain`
 //   luxpack binpack FILE OUT        its rows as a binpack, 34 bytes each: position, her best move and her value in the centipawns that Leela's public binpacks have,
 //                                   660.6 q / (1 - 0.9751875 q^10). The rest has no place there
 //
@@ -9,6 +10,7 @@
 #include "luxpack.h"
 
 #include <cinttypes>
+#include <map>
 
 using namespace luxpack;
 
@@ -29,12 +31,36 @@ static int info(File& f)
 {
     std::printf("%s\n", f.text.c_str());
     u64 rows = 0, families = 0, moves = 0;
+    std::map<std::string, std::pair<u64, u64>> bytes;
     Block b;
     for (size_t i = 0; i < f.blocks.size(); ++i) {
         f.load(i, b, 0);
         rows += b.rows, families += b.families, moves += b.moves;
+        for (const Column& c : b.columns) {
+            auto& [here, plain] = bytes[std::string(c.name, 4)];
+            here += c.bytes, plain += c.size;
+        }
     }
-    std::printf("%zu blocks, %" PRIu64 " rows in %" PRIu64 " families, %" PRIu64 " moves\n", f.blocks.size(), rows, families, moves);
+    std::printf("%zu blocks, %" PRIu64 " rows in %" PRIu64 " families, %" PRIu64 " moves\nbytes a row, in the file and unpacked:\n", f.blocks.size(), rows, families, moves);
+    for (const auto& [name, n] : bytes)
+        std::printf("  %s %8.3f %8.3f\n", name.c_str(), double(n.first) / double(rows), double(n.second) / double(rows));
+    return 0;
+}
+
+static int pack(File& f, const char* path, const std::string& form)
+{
+    if (form != "packed" && form != "light" && form != "plain")
+        throw std::runtime_error("no such form: " + form);
+    Writer w(path, f.text);
+    Block b;
+    for (size_t i = 0; i < f.blocks.size(); ++i) {
+        f.load(i, b);
+        Pack k;
+        b.whole(k);
+        w.add(k, form == "plain" ? 0 : 19, form == "light" ? LIGHT : 1);
+    }
+    w.close();
+    std::printf("%" PRIu64 " rows, %.3f bytes each\n", w.rows, double(w.at) / double(w.rows));
     return 0;
 }
 
@@ -123,14 +149,14 @@ int main(int argc, char** argv)
 {
     const std::string what = argc > 2 ? argv[1] : "";
     try {
-        if (what == "info" || what == "rows" || (what == "binpack" && argc > 3)) {
+        if (what == "info" || what == "rows" || ((what == "binpack" || what == "pack") && argc > 3)) {
             File f(argv[2]);
-            return what == "info" ? info(f) : what == "rows" ? rows(f, argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 10) : binpack(f, argv[3]);
+            return what == "info" ? info(f) : what == "rows" ? rows(f, argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 10) : what == "pack" ? pack(f, argv[3], argc > 4 ? argv[4] : "packed") : binpack(f, argv[3]);
         }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;
     }
-    std::fprintf(stderr, "luxpack info FILE | rows FILE [N] | binpack FILE OUT\n");
+    std::fprintf(stderr, "luxpack info FILE | rows FILE [N] | pack FILE OUT [packed|light|plain] | binpack FILE OUT\n");
     return 2;
 }
