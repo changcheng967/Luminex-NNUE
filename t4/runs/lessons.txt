@@ -1,8 +1,10 @@
-# what a run should learn: with X0 of shapes.txt sixteen runs of 50,000 steps from V5's end that ask six questions at once, played against X0. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
+# C6 and C7 are a second look at a pull that is held, see lessons_b.txt. What a run should learn: with X0 of shapes.txt sixteen runs of 50,000 steps from V5's end that ask six questions at once, played against X0. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
 L10
 L11
 L12
 L13
+C6
+C7
 L14
 L15
 L16

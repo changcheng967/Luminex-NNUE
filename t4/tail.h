@@ -60,6 +60,10 @@ typedef unsigned int u32;
 #ifndef HELD
 #define HELD 0.f
 #endif
+// The power of the error that the loss is made of
+#ifndef POWER
+#define POWER 3.f
+#endif
 // The loss of a quick look that gives a floor: a number that the label passes in all but FLOOR of the cases. Too much costs 1 - FLOOR for each point of expected score and too little FLOOR, whose
 // least sum lies at that quantile (Koenker and Bassett 1978). Within NEAR of the label the slope goes through nought in a line. 0: the cube of the error
 #ifndef FLOOR
@@ -128,9 +132,9 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         if (fabsf(cp) < LEVEL) w *= EVEN + (1.f - EVEN) * (fabsf(cp) / fmaxf(LEVEL, 1.f));
         value[p] = cp;
         const float side = e > 0.f ? 1.f - FLOOR : FLOOR;
-        const bool held = HELD > 0.f && ae > HELD;
-        loss[p] = (FLOOR > 0.f ? side * (ae < NEAR ? ae * ae / (2.f * NEAR) : ae - NEAR / 2.f) : held ? HELD * HELD * (3.f * ae - 2.f * HELD) : ae * ae * ae) * w;
-        float dy = (FLOOR > 0.f ? side * fminf(fmaxf(e / NEAR, -1.f), 1.f) : 3.f * e * (held ? HELD * HELD / ae : ae)) * ps * (1.f - ps) * (300.f / 400.f) * w;
+        const float far = HELD > 0.f ? fminf(ae, HELD) : ae, pull = POWER == 3.f ? 3.f * far * far : POWER * powf(far, POWER - 1.f);
+        loss[p] = (FLOOR > 0.f ? side * (ae < NEAR ? ae * ae / (2.f * NEAR) : ae - NEAR / 2.f) : (POWER == 3.f ? far * far * far : powf(far, POWER)) + pull * (ae - far)) * w;
+        float dy = (FLOOR > 0.f ? side * fminf(fmaxf(e / NEAR, -1.f), 1.f) : e > 0.f ? pull : -pull) * ps * (1.f - ps) * (300.f / 400.f) * w;
         // the draw head: a logit from the lanes and from the size of the value, which it does not teach
         float size = fabsf(cp) * (1.f / 400.f), l = zo[8] + zt[8] + single[BUCKETS * S_DB] + single[BUCKETS * S_DP] * size, drawn = ((flags >> 4) & 3) == 1 ? 1.f : 0.f;
         float q = logistic(l), dl = (q - drawn) * kn[p];
