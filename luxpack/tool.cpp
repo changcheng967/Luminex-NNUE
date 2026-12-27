@@ -117,7 +117,7 @@ static int binpack(File& f, const char* path)
             u8 row[34] = {};
             for (int j = 0; j < 8; ++j)
                 row[j] = u8(p.all >> (56 - 8 * j));
-            const u64 stepped = p.step ? p.black ? p.step << 8 : p.step >> 8 : 0;   // the pawn that can be taken en passant
+            const u64 stepped = p.step && Legal(turned(p)).passants ? p.black ? p.step << 8 : p.step >> 8 : 0;   // the pawn that can be taken en passant
             int n = 0;
             for (u64 m = p.all; m; m &= m - 1, ++n) {
                 const unsigned at_ = first(m), kind = unsigned(p.planes[0] >> at_ & 1) | unsigned(p.planes[1] >> at_ & 1) << 1 | unsigned(p.planes[2] >> at_ & 1) << 2, dark = unsigned(p.planes[3] >> at_ & 1);
