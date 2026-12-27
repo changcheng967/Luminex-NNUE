@@ -221,7 +221,7 @@ struct Chances {   // which positions stay: by the size of the label and the num
 struct Snap {   // a position that waits to become a record
     v4u planes;
     u64 all;
-    u64 tail;   // the record's bytes 24 to 27, then its cell of the table, then whether the move takes a man, then whether it is a position behind an answer
+    u64 tail;   // the record's bytes 24 to 27, then its cell of the table, then whether the move takes a man, whether it is a position behind an answer and, for the checks, whether the move gives check
 };
 constexpr int BATCH = 256;
 
@@ -233,6 +233,7 @@ struct Reader {   // what a thread needs to read chunks
     bool answers = false;    // or the positions behind the best answers to those read, see answer()
     bool ordered = false;    // for the checks: as they come, not shuffled
     int loud = 0;            // 1: only the positions in which the side to move can win something at once, whatever Leela plays there, 2: those of them where her move takes nothing. 0: all in which it does not
+    bool calm = false;       // positions whose move gives check stay out as well. They are one in ten and make a quarter of the gradient's noise
     Block* into[2] = {};     // null when they are not wanted
     u64 raw = 0, marked = 0, kept = 0;
     u8 at[72];               // the man on a square, right where one stands
@@ -253,7 +254,7 @@ template <bool Every> static __attribute__((noinline)) void settle(Reader& R, co
         u64 tail = s->tail;
         const bool check = in_check(all, t0, t1, t2, black, tail >> 16 & 1);
         if constexpr (Every)
-            tail |= check ? 1ull << 18 : (tail >> 40 & 1) << 17;
+            tail |= check ? 1ull << 18 : tail >> 40 & 1 ? 1ull << 17 : (tail >> 42 & 1) * (3ull << 17);
         else if (check || (R.loud && !wins_something(s->planes, all, tail >> 16 & 1)))
             continue;
         const bool answered = tail >> 41 & 1;
@@ -416,13 +417,35 @@ template <bool White> FN bool next(Game& g, const u8* at, const u8* text)
     return true;
 }
 
-// Follows a game from its first position, where White or Black is to move. flags are those of this side's positions, reply the other's.
+// Whether White or Black, who is to move, has been put in check
+template <bool White> FN bool checked(const Game& g)
+{
+    return in_check(g.us | g.them, g.planes[0], g.planes[1], g.planes[2], g.planes[3], White);
+}
+
+// Whether the move of White or Black, who is to move, gives check
+template <bool White> FN bool gives_check(Game g, u8* at)
+{
+    make<White>(g, at);
+    return checked<!White>(g);
+}
+
+// The last position's move gives check, so it goes again, or gets a mark where every position is asked for
+template <bool Every> FN Snap* noisy(Snap* out)
+{
+    if constexpr (!Every)
+        return out - 1;
+    out[-1].tail |= 1ull << 42;
+    return out;
+}
+
+// Follows a game from its first position, where White or Black is to move and which stays or not. flags are those of this side's positions, reply the other's.
 // Gives the end of the moves' text, or null when it holds none
 template <bool White, bool Every>
-static __attribute__((noinline)) const u8* follow(Reader& R, Snap*& last, Game g, const u8* text, const u8* end, unsigned plies, unsigned flags, unsigned reply)
+static __attribute__((noinline)) const u8* follow(Reader& R, Snap*& last, bool stays, Game g, const u8* text, const u8* end, unsigned plies, unsigned flags, unsigned reply)
 {
     const Chances& odds = *R.odds;
-    const bool loud = R.loud == 1;
+    const bool loud = R.loud == 1, calm = R.calm;
     u8* const at = R.at;
     Snap* out = last;
     u64 state = R.state, marked = 0;
@@ -430,20 +453,37 @@ static __attribute__((noinline)) const u8* follow(Reader& R, Snap*& last, Game g
         make<White>(g, at);
         if (!next<!White>(g, at, text)) [[unlikely]]
             return nullptr;
+        if (calm && stays && checked<!White>(g))
+            out = noisy<Every>(out);
+        Snap* was = out;
         out = enter<Every>(odds, out, state, marked, g, reply, loud);
-        if (!--plies)
+        stays = out != was;
+        if (!--plies) {
+            if (calm && stays && gives_check<!White>(g, at))
+                out = noisy<Every>(out);
             break;
+        }
         make<!White>(g, at);
         if (!next<White>(g, at, text)) [[unlikely]]
             return nullptr;
+        if (calm && stays && checked<White>(g))
+            out = noisy<Every>(out);
+        was = out;
         out = enter<Every>(odds, out, state, marked, g, flags, loud);
-        if (!--plies)
+        stays = out != was;
+        if (!--plies) {
+            if (calm && stays && gives_check<White>(g, at))
+                out = noisy<Every>(out);
             break;
+        }
         if (text + (g.bit >> 3) > end) [[unlikely]]
             return nullptr;
         if (out - R.snap >= BATCH) [[unlikely]] {
-            settle<Every>(R, out);
-            out = R.snap;
+            const bool waits = calm && stays;   // the last one's move has not been made yet
+            settle<Every>(R, out - waits);
+            if (waits)
+                R.snap[0] = out[-1];
+            out = R.snap + waits;
         }
     }
     last = out;
@@ -538,10 +578,12 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
         g.to = move ? 1ull << (move >> 2 & 63) : 0;
         g.score = unzip(be16(p + 26));
         g.planes = v4{t0, t1, t2, black};
+        Snap* const was = out;
         out = enter<Every>(*R.odds, out, R.state, R.marked, g, (about & 0x3FFF) >= ALONE ? white : white | 8 | result << 4, R.loud == 1);
+        const bool stays = out != was, best = (about & 0x3FFF) == SOUGHT, alone = !plies && R.calm && stays && g.to && (best || (about & 0x3FFF) < ALONE);
         R.raw += 1 + plies;
         p += 34;
-        if (plies || (R.answers && (about & 0x3FFF) == SOUGHT)) {
+        if (plies || (R.answers && best) || alone) {
             for (u64 m = all; m; m &= m - 1) {
                 const unsigned s = first(m);
                 R.at[s] = u8((t0 >> s & 1) | (t1 >> s & 1) << 1 | (t2 >> s & 1) << 2 | (black >> s & 1) << 3);
@@ -559,10 +601,12 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
             const unsigned flags = white | 8 | result << 4, reply = !white | 8 | (2 - result) << 4;
             if (!g.to)
                 return false;
-            if (!plies)
+            if (alone && (white ? gives_check<true>(g, R.at) : gives_check<false>(g, R.at)))
+                out = noisy<Every>(out);
+            else if (plies)
+                p = white ? follow<true, Every>(R, out, stays, g, p, end, plies, flags, reply) : follow<false, Every>(R, out, stays, g, p, end, plies, flags, reply);
+            else if (R.answers && best)
                 out = white ? answer<true, Every>(R, out, g) : answer<false, Every>(R, out, g);
-            else
-                p = white ? follow<true, Every>(R, out, g, p, end, plies, flags, reply) : follow<false, Every>(R, out, g, p, end, plies, flags, reply);
             if (!p)
                 return false;
         }
@@ -1398,7 +1442,8 @@ private:
             const double t = now();
             R->odds = s.odds;
             R->split = s.split;
-            R->loud = s.loud;
+            R->loud = s.loud < 3 ? s.loud : 0;
+            R->calm = s.loud == 3;
             R->raw = R->marked = R->kept = 0;
             for (int j = 0; j < 2; ++j) {
                 R->into[j] = got[j].get();
@@ -1539,7 +1584,7 @@ void feed_loud(const u8* rec, i64 n, u8* out)
 // ---- for feed_test.py
 
 // One chunk without its header. mode 0: as the feeder reads it, 1: the same in the file's order, 2: every position but the marked ones in
-// the file's order, 5: as 1, with the positions behind the answers. Records of fewer men than `split` go to the second buffer, or those positions. counts: positions read, marked ones left out, kept. Gives
+// the file's order, 5: as 1, with the positions behind the answers. 8 more: those whose move gives check stay out as well, or have both bits of their kind set where every position is asked for. Records of fewer men than `split` go to the second buffer, or those positions. counts: positions read, marked ones left out, kept. Gives
 // the records of the first buffer, -1 for broken data
 i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mode, int split, void* out, void* out2, i64 room, i64* counts)
 {
@@ -1551,6 +1596,8 @@ i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mod
     R->state = *state;
     R->dice = mix(*state);
     R->split = unsigned(split);
+    R->calm = mode & 8;
+    mode &= 7;
     R->ordered = mode != 0;
     R->answers = mode == 5;
     R->into[0] = &a;

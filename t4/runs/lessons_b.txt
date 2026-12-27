@@ -1,6 +1,7 @@
-# two runs whose large errors pull no harder than others, then the second half of lessons.txt from its other end, for the third card, so that both meet in the middle, and then the second half of shapes.txt
+# three runs with less noise from tactics, then the second half of lessons.txt from its other end, for the third card, so that both meet in the middle, and then the second half of shapes.txt
 C2
 C3
+C4
 L24
 L23
 L22

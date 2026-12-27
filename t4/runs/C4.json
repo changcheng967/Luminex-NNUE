@@ -1,0 +1,6 @@
+{
+  "like": "X0",
+  "name": "C4",
+  "what": "X0 without the positions whose best move gives check, which are 8 of 100 and hold a quarter of the gradient's noise. A search looks at such moves by itself, as at captures, which stay out already",
+  "calm": true
+}

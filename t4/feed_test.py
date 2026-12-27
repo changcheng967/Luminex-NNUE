@@ -282,6 +282,18 @@ def equality(data, tool, folder, odds):
     return quiet
 
 
+def calm(data, odds):
+    """Positions whose move gives check stay out if one asks for it. In a game's order the next position shows them, where it is not one of those marked as ones to skip"""
+    table = feed.chances()
+    every, _, _, _ = decode(data, odds, 2 + 8)
+    kind, men = every[:, 26] >> 1 & 3, every[:, 27].astype(int)
+    after = (every[1:, 26] & 1 != every[:-1, 26] & 1) & ((men[:-1] - men[1:]) >> 1 == 0)   # the next position of the same game
+    seen, given = after & (kind[1:] == 2), after & (kind[:-1] == 3)
+    check("a move that gives check is marked", np.isin(kind[:-1][seen], (1, 2, 3)).mean() > 0.98 and (kind[1:][given] == 2).mean() > 0.9 and 0.02 < (kind == 3).mean() < 0.2,
+          f"{(kind == 3).mean():.1%} of the positions. {np.isin(kind[:-1][seen], (1, 2, 3)).mean():.2%} of the checks follow one, {(kind[1:][given] == 2).mean():.2%} of them are followed by a check")
+    same("what stays without them", decode(data, odds, 1 + 8, 0, 7)[0], thin(every, table, 7)[0])
+
+
 def seers(board, square, black):
     """The men of one side that look at a square, by their types. board: square to (type, whether he is Black's)"""
     out, x, y = [], square % 8, square // 8
@@ -641,6 +653,7 @@ def main():
         data = None
         steps = [("2 chunks from the net", lambda: samples()), ("3 the same records as the old tool", lambda: equality(data, tool, folder, odds) if tool else quiet),
                  ("", lambda: answers(data["random"], one)),
+                 ("", lambda: calm(data["games"], odds["games"])),
                  ("4 speed of the decoder", lambda: speed(data, tool, folder, odds)), ("5 the held-out sets", lambda: held_out(odds["games"])), ("6 Hugging Face and the disk", site),
                  ("", net_speed), ("", lambda: disk_speed(folder)), ("7 as a trainer uses it", lambda: as_a_trainer(folder, quiet["games"]))]
         for name, step in steps:

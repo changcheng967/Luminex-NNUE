@@ -37,7 +37,7 @@ alone, under BT4's labels ("bt4") or the values of Leela's own search ("search")
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
-18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `held`: an error of more than that pulls no harder, see HELD in tail.h. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "at": STEP} a certain one, which store.forget() has to be told to keep."""
 import argparse
 import glob
@@ -69,7 +69,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held")
+MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "calm")
 
 
 def usual(rec, value, quick):
@@ -187,7 +187,7 @@ class Job:
 
         def work():
             try:
-                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91"), random=run.get("random")), loud=run.get("loud", 0), by=run.get("men"))
+                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91"), random=run.get("random")), loud=run.get("loud", 0), by=run.get("men"), calm=run.get("calm", False))
                 self.rings = Rings(feed.fill, {kind: (k, ring[kind], run["sources"][kind]["draws"]) for kind, (k, _) in self.shares.items()}, seed)
                 self.feed = feed
             except Exception as e:
@@ -251,7 +251,7 @@ class Job:
         """What a record's own weight is multiplied by, for every row of a batch"""
         n, rows = self.run["positions"], []
         for kind, (k, part) in self.shares.items():
-            mean = 1.0 / self.feed.share(kind) if kind != "games" or "men" not in self.run else self.rings.weight()   # of the records' own weights
+            mean = 1.0 / self.feed.share(kind) if kind != "games" or not {"men", "calm"} & set(self.run) else self.rings.weight()   # of the records' own weights
             rows.append((kind, k, part, part * n / k / mean))
         say("[rows] " + ", ".join(f"{kind} {k:,} rows ({k / n:.1%}) with {part:.1%} of the weight, {each:.3f} each" for kind, k, part, each in rows) + f", times the record's own. {self.feed.share('games'):.4f} of the games stay")
         return torch.cat([torch.full((k,), each, dtype=torch.float32, device=self.S.dev) for _, k, _, each in rows])
