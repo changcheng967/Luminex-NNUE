@@ -76,8 +76,8 @@ def fetch(folder, url=URL, sha256=SHA256, tries=5):
     raise ValueError(f"{url} did not come whole in {tries} tries")
 
 
-def header(rows):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
-    return b"LNT8", L1, L2, L3, BOARD_ROWS, BUCKETS, LANES, rows, 11, 4, 0, 2
+def header(rows, layout=2):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
+    return b"LNT8", L1, L2, L3, BOARD_ROWS, BUCKETS, LANES, rows, 11, 4, 0, layout
 
 
 def read(path):
@@ -100,8 +100,11 @@ def read(path):
 
         head = numbers("<4s11i")
         rows = head[7]
-        if head != header(rows):
+        if head not in (header(rows), header(rows, 3)):
             raise ValueError(f"{path} is no network of this shape: {head}")
+        if head[11] == 3:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
+            fact, classes = numbers("<2i")
+            net.regions = [fact, list(numbers(f"<{96 * classes}B"))]
         net.board, net.bias, net.rel = block(np.int16, BOARD_ROWS, L1), block(np.int32, L1), block(np.int8, rows, LANES)
         if numbers("<i") != (3,):
             raise ValueError(f"{path}: other families of rows than pawn shapes, balance and passed pawns")
@@ -217,7 +220,7 @@ def gated(net, gates, seed=1):
 
 def joined(net, regions, rec, device="cuda"):
     """A network whose board table has the blocks that regions = (fact, table) name, see REGIONS in rows.h, for a training run to begin with. A row is the mean of the given network's rows that it
-    stands for, by their use in the records rec, and what is left between two places of a region goes into the row of the view's own king. No engine's file for a fact yet, spread() makes one without"""
+    stands for, by their use in the records rec, and what is left between two places of a region goes into the row of the view's own king. The engine reads its file since layout 3, and spread() makes an ordinary one of a network without a fact"""
     from rows import Rows
     new, own = copy.copy(net), 10 * 64   # the first row of the view's own king
     new.regions = regions
@@ -259,7 +262,7 @@ def spread(net):
     """The network of a table without a fact in the engine's own blocks, one for each place of the king: every place has its region's rows"""
     fact, table = net.regions
     if fact:
-        raise ValueError("the engine cannot choose its rows by a fact yet")
+        raise ValueError("an ordinary file has one block for each place, so it cannot hold the rows of both answers")
     new = copy.copy(net)
     new.board, new.regions = net.board.view(96, 768, L1)[torch.tensor(table)].reshape(BOARD_ROWS, L1).clone(), None
     return new
@@ -295,7 +298,8 @@ def readouts(net):
 def pieces(net, clipped=None):
     """All of the file's parts in their order as (name, bytes). clipped, a dict, gets the number of clipped weights of each table."""
     clipped, rows = {} if clipped is None else clipped, table_rows(net)
-    yield "header", struct.pack("<4s11i", *header(rows))
+    regions = getattr(net, "regions", None)
+    yield "header", struct.pack("<4s11i", *header(rows, 3 if regions else 2)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
     for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
         if tuple(getattr(net, name).shape) != shape:
             raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")

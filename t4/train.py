@@ -386,15 +386,11 @@ class Job:
                  "the largest distance between a trainer's value and the file's, in centipawns: " + ", ".join(f"{tag} {x:.3g}" for tag, x in apart.items())]
         ruler, shipped = heldout.load(self.data, sets=heldout.RULER)["OWN"], files.fetch(self.work)
         k = heldout.size(ruler, Reference(files.read(shipped)).values(ruler, "engine")) / heldout.size(ruler, E.values(ruler, "engine"))
-        done, name = files.scale(files.read(path), k), f"{self.name}.nnue"
-        if self.run.get("regions"):
-            done.regions = self.run["regions"]
-            done, name = (done, f"{self.name}.blocks") if done.regions[0] else (files.spread(done), name)   # the engine has no reader for blocks that a fact chooses
-        files.write(path, done)
+        files.write(path, files.scale(files.read(path), k))
         lines.append(f"the file for the engine: its values times {k:.5f} have the shipped network's size, sum {files.digest(path)}")
         print("\n".join(lines), flush=True)
         if store.TOKEN:
-            store.put(f"{self.name}-net", S.done, name, path)
+            store.put(f"{self.name}-net", S.done, f"{self.name}.nnue", path)
             if S.quick:   # its small layers, whose values get the same size
                 sure[:, 0] *= k
                 np.savez(self.path("quick.npz"), lanes=S.nest[:2], sure=sure.numpy(), **{n: getattr(S.quick, n).cpu().numpy() * (k if n in ("Wo", "bo") else 1) for n in QUICK})
