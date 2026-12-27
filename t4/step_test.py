@@ -44,7 +44,7 @@ print("share of the uses by the most used relation rows: " + ", ".join(f"{k} {sh
       f"Over the tensor cores go {float(S.board.sets.float().mean() * 8):.0f} rows of a block on average")
 
 few = rec[:20000]
-w = torch.rand(len(few), device="cuda") + 0.5
+w = torch.rand(len(few), device="cuda", generator=torch.Generator("cuda").manual_seed(5)) + 0.5   # the size of the noise below hangs on the draw: 0.05 to 0.07 in eight runs, 0.10 in one
 
 
 def compare(S, net, least=50, tag="", none=None):
