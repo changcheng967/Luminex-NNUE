@@ -13,7 +13,7 @@ else
     $CXX -O3 -march=native -std=c++20 -pthread speed.cpp -o build/speed -lcurl -lzstd &
 fi
 if [ ! -s "$D/families.txt" ]; then
-    $CXX -O2 -march=native -std=c++20 -pthread match.cpp -o build/match -lcurl
+    $CXX -O2 -march=native -std=c++20 -pthread match.cpp -o build/match -lcurl -lzstd
     curl -fsSL --retry 3 -A binpack-feed/1 -o "$D/rows.binpack" https://huggingface.co/datasets/changcheng967/luminex-training-data/resolve/main/own-steps/152000.binpack
     curl -fsSL --retry 3 -A binpack-feed/1 -o "$D/games.tar" https://bench.luminexchess.com/api/pgns/152/
     python3 part.py "$D/games.tar" 3 0 | build/match "$D/rows.binpack" "$D/families.part" 7000
