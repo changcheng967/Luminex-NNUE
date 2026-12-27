@@ -1,9 +1,8 @@
 """Reads a luxpack file with nothing but python-chess and zstandard, step by step as README.md describes it.
 
-    python plain.py FILE [ROWS]      what the file says of itself, and its first rows
+    python plain.py FILE [N]      its first rows, as `luxpack rows FILE N` prints them
 
 It is slow and shares no line with luxpack.h. So it checks both the header and the description, and it shows how a reader in another language can look."""
-import json
 import math
 import struct
 import sys
@@ -190,10 +189,10 @@ def shares(levels):
 
 def families(body):
     """The families of a block: what is said of each, and its rows"""
-    rows, many, nodes, c, how = columns(body)
-    head, back, free, ties = Numbers(c["HEAD"]), iter(c.get("BACK", b"")), iter(struct.iter_unpack("<H", c.get("FREE", b""))), iter(c.get("TIES", b""))
-    kept, beside, like = iter(c.get("LINE", b"")), iter(c.get("SIDE", b"")), 0
-    t = row = source = number = men = 0
+    rows, many, moves, c, how = columns(body)
+    head, more, free, ties = Numbers(c["HEAD"]), Numbers(c.get("MORE", b"")), iter(struct.iter_unpack("<H", c.get("FREE", b""))), iter(c.get("TIES", b""))
+    run, kept, beside, like = iter(c.get("RUNS", b"")), iter(c.get("LINE", b"")), iter(c.get("SIDE", b"")), 0
+    row = source = number = men = 0
 
     def said(line):
         nonlocal row, like, last, seen
@@ -207,63 +206,65 @@ def families(body):
         if "FLAG" in c:
             r["flags"] = c["FLAG"][row // 4] >> 2 * (row % 4) & 3
         if "LIKE" in c:
-            moves = order(board)
-            n = len(moves)
+            legal = order(board)
+            n = len(legal)
             levels = [c["LIKE"][like + i // 2] >> 4 * (i & 1) & 15 for i in range(n)]
             like += (n + 1) // 2
             most = [i for i in range(n) if levels[i] == max(levels)]
-            r.update(moves=moves, levels=levels, shares=shares(levels), best=moves[most[next(ties) if len(most) > 1 else 0]])
+            r.update(moves=legal, levels=levels, shares=shares(levels), best=legal[most[next(ties) if len(most) > 1 else 0]])
         row += 1
         return r
 
     for f in range(many):
         count, kinds = head.number(), head.byte()
-        more, n = head.number(), head.number()
-        source, number = source + more, n if more else number + n
+        on, n = head.number(), head.number()
+        source, number = source + on, n if on else number + n
         about = {"source": source, "number": number, "ply": head.number(), "result": head.byte(), "kept": kinds & 7, "beside": kinds >> 3 & 7, "rows": []}
         board, men = root(c, f, many, men)
         line = [Line(board)]
         last, seen = 512, board.turn
-        kind = lambda: c["TYPE"][t // 4] >> 2 * (t % 4) & 3
-        if kind():
+        if kinds >> 7:
             about["rows"].append({"kind": about["kept"], "depth": 0, **said(line[0])})
-        t += 1
         for _ in range(count):
-            what = kind()
-            t += 1
-            if what == 3:
-                b = next(back)
-                what = b >> 6
-                del line[len(line) - (b & 63):]
-            byte = next(beside if what == 2 else kept)
-            if byte == WRITTEN:
-                w = next(free)[0]
-                s, to, k = w & 63, w >> 6 & 63, w >> 12
-                move = chess.Move.null() if k == 8 else chess.Move(s, s + (2 if to > s else -2)) if k == 2 else chess.Move(s, to, k - 2 if k > 3 else None)
-            else:
-                move = line[-1].read(byte)
-            new = line[-1].copy()
-            new.make(move)
-            if what:
-                about["rows"].append({"kind": about["beside" if what == 2 else "kept"], "depth": len(line), "move": move, **said(new)})
-            if what != 2:
-                line.append(new)
+            x = next(run)
+            if x & 2:
+                del line[len(line) - more.number():]
+            way = x >> 2
+            if way == 63:
+                way += more.number()
+            for left in range(way, -1, -1):   # the moves on the way, and the row's own at the end
+                aside = not left and x & 1
+                byte = next(beside if aside else kept)
+                if byte == WRITTEN:
+                    w = next(free)[0]
+                    s, to, k = w & 63, w >> 6 & 63, w >> 12
+                    move = chess.Move.null() if k == 8 else chess.Move(s, s + (2 if to > s else -2)) if k == 2 else chess.Move(s, to, k - 2 if k > 3 else None)
+                else:
+                    move = line[-1].read(byte)
+                new = line[-1].copy()
+                new.make(move)
+                if not left:
+                    about["rows"].append({"kind": about["beside" if aside else "kept"], "depth": len(line), "move": move, **said(new)})
+                if not aside:
+                    line.append(new)
         yield about
     assert row == rows
 
 
 def main():
-    data, most = open(sys.argv[1], "rb").read(), int(sys.argv[2]) if len(sys.argv) > 2 else 10
+    with open(sys.argv[1], "rb") as f:
+        data = f.read()
+    most = int(sys.argv[2]) if len(sys.argv) > 2 else 10
     for name, body, _ in chunks(data):
-        if name == "LUXP":
-            print(json.dumps(json.loads(body), indent=1, ensure_ascii=False))
-        elif name == "LUXB":
-            for f in families(body):
-                for r in f["rows"]:
-                    if not most:
-                        return
-                    most -= 1
-                    print(f"{r['board'].fen()}  won less lost {r['value']:+.3f}, drawn {r['drawn']:.3f}" + (f", best {r['best']} with {max(r['shares']):.2f}" if "best" in r else ""))
+        for f in families(body) if name == "LUXB" else ():
+            for r in f["rows"]:
+                if not most:
+                    return
+                most -= 1
+                line = f"{' '.join(r['board'].fen(en_passant='xfen').split()[:5])} 1 | {r['a']} {r['e']} {r.get('flags', 0)}"
+                if "best" in r:
+                    line += f" | {r['best'].uci()} |" + "".join(f" {m.uci()}:{x}" for m, x in zip(r["moves"], r["levels"]))
+                print(line)
 
 
 if __name__ == "__main__":

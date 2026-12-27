@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"; D=${1:-/tmp/luxdata}; mkdir -p "$D" build
 CXX=${CXX:-g++}; F="-O3 -march=native -std=c++20 -Wall -Wextra -Wno-misleading-indentation"
-$CXX $F board_test.cpp -o build/board_test & $CXX $F pack_test.cpp -o build/pack_test -lzstd & $CXX -O3 -march=native -std=c++20 -pthread speed.cpp -o build/speed -lcurl -lzstd & $CXX -O2 -march=native -std=c++20 -pthread match.cpp -o build/match -lcurl &
+$CXX $F board_test.cpp -o build/board_test & $CXX $F pack_test.cpp -o build/pack_test -lzstd & $CXX -O3 -march=native -std=c++20 -pthread speed.cpp -o build/speed -lcurl -lzstd & $CXX -O2 -march=native -std=c++20 -pthread match.cpp -o build/match -lcurl & $CXX $F ../tool.cpp -o build/luxpack -lzstd &
+$CXX -O1 -g -march=native -std=c++20 -fsanitize=address,undefined -fno-sanitize-recover=all fuzz.cpp -o build/fuzz -lzstd &
 if [ ! -s "$D/families.txt" ]; then
     curl -fsSL --retry 3 -A binpack-feed/1 -o "$D/rows.binpack" https://huggingface.co/datasets/changcheng967/luminex-training-data/resolve/main/own-steps/152000.binpack
     curl -fsSL --retry 3 -A binpack-feed/1 -o "$D/games.tar" https://bench.luminexchess.com/api/pgns/152/
@@ -16,5 +17,11 @@ if [ ! -s "$D/families.txt" ]; then
 fi
 grep -m1 "model name" /proc/cpuinfo
 build/board_test
-build/pack_test "$D/rows.binpack" "$D/families.txt" 400000
+build/pack_test "$D/rows.binpack" "$D/families.txt" 400000 19 build/test.luxpack
+build/luxpack info build/test.luxpack
+N=6000   # rows for the reader in plain Python, which shares no line with the header
+(build/luxpack rows build/test.luxpack $N > build/rows.txt) & (time python3 ../plain.py build/test.luxpack $N > build/plain.txt) & wait
+cmp build/rows.txt build/plain.txt && echo "$(wc -l < build/plain.txt) rows are the same for python-chess"; head -2 build/plain.txt | cut -c1-300
+build/luxpack binpack build/test.luxpack build/test.binpack; ls -l build/test.luxpack build/test.binpack | awk '{print $5, $9}'
+build/fuzz build/test.luxpack 1500
 build/speed "$D/rows.binpack" "$D/families.txt" "$D/games.binpack"

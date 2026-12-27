@@ -16,6 +16,19 @@ static void planes_of(const u8* p, u64 out[5], bool& black)   // a row of a binp
         for (int j = 0; j < 3; ++j) if (kind >> j & 1) out[j] |= at; if (dark) out[3] |= at; }
     out[4] = all;
 }
+// The levels of a teacher made by dice, for every row's legal moves
+static void add_levels(Pack& k)
+{
+    std::mt19937 dice(7); std::normal_distribution<double> bell; size_t n = 0, r = 0;
+    for (const Family& a : k.families) {
+        std::vector<Line> line(1); line[0].begin(a.root);
+        const auto one = [&](const Line& l) { const Legal m(turned(l.p)); std::vector<float> p(size_t(m.n)); double sum = 0; for (float& x : p) sum += x = float(std::exp(2 * bell(dice)) + 0.01); for (float& x : p) x = float(x / sum);
+            Said& s = k.said[r++]; s.moves = u8(m.n); const size_t at = k.levels.size(); k.levels.resize(at + p.size()); levels_of(p.data(), m.n, &k.levels[at]); if (m.n) s.best = u8(std::max_element(p.begin(), p.end()) - p.begin()); };
+        if (a.row) one(line[0]);
+        for (u32 i = 0; i < a.nodes; ++i, ++n) { const Node& x = k.nodes[n]; line.resize(line.size() - x.back); Line l = line.back(); l.make(x.move); if (x.type != ON_THE_WAY) one(l); if (x.type != BESIDE) line.push_back(l); }
+    }
+}
+
 int main(int argc, char** argv)
 {
     std::ifstream rf(argv[1], std::ios::binary); std::string raw((std::istreambuf_iterator<char>(rf)), {}); std::vector<const u8*> rows;
@@ -45,6 +58,29 @@ int main(int argc, char** argv)
     for (size_t i = 0; good && i < k.families.size(); ++i) good &= w.families[i].number == k.families[i].number && w.families[i].result == k.families[i].result && w.families[i].nodes == k.families[i].nodes && fen_of(turned(w.families[i].root)) == fen_of(turned(k.families[i].root)); std::printf(good ? "families back\n" : "FAMILIES WRONG\n");
     size_t row = 0, wrong = 0, clocks = 0; for (const std::string& s : bodies) { b.open(reinterpret_cast<const u8*>(s.data()), s.size(), WANT_FLAGS); b.quick([&](v4 p, u64 all, bool black, int a, unsigned fl) { u64 o[5]; bool bl; planes_of(rows[size_t(which[row])], o, bl); wrong += p[0] != o[0] || p[1] != o[1] || p[2] != o[2] || p[3] != o[3] || all != o[4] || black != bl || a != k.said[row].won || fl != k.said[row].flags || at[row].all != all || at[row].planes[2] != p[2]; clocks += at[row].clock != (rows[size_t(which[row])][30] << 8 | rows[size_t(which[row])][31]); ++row; }); }
     std::printf("%zu rows against binpack's: %zu wrong, %zu of them come back in their game with another count of moves\n", row, wrong, clocks); good &= !wrong && row == k.said.size();
+    if (argc > 5) {   // a small file with everything in it for the reader that shares no line with this one, some rows deep in branches, and what becomes of a wrong byte
+        Pack z; size_t n = 0;
+        for (Family a : k.families) {
+            const u32 many = a.nodes; const size_t first_ = z.nodes.size(); a.nodes = 0;
+            for (u32 i = 0; i < many; ++i) { Node x = k.nodes[n + i]; if (x.type == ON_THE_WAY && dice() % 5 == 0) x.type = KEPT; z.nodes.push_back(x); ++a.nodes; if (x.type != ON_THE_WAY) { Said s; s.won = u16(dice() % 1024); s.drawn = u8(dice() % unsigned(drawn_steps(s.won) + 1)); s.flags = u8(dice() % 4); z.said.push_back(s); } }
+            while (a.nodes && z.nodes.back().type == ON_THE_WAY) z.nodes.pop_back(), --a.nodes;
+            a.row = dice() % 2; if (a.row) { Said s; s.won = 300; s.drawn = 5; z.said.insert(z.said.end() - i64(std::count_if(z.nodes.begin() + i64(first_), z.nodes.end(), [](const Node& x) { return x.type != ON_THE_WAY; })), s); }
+            // a branch: some of the line is taken back and played again another way
+            std::vector<Line> line(1); line[0].begin(a.root); for (size_t i = first_; i < z.nodes.size(); ++i) if (z.nodes[i].type != BESIDE) { Line l = line.back(); l.make(z.nodes[i].move); line.push_back(l); }
+            for (int branch = 0; branch < 3 && line.size() > 3 && z.nodes.back().type != ON_THE_WAY; ++branch) {
+                int back = 1 + int(dice() % std::min<size_t>(line.size() - 1, 40)); line.resize(line.size() - size_t(back)); const int more = 1 + int(dice() % 4);
+                for (int i = 0; i < more; ++i) { const Board b = turned(line.back().p); const Legal l(b); Node x; const bool checked = l.hit & b.own & b.t0 & b.t2; if (checked && !l.n) break; if (!l.n || (!checked && dice() % 16 == 0)) x.move = {0, 0, PASS}; else { const Move m = l.pick(int(dice() % unsigned(l.n))); const int t = b.black ? 56 : 0; x.move = {u8(m.from ^ t), u8(m.to ^ t), m.kind}; }
+                    Line y = line.back(); y.make(x.move); x.back = i ? 0 : u8(back); x.type = i + 1 == more ? (dice() % 2 ? KEPT : BESIDE) : ON_THE_WAY; z.nodes.push_back(x); ++a.nodes; if (x.type != BESIDE) line.push_back(y); if (x.type != ON_THE_WAY) { Said s; s.won = u16(dice() % 1024); z.said.push_back(s); } }
+            }
+            z.families.push_back(a); n += many; if (z.said.size() > 20000) break;
+        }
+        add_levels(z); { Writer f_(argv[5], "{\"what\": \"a test of luxpack\"}"); f_.add(z); f_.close(); }
+        File f_(argv[5]); Pack y; Block c; for (size_t i = 0; i < f_.blocks.size(); ++i) { f_.load(i, c); c.whole(y); }
+        bool same = y.said.size() == z.said.size() && y.levels == z.levels && y.nodes.size() == z.nodes.size(); for (size_t i = 0; same && i < z.said.size(); ++i) same &= !std::memcmp(&y.said[i], &z.said[i], sizeof(Said)); for (size_t i = 0; same && i < z.nodes.size(); ++i) same &= !std::memcmp(&y.nodes[i], &z.nodes[i], sizeof(Node));
+        std::printf("a file with shares and branches, %zu rows: %s\n", z.said.size(), same ? "comes back" : "WRONG"); good &= same;
+        size_t caught = 0; const std::string& s = bodies[0]; for (int i = 0; i < 300; ++i) { std::string x = s; x[dice() % x.size()] ^= char(1 << dice() % 8); try { c.open(reinterpret_cast<const u8*>(x.data()), x.size()); } catch (const std::exception&) { ++caught; } }
+        std::printf("%zu of 300 wrong bits are found\n", caught); good &= caught == 300;
+    }
     // the speed: opening a block and playing through it, all rows summed up so that nothing is left out
     std::vector<int> cps(1024); for (int a = 0; a < 1024; ++a) cps[size_t(a)] = int(1000 * value_of(a));
     for (int part = 0; part < 3; ++part) { double best = 1e9; u64 sum = 0; for (int round = 0; round < 4; ++round) { const double t = now(); for (const std::string& s : bodies) { if (part != 1 || !round) b.open(reinterpret_cast<const u8*>(s.data()), s.size(), WANT_FLAGS); if (part != 0) b.quick([&](v4 p, u64 all, bool black, int a, unsigned fl) { sum += p[0] ^ p[1] ^ p[2] ^ p[3] ^ all ^ u64(black) ^ u64(cps[size_t(a)]) ^ u64(fl); }); } if (part != 1 || round) best = std::min(best, now() - t); }

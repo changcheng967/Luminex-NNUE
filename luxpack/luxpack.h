@@ -619,8 +619,8 @@ struct Line {
         p.step = 0;
         if (w.kind != PASS) {
             const unsigned man = at[w.from];
-            if (man == NOBODY)
-                throw std::runtime_error("luxpack: a move from an empty square");
+            if (man == NOBODY || w.from == w.to || w.kind == 1 || w.kind > unsigned(PROMOTE) + unsigned(QUEEN))
+                throw std::runtime_error("luxpack: a move that is none");
             const unsigned kind = PLACE.kind[man & 31];
             if (kind == PAWN || (at[w.to] != NOBODY && w.kind != CASTLE))
                 p.clock = 0;
@@ -634,10 +634,12 @@ struct Line {
                     throw std::runtime_error("luxpack: castling without a rook");
                 lift(w.from);
                 lift(w.to);
+                if (at[king_to] != NOBODY || at[rook_to] != NOBODY)
+                    throw std::runtime_error("luxpack: castling through a man");
                 put(king_to, man);
                 put(rook_to, rook);
             } else {
-                if (w.kind == PASSANT)
+                if (w.kind == PASSANT && at[w.to ^ 8] != NOBODY && at[w.to] == NOBODY && (w.to ^ 8) != w.from)
                     lift(w.to ^ 8);
                 else if (at[w.to] != NOBODY)
                     lift(w.to);
@@ -826,7 +828,7 @@ inline i64 get_number(const u8*& p, const u8* end)
     }
 }
 
-// The families from f on, as many as make a block, as its body. f, node, row and level move on
+// The families from f on, as many as make a block, as its body. f, node, row and level move on. effort: zstd's level, 0 for columns as they are
 inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& row, size_t& level, int effort = 19)
 {
     const size_t f0 = f, row0 = row;
@@ -948,6 +950,8 @@ inline std::string make_block(const Pack& k, size_t& f, size_t& node, size_t& ro
     // each column packed, if that makes it smaller. The values once as they are and once as differences
     const std::unique_ptr<ZSTD_CCtx, size_t (*)(ZSTD_CCtx*)> z(ZSTD_createCCtx(), ZSTD_freeCCtx);
     const auto packed = [&](const std::string& s) {
+        if (!effort)
+            return std::string();
         std::string out(ZSTD_compressBound(s.size()), 0);
         const size_t n = ZSTD_compressCCtx(z.get(), out.data(), out.size(), s.data(), s.size(), effort);
         if (ZSTD_isError(n))
@@ -1007,6 +1011,8 @@ public:
             if (n < 24 + (size_t(i) + 1) * sizeof c)
                 throw std::runtime_error("luxpack: a block that ends too early");
             std::memcpy(&c, body + 24 + i * sizeof c, sizeof c);
+            if (c.size > (1u << 28))
+                throw std::runtime_error("luxpack: a column of the wrong size");
             int k = 0;
             while (k < COLUMNS && std::memcmp(c.name, NAMES[k], 4))
                 ++k;
@@ -1059,22 +1065,13 @@ public:
         const u8* const s = room[STAT].data() + 3 * size_t(f);
         p.black = s[0] & 1;
         p.still = u64(s[0] >> 1 & 1) << 7 | u64(s[0] >> 2 & 1) | u64(s[0] >> 3 & 1) << 63 | u64(s[0] >> 4 & 1) << 56;
-        p.step = s[1] ? 1ull << ((s[1] - 1u & 7) + (p.black ? 16 : 40)) : 0;
+        p.step = s[1] ? 1ull << (((s[1] - 1u) & 7) + (p.black ? 16 : 40)) : 0;
         p.clock = s[2];
         return p;
     }
 
     // Calls take(planes, all, black, a, flags) for every row: the three bits of the men's kinds and Black, by square, the squares with a man, and the value's step on the half circle for the side to move
-    template <class Take> void quick(Take&& take) { quick_(take); }
-
-private:
-    struct Got {   // a row that waits for its value
-        v4 planes;
-        u64 all, side;
-    };
-    static constexpr int WAIT = 128;
-
-    template <class Take> void quick_(Take&& take)
+    template <class Take> void quick(Take&& take)
     {
         const u8 *head = room[HEAD].data(), *const heads = head + size[HEAD], *men = room[MEN].data(), *free = room[FREE].data(), *const frees = free + size[FREE], *more = room[MORE].data(), *const mores = more + size[MORE];
         const u8 *run = room[RUNS].data(), *const runs = run + size[RUNS], *kept = room[LINE].data(), *const kepts = kept + size[LINE], *beside = room[SIDE].data(), *const besides = beside + size[SIDE];
@@ -1219,40 +1216,57 @@ private:
             throw std::runtime_error("luxpack: fewer rows than there are");
     }
 
-public:
     // Everything as it was packed. The rows' positions with clock, castling and en passant go to `positions` when it is given
     void whole(Pack& out, std::vector<Position>* positions = nullptr)
     {
-        const u8 *head = room[HEAD].data(), *const heads = head + size[HEAD], *men = room[MEN].data(), *kept = room[LINE].data(), *beside = room[SIDE].data(), *free = room[FREE].data(), *more = room[MORE].data(), *const mores = more + size[MORE],
-                 *run = room[RUNS].data(), *like = room[LIKE].data(), *ties = room[TIES].data();
+        struct Cursor {
+            const u8 *p, *end;
+            unsigned byte()
+            {
+                if (p == end)
+                    throw std::runtime_error("luxpack: a column that ends too early");
+                return *p++;
+            }
+            i64 number() { return get_number(p, end); }
+        };
+        const auto cursor = [&](int k) { return Cursor{room[k].data(), room[k].data() + size[k]}; };
+        Cursor head = cursor(HEAD), run = cursor(RUNS), more = cursor(MORE), kept = cursor(LINE), beside = cursor(SIDE), free = cursor(FREE), high = cursor(WONH), low = cursor(WOND), like = cursor(LIKE), ties = cursor(TIES);
+        const u8* men = room[MEN].data();
         u32 row = 0;
         int last = 512;
         unsigned last_side = 0;
         i64 source = 0, number = 0;
         const auto give = [&](const Line& l) {
             Said s;
-            int a = room[WONH].at(row) << 2 | (room[WOND].at(row) & 3);
+            const unsigned lower = low.byte();
+            int a = int(high.byte() << 2 | (lower & 3));
             if (steps)
                 a = (a + (l.side == last_side ? last : HALF_TURN - last)) & 1023;
             last = a;
             last_side = l.side;
             s.won = u16(a);
-            s.drawn = room[WOND].at(row) >> 2;
-            s.flags = size[FLAG] ? room[FLAG].at(row >> 2) >> 2 * (row & 3) & 3 : 0;
+            s.drawn = u8(lower >> 2);
+            s.flags = size[FLAG] ? room[FLAG][row >> 2] >> 2 * (row & 3) & 3 : 0;
             if (size[LIKE]) {
                 const Legal moves(turned(l.p));
+                if (moves.n > 255)
+                    throw std::runtime_error("luxpack: a position with more moves than there can be");
                 s.moves = u8(moves.n);
-                if (like + (moves.n + 1) / 2 > room[LIKE].data() + size[LIKE])
-                    throw std::runtime_error("luxpack: levels are missing");
                 const size_t begin = out.levels.size();
-                for (int i = 0; i < moves.n; ++i)
-                    out.levels.push_back(like[i >> 1] >> 4 * (i & 1) & 15);
-                like += (moves.n + 1) / 2;
+                for (int i = 0; i < moves.n; i += 2) {
+                    const unsigned two = like.byte();
+                    out.levels.push_back(two & 15);
+                    if (i + 1 < moves.n)
+                        out.levels.push_back(u8(two >> 4));
+                }
                 if (moves.n) {
-                    const u8 top = *std::max_element(out.levels.begin() + i64(begin), out.levels.end());
-                    int skip = std::count(out.levels.begin() + i64(begin), out.levels.end(), top) > 1 ? *ties++ : 0, i = 0;
-                    while (out.levels.at(begin + size_t(i)) != top || skip-- > 0)
+                    const u8* const l0 = out.levels.data() + begin;
+                    const u8 top = *std::max_element(l0, l0 + moves.n);
+                    int skip = std::count(l0, l0 + moves.n, top) > 1 ? int(ties.byte()) : 0, i = 0;
+                    while (i < moves.n && (l0[i] != top || skip-- > 0))
                         ++i;
+                    if (i == moves.n)
+                        throw std::runtime_error("luxpack: no such best move");
                     s.best = u8(i);
                 }
             }
@@ -1263,14 +1277,14 @@ public:
         };
         for (u32 f = 0; f < families; ++f) {
             Family a;
-            const i64 many = get_number(head, heads);
-            const u8 kinds = *head++;
+            const i64 many = head.number();
+            const unsigned kinds = head.byte();
             a.kept = kinds & 7, a.beside = kinds >> 3 & 7, a.row = kinds >> 7;
-            const i64 on = get_number(head, heads);
+            const i64 on = head.number();
             a.source = source += on;
-            a.number = number = (on ? 0 : number) + get_number(head, heads);
-            a.ply = int(get_number(head, heads));
-            a.result = *head++;
+            a.number = number = (on ? 0 : number) + head.number();
+            a.ply = int(head.number());
+            a.result = int(head.byte());
             a.root = root(f, men);
             before.resize(1);
             before[0].begin(a.root);
@@ -1280,25 +1294,26 @@ public:
                 give(before[0]);
             size_t deep = 0;
             for (i64 i = 0; i < many; ++i) {
-                const unsigned x = *run++;
-                i64 back = x & 2 ? get_number(more, mores) : 0, way = x >> 2;
+                const unsigned x = run.byte();
+                i64 back = x & 2 ? more.number() : 0, way = x >> 2;
                 if (way == LONG)
-                    way += get_number(more, mores);
+                    way += more.number();
+                if (back < 0 || back > i64(deep) || back > 255)
+                    throw std::runtime_error("luxpack: more moves to take back than there are");
                 for (; way >= 0; --way) {
                     Node m;
                     m.back = u8(back);
                     m.type = way ? ON_THE_WAY : x & 1 ? BESIDE : KEPT;
                     deep -= size_t(back);
                     back = 0;
-                    const unsigned c = m.type == BESIDE ? *beside++ : *kept++;
+                    const unsigned c = m.type == BESIDE ? beside.byte() : kept.byte();
                     if (c == WRITTEN) {
-                        const unsigned w = free[0] | free[1] << 8;
-                        free += 2;
-                        m.move = {u8(w & 63), u8(w >> 6 & 63), u8(w >> 12)};
+                        const unsigned w = free.byte(), v = free.byte() << 8 | w;
+                        m.move = {u8(v & 63), u8(v >> 6 & 63), u8(v >> 12)};
                     } else {
-                        m.move = before.at(deep).read(c);
+                        m.move = before[deep].read(c);
                     }
-                    Line next = before.at(deep);
+                    Line next = before[deep];
                     next.make(m.move);
                     if (m.type != ON_THE_WAY)
                         give(next);
@@ -1312,11 +1327,17 @@ public:
             }
             out.families.push_back(a);
         }
+        if (row != rows)
+            throw std::runtime_error("luxpack: fewer rows than there are");
     }
 
-    u32 bytes_of(int column) const { return size[column]; }
-
 private:
+    struct Got {   // a row that waits for its value. side: 256 when Black is to move
+        v4 planes;
+        u64 all, side;
+    };
+    static constexpr int WAIT = 128;
+
     std::array<std::vector<u8>, COLUMNS> room;
     u32 size[COLUMNS] = {};
     bool steps = false;
@@ -1324,6 +1345,130 @@ private:
     Line line;
     std::vector<Line> before;
     std::unique_ptr<ZSTD_DCtx, size_t (*)(ZSTD_DCtx*)> z{ZSTD_createDCtx(), ZSTD_freeDCtx};
+};
+
+// ---------------------------------------------------------------- files
+
+// A file is a row of parts: four letters, the number of bytes that follow, and these, of which the first four are the CRC-32 of the others. LUXP comes first and says in words what the file holds (JSON),
+// LUXB is a block, LUXI the index: the number of blocks, then for each its place in the file (8 bytes), rows and families. LUXE, always the last 20 bytes, holds the index's place
+class Writer {
+public:
+    Writer(const std::string& path, const std::string& text) : f(std::fopen(path.c_str(), "wb"))
+    {
+        if (!f)
+            throw std::runtime_error("luxpack: cannot write " + path);
+        put("LUXP", summed(text));
+    }
+    ~Writer()
+    {
+        if (f)
+            std::fclose(f);
+    }
+    Writer(const Writer&) = delete;
+    Writer& operator=(const Writer&) = delete;
+
+    void add(const Pack& k, int effort = 19)
+    {
+        for (size_t f0 = 0, node = 0, row = 0, level = 0; f0 < k.families.size();) {
+            const std::string body = make_block(k, f0, node, row, level, effort);
+            u32 v[4];
+            std::memcpy(v, body.data(), 16);
+            index.append(reinterpret_cast<const char*>(&at), 8);
+            index.append(reinterpret_cast<const char*>(v + 2), 8);
+            ++blocks;
+            rows += v[2];
+            put("LUXB", body);
+        }
+    }
+
+    // The file is whole once this has returned
+    void close()
+    {
+        const u64 place = at;
+        put("LUXI", summed(std::string(reinterpret_cast<const char*>(&blocks), 4) + index));
+        put("LUXE", summed(std::string(reinterpret_cast<const char*>(&place), 8)));
+        std::FILE* const g = std::exchange(f, nullptr);
+        if (std::fclose(g))
+            throw std::runtime_error("luxpack: the disk is full");
+    }
+
+    u64 rows = 0, at = 0;
+    u32 blocks = 0;
+
+private:
+    static std::string summed(const std::string& s)
+    {
+        const u32 sum = crc32(s.data(), s.size());
+        return std::string(reinterpret_cast<const char*>(&sum), 4) + s;
+    }
+    void put(const char* name, const std::string& body)
+    {
+        const u32 n = u32(body.size());
+        if (std::fwrite(name, 1, 4, f) != 4 || std::fwrite(&n, 1, 4, f) != 4 || std::fwrite(body.data(), 1, n, f) != n)
+            throw std::runtime_error("luxpack: the disk is full");
+        at += 8 + u64(n);
+    }
+    std::FILE* f;
+    std::string index;
+};
+
+class File {
+public:
+    struct Place {
+        u64 at;
+        u32 rows, families;
+    };
+    std::string text;
+    std::vector<Place> blocks;
+
+    explicit File(const std::string& path) : f(std::fopen(path.c_str(), "rb"))
+    {
+        if (!f)
+            throw std::runtime_error("luxpack: cannot read " + path);
+        text = part(0, "LUXP");
+        std::fseek(f, -20, SEEK_END);
+        const u64 end = u64(std::ftell(f));
+        u64 place;
+        std::memcpy(&place, part(end, "LUXE").data(), 8);
+        const std::string s = part(place, "LUXI");
+        u32 n;
+        std::memcpy(&n, s.data(), 4);
+        if (s.size() != 4 + 16 * size_t(n))
+            throw std::runtime_error("luxpack: an index of the wrong size");
+        blocks.resize(n);
+        std::memcpy(blocks.data(), s.data() + 4, 16 * size_t(n));
+    }
+    ~File() { std::fclose(f); }
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+
+    void load(size_t i, Block& b, unsigned want = WANT_ALL)
+    {
+        const std::string s = part(blocks.at(i).at, "LUXB", false);
+        b.open(reinterpret_cast<const u8*>(s.data()), s.size(), want);
+    }
+
+private:
+    std::string part(u64 at, const char* name, bool check = true)   // a block looks after its sum itself
+    {
+        char head[8];
+        u32 n;
+        std::string s;
+        if (std::fseek(f, long(at), SEEK_SET) || std::fread(head, 1, 8, f) != 8 || std::memcmp(head, name, 4))
+            throw std::runtime_error(std::string("luxpack: no ") + name + " where it should be");
+        std::memcpy(&n, head + 4, 4);
+        s.resize(n);
+        if (n < 4 || std::fread(s.data(), 1, n, f) != n)
+            throw std::runtime_error("luxpack: a file that ends too early");
+        if (!check)
+            return s;
+        u32 sum;
+        std::memcpy(&sum, s.data(), 4);
+        if (crc32(s.data() + 4, n - 4) != sum)
+            throw std::runtime_error("luxpack: a wrong byte");
+        return s.substr(4);
+    }
+    std::FILE* f;
 };
 
 }   // namespace luxpack
