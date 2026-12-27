@@ -37,7 +37,7 @@ alone, under BT4's labels ("bt4") or the values of Leela's own search ("search")
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
-18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `held`: an error of more than that pulls no harder, see HELD in tail.h. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "at": STEP} a certain one, which store.forget() has to be told to keep."""
 import argparse
 import glob
@@ -69,7 +69,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes")
+MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held")
 
 
 def usual(rec, value, quick):
@@ -197,7 +197,7 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"), nest=run.get("nest"), uneven=run.get("uneven", 0), level=run.get("level"), seam=run.get("seam", 0.0), plain=run.get("plain", False))
+        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"), nest=run.get("nest"), uneven=run.get("uneven", 0), level=run.get("level"), seam=run.get("seam", 0.0), plain=run.get("plain", False), held=run.get("held", 0))
         S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done, warm=run.get("warm", 0), betas=run["betas"],
                    eps=run["eps"])
         if run.get("loud"):

@@ -55,6 +55,11 @@ typedef unsigned int u32;
 #define LEVEL 0.f
 #define EVEN 1.f
 #endif
+// An error of more than HELD, in points of expected score, pulls no harder than one of HELD: the loss goes on in a straight line from there, as Huber (1964) has it for the square. One position in
+// twenty makes nine tenths of the gradient's noise, all of them with errors of a quarter of a point and more, and most of that is tactics that no look at rest sees. 0: the cube everywhere
+#ifndef HELD
+#define HELD 0.f
+#endif
 // The loss of a quick look that gives a floor: a number that the label passes in all but FLOOR of the cases. Too much costs 1 - FLOOR for each point of expected score and too little FLOOR, whose
 // least sum lies at that quantile (Koenker and Bassett 1978). Within NEAR of the label the slope goes through nought in a line. 0: the cube of the error
 #ifndef FLOOR
@@ -123,8 +128,9 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         if (fabsf(cp) < LEVEL) w *= EVEN + (1.f - EVEN) * (fabsf(cp) / fmaxf(LEVEL, 1.f));
         value[p] = cp;
         const float side = e > 0.f ? 1.f - FLOOR : FLOOR;
-        loss[p] = (FLOOR > 0.f ? side * (ae < NEAR ? ae * ae / (2.f * NEAR) : ae - NEAR / 2.f) : ae * ae * ae) * w;
-        float dy = (FLOOR > 0.f ? side * fminf(fmaxf(e / NEAR, -1.f), 1.f) : 3.f * e * ae) * ps * (1.f - ps) * (300.f / 400.f) * w;
+        const bool held = HELD > 0.f && ae > HELD;
+        loss[p] = (FLOOR > 0.f ? side * (ae < NEAR ? ae * ae / (2.f * NEAR) : ae - NEAR / 2.f) : held ? HELD * HELD * (3.f * ae - 2.f * HELD) : ae * ae * ae) * w;
+        float dy = (FLOOR > 0.f ? side * fminf(fmaxf(e / NEAR, -1.f), 1.f) : 3.f * e * (held ? HELD * HELD / ae : ae)) * ps * (1.f - ps) * (300.f / 400.f) * w;
         // the draw head: a logit from the lanes and from the size of the value, which it does not teach
         float size = fabsf(cp) * (1.f / 400.f), l = zo[8] + zt[8] + single[BUCKETS * S_DB] + single[BUCKETS * S_DP] * size, drawn = ((flags >> 4) & 3) == 1 ? 1.f : 0.f;
         float q = logistic(l), dl = (q - drawn) * kn[p];

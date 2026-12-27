@@ -169,6 +169,12 @@ cut = wn * (0.4 + 0.6 * value.abs() / 200).clamp(max=1)
 got, by_hand = T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn), S.tail.run(few.view(torch.int64), o.view_slot, S.board.zs, cut, kn)
 check("even positions", near(got[0], by_hand[0]) < 1e-5 and near(got[2], by_hand[2]) < 1e-6 and 0.1 < float((cut != wn).float().mean()) < 0.95, f"{float((cut != wn).float().mean()):.0%} of them weigh less")
 
+T = Step(net, 1024, held=0.1).tail   # an error of a tenth and more pulls as one of a tenth does
+far = (torch.sigmoid(value / 400) - torch.sigmoid(label / 400)).abs()
+cut = torch.where(far > 0.1, wn * (0.1 / far) ** 2, wn)
+got, by_hand = T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn), S.tail.run(few.view(torch.int64), o.view_slot, S.board.zs, cut, kn)
+check("a held pull", near(got[0], by_hand[0]) < 1e-5 and near(got[2], torch.where(far > 0.1, wn * 0.01 * (3 * far - 0.2), by_hand[2])) < 1e-5 and 0.02 < float((cut != wn).float().mean()) < 0.9, f"{float((cut != wn).float().mean()):.0%} of the errors are held")
+
 P = files.read(files.fetch("/tmp/net"))   # a network without a family of rows is the one whose rows are nought
 P.rel[slice(*FAMILIES["pairs"])] = 0
 P = files.scale(P, 1 / 0.9685)

@@ -25,18 +25,18 @@ class Tail:
     """W2 [8, 8, 2048], b2, W3 [8, 32, 8], b3, Wo [8, 32], bo, the draw head (draw [8, 2048], draw_b, draw_p [8]) and the first layer's bias [1024], all fp32.
     engine: the kernel computes with whole() of the weights as the engine does, and then the zs that run() gets must be sums with whole(W2)'s numbers too. The optimizer moves the
     fp32 weights all the same, with the gradient of what the whole numbers stand for. plain: PLAIN in board.h, whose activations have 128 steps. decided: (centipawns, share), see DECIDED in tail.h, and so is level, see LEVEL there. inputs: how many numbers the second layer reads. floor
-    and uneven: see FLOOR and UNEVEN there."""
+    and uneven: see FLOOR and UNEVEN there. held: see HELD there."""
 
     NAMES = ("W2", "W3", "Wo", "b2", "b3", "bo", "draw", "draw_b", "draw_p", "bias")
 
-    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0, uneven=0, level=None, plain=False):
+    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0, uneven=0, level=None, plain=False, held=0):
         self.dev, self.engine, self.read = dev, engine, 128.0 if plain else 127.0
         defines = dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS, STEPS=f"{self.read}f")
         if decided:
             defines.update(DECIDED=decided[0], LESS=f"{decided[1]}f")
         if level:
             defines.update(LEVEL=f"{float(level[0])}f", EVEN=f"{float(level[1])}f")
-        for name, x in (("FLOOR", floor), ("UNEVEN", uneven)):
+        for name, x in (("FLOOR", floor), ("UNEVEN", uneven), ("HELD", held)):
             if x:
                 defines[name] = f"{float(x)}f"
         self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), defines, "tail.h")
