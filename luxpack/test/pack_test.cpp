@@ -28,6 +28,10 @@ int main(int argc, char** argv)
         Node x; x.move = {u8(from), u8(to), u8(how)}; x.type = line[0] == 'r' ? BESIDE : ON_THE_WAY; k.nodes.push_back(x); ++k.families.back().nodes;
         if (line[0] == 'r') { Said s; const double q = q_of(cp_of(rows[size_t(r)])); s.won = u16(value_step(q)); s.drawn = u8(std::clamp(int(drawn_steps(s.won) * (0.72 + 0.12 * (double(dice()) / 4294967296.0 + double(dice()) / 4294967296.0 - 1))), 0, drawn_steps(s.won))); s.flags = dice() % 9 == 0; k.said.push_back(s); which.push_back(r); }
     }
+    {   // what follows a game's last row is not packed
+        Pack z; size_t n = 0; for (Family& a : k.families) { u32 last = 0; for (u32 i = 0; i < a.nodes; ++i) if (k.nodes[n + i].type != ON_THE_WAY) last = i + 1; z.nodes.insert(z.nodes.end(), k.nodes.begin() + i64(n), k.nodes.begin() + i64(n + last)); n += a.nodes; a.nodes = last; }
+        k.nodes = std::move(z.nodes);
+    }
     std::vector<std::string> bodies; size_t fa = 0, no = 0, ro = 0, le = 0; double t0 = now(); u64 bytes = 0; u64 by[COLUMNS] = {}, un[COLUMNS] = {};
     while (fa < k.families.size()) { bodies.push_back(make_block(k, fa, no, ro, le, effort)); bytes += bodies.back().size() + 8; u32 n; std::memcpy(&n, bodies.back().data() + 20, 4); for (u32 i = 0; i < n; ++i) { Column c; std::memcpy(&c, bodies.back().data() + 24 + 16 * i, 16); for (int j = 0; j < COLUMNS; ++j) if (!std::memcmp(c.name, NAMES[j], 4)) by[j] += c.bytes, un[j] += c.size; } }
     const double R = double(k.said.size());

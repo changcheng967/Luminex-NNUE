@@ -1,0 +1,270 @@
+"""Reads a luxpack file with nothing but python-chess and zstandard, step by step as README.md describes it.
+
+    python plain.py FILE [ROWS]      what the file says of itself, and its first rows
+
+It is slow and shares no line with luxpack.h. So it checks both the header and the description, and it shows how a reader in another language can look."""
+import json
+import math
+import struct
+import sys
+import zlib
+
+import chess
+import zstandard
+
+HOMES = {chess.KING: (0,), chess.QUEEN: (4, 20), chess.ROOK: (8, 10), chess.BISHOP: (12, 14), chess.KNIGHT: (16, 17), chess.PAWN: tuple(range(24, 32))}
+STEPS = ((0, 1), (1, 0), (1, 1), (-1, 1), (0, -1), (-1, 0), (-1, -1), (1, -1))        # north, east, north east, north west, south, west, south west, south east
+LEAPS = ((1, 2), (-1, 2), (2, 1), (-2, 1), (1, -2), (-1, -2), (2, -1), (-2, -1))
+MEN = (chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN, chess.KING)
+WRITTEN, PASSED = 16, 17
+
+
+def chunks(data):
+    """The parts of a file: their names and what is in them. Each holds its own sum"""
+    at = 0
+    while at < len(data):
+        name, size, total = struct.unpack_from("<4sII", data, at)
+        body = data[at + 12:at + 8 + size]
+        if zlib.crc32(body) != total:
+            raise ValueError(f"a wrong byte in the part {name} at {at}")
+        yield name.decode(), body, at
+        at += 8 + size
+
+
+def columns(body):
+    version, rows, families, nodes, many = struct.unpack_from("<5I", body)
+    if version != 1:
+        raise ValueError(f"version {version}")
+    at, out, how = 20 + 16 * many, {}, {}
+    for i in range(many):
+        name, packed, kind, _, size, whole = struct.unpack_from("<4sBBHII", body, 20 + 16 * i)
+        part = body[at:at + size]
+        out[name.decode()] = zstandard.ZstdDecompressor().decompress(part, max_output_size=whole) if packed else part
+        assert len(out[name.decode()]) == whole
+        how[name.decode()] = kind
+        at += size
+    return rows, families, nodes, out, how
+
+
+class Numbers:
+    """Numbers of any size: seven bits a byte, the lowest first, the sign in the lowest bit"""
+
+    def __init__(self, data):
+        self.data, self.at = data, 0
+
+    def byte(self):
+        self.at += 1
+        return self.data[self.at - 1]
+
+    def number(self):
+        z = shift = 0
+        while True:
+            b = self.byte()
+            z |= (b & 127) << shift
+            shift += 7
+            if b < 128:
+                return -(z + 1 >> 1) if z & 1 else z >> 1
+
+
+class Line:
+    """A position and every man's place"""
+
+    def __init__(self, board):
+        self.board, self.place, self.square = board, {}, {}   # the place of the man on a square, and the square of the man at a place, by side
+        for side in chess.COLORS:
+            for kind in MEN:
+                for home, s in zip(HOMES[kind], sorted(board.pieces(kind, side))):
+                    self.place[s], self.square[side, home] = home, s
+
+    def copy(self):
+        new = Line.__new__(Line)
+        new.board, new.place, new.square = self.board.copy(stack=False), dict(self.place), dict(self.square)
+        return new
+
+    def read(self, byte):
+        """The move that a byte means, as python-chess writes it"""
+        if byte == PASSED:
+            return chess.Move.null()
+        side, place, step = self.board.turn, byte >> 3, byte & 7
+        north = 1 if side else -1
+        base, part = next((h, place - h) for kind, homes in HOMES.items() for h in homes if h <= place < h + {chess.KING: 2, chess.QUEEN: 4, chess.ROOK: 2, chess.BISHOP: 2}.get(kind, 1))
+        s = self.square[side, base]
+        x, y = chess.square_file(s), chess.square_rank(s) if side else 7 - chess.square_rank(s)   # the rank as the side sees it
+        kind, promotion = self.board.piece_type_at(s), None
+        if kind == chess.KING:
+            if part:
+                return chess.Move(s, s + (2 if step else -2))
+            u, v = x + STEPS[step][0], y + STEPS[step][1]
+        elif kind == chess.KNIGHT:
+            u, v = x + LEAPS[step][0], y + LEAPS[step][1]
+        elif kind == chess.PAWN:
+            way = step if step < 4 else (0, 2, 3)[step - 4]
+            u, v = x + {2: -1, 3: 1}.get(way, 0), y + 1 + (way == 1)
+            if v == 7:
+                promotion = chess.QUEEN if step < 4 else chess.KNIGHT
+        else:
+            line = part + 2 if kind == chess.BISHOP else part   # along the file, along the rank, along the diagonal that climbs to the h-file, along the other one
+            u, v = ((x, step), (step, y), (step, y + step - x), (step, y - step + x))[line]
+        assert 0 <= u < 8 and 0 <= v < 8 and north
+        return chess.Move(s, chess.square(u, v if side else 7 - v), promotion)
+
+    def make(self, move):
+        b, side = self.board, self.board.turn
+        if move:
+            taken = move.to_square
+            if b.is_en_passant(move):
+                taken = move.to_square + (-8 if side else 8)
+            castled = b.is_castling(move)
+            if taken in self.place:
+                del self.square[not side, self.place.pop(taken)]
+            place = self.place.pop(move.from_square, None)
+            if move.promotion:
+                if place is not None:
+                    del self.square[side, place]
+                place = next((h for h in HOMES[move.promotion] if (side, h) not in self.square), None)
+            if place is not None:
+                self.place[move.to_square], self.square[side, place] = place, move.to_square
+            if castled:
+                east = move.to_square > move.from_square
+                rook, to = move.from_square + (3 if east else -4), move.from_square + (1 if east else -1)
+                home = self.place.pop(rook, None)
+                if home is not None:
+                    self.place[to], self.square[side, home] = home, to
+        b.push(move)
+        b.clear_stack()
+
+
+def order(board):
+    """The legal moves as the shares count them"""
+    side = board.turn
+
+    def key(m):
+        a, b = (m.from_square, m.to_square) if side else (m.from_square ^ 56, m.to_square ^ 56)
+        dx, dy, kind = (b & 7) - (a & 7), (b >> 3) - (a >> 3), board.piece_type_at(m.from_square)
+        if board.is_castling(m):
+            return 27, dx > 0, 0
+        if m.promotion:
+            return 24 + (0 if not dx else 1 if dx < 0 else 2), b, m.promotion
+        if board.is_en_passant(m):
+            return 21, dx < 0, 0
+        if kind == chess.PAWN:
+            return (1 if dy == 2 else 0 if not dx else 2 if dx < 0 else 3), b, 0
+        if kind == chess.KNIGHT:
+            return 4 + LEAPS.index((dx, dy)), b, 0
+        if kind == chess.KING:
+            return 20, b, 0
+        return 12 + STEPS.index(((dx > 0) - (dx < 0), (dy > 0) - (dy < 0))), b, 0
+
+    return sorted(board.legal_moves, key=key)
+
+
+def root(c, f, families, at):
+    """The f-th family's first position. at: where its men begin in the column"""
+    squares = [8 * i + k for i in range(8) for k in range(8) if c["ROOT"][i * families + f] >> k & 1]
+    board = chess.Board(None)
+    for i, s in enumerate(squares):
+        code = c["MEN "][at + i // 2] >> 4 * (i & 1) & 15
+        board.set_piece_at(s, chess.Piece(MEN[code & 7], code < 8))
+    state, file, clock = c["STAT"][3 * f:3 * f + 3]
+    board.turn, board.halfmove_clock = not state & 1, clock
+    board.castling_rights = sum(chess.BB_SQUARES[s] for k, s in enumerate((chess.H1, chess.A1, chess.H8, chess.A8)) if state >> k + 1 & 1)
+    board.ep_square = chess.square(file - 1, 2 if state & 1 else 5) if file else None
+    return board, at + (len(squares) + 1) // 2
+
+
+def value(a):
+    return -math.cos(math.pi * a / 1023)
+
+
+def drawn(e, a):
+    m = min(a, 1023 - a) >> 3
+    return (1 - abs(value(a))) * math.sin(math.pi / 2 * e / m) ** 2 if m else 0.0
+
+
+def shares(levels):
+    n, one, two = len(levels), sum(levels) / 15, sum(x * x for x in levels) / 225
+    least = max(0.0, (math.sqrt(max(0.0, one * one - n * (two - 1))) - one) / n)
+    p = [(least + x / 15) ** 2 for x in levels]
+    return [x / sum(p) for x in p]
+
+
+def families(body):
+    """The families of a block: what is said of each, and its rows"""
+    rows, many, nodes, c, how = columns(body)
+    head, back, free, ties = Numbers(c["HEAD"]), iter(c.get("BACK", b"")), iter(struct.iter_unpack("<H", c.get("FREE", b""))), iter(c.get("TIES", b""))
+    kept, beside, like = iter(c.get("LINE", b"")), iter(c.get("SIDE", b"")), 0
+    t = row = source = number = men = 0
+
+    def said(line):
+        nonlocal row, like, last, seen
+        board = line.board
+        a = c["WONH"][row] << 2 | c["WOND"][row] & 3
+        if how["WONH"]:   # the difference to what was foretold: the last row's value, seen from this side
+            a = a + (last if board.turn == seen else 1023 - last) & 1023
+        last, seen = a, board.turn
+        e = c["WOND"][row] >> 2
+        r = {"board": board.copy(stack=False), "a": a, "e": e, "value": value(a), "drawn": drawn(e, a)}
+        if "FLAG" in c:
+            r["flags"] = c["FLAG"][row // 4] >> 2 * (row % 4) & 3
+        if "LIKE" in c:
+            moves = order(board)
+            n = len(moves)
+            levels = [c["LIKE"][like + i // 2] >> 4 * (i & 1) & 15 for i in range(n)]
+            like += (n + 1) // 2
+            most = [i for i in range(n) if levels[i] == max(levels)]
+            r.update(moves=moves, levels=levels, shares=shares(levels), best=moves[most[next(ties) if len(most) > 1 else 0]])
+        row += 1
+        return r
+
+    for f in range(many):
+        count, kinds = head.number(), head.byte()
+        more, n = head.number(), head.number()
+        source, number = source + more, n if more else number + n
+        about = {"source": source, "number": number, "ply": head.number(), "result": head.byte(), "kept": kinds & 7, "beside": kinds >> 3 & 7, "rows": []}
+        board, men = root(c, f, many, men)
+        line = [Line(board)]
+        last, seen = 512, board.turn
+        kind = lambda: c["TYPE"][t // 4] >> 2 * (t % 4) & 3
+        if kind():
+            about["rows"].append({"kind": about["kept"], "depth": 0, **said(line[0])})
+        t += 1
+        for _ in range(count):
+            what = kind()
+            t += 1
+            if what == 3:
+                b = next(back)
+                what = b >> 6
+                del line[len(line) - (b & 63):]
+            byte = next(beside if what == 2 else kept)
+            if byte == WRITTEN:
+                w = next(free)[0]
+                s, to, k = w & 63, w >> 6 & 63, w >> 12
+                move = chess.Move.null() if k == 8 else chess.Move(s, s + (2 if to > s else -2)) if k == 2 else chess.Move(s, to, k - 2 if k > 3 else None)
+            else:
+                move = line[-1].read(byte)
+            new = line[-1].copy()
+            new.make(move)
+            if what:
+                about["rows"].append({"kind": about["beside" if what == 2 else "kept"], "depth": len(line), "move": move, **said(new)})
+            if what != 2:
+                line.append(new)
+        yield about
+    assert row == rows
+
+
+def main():
+    data, most = open(sys.argv[1], "rb").read(), int(sys.argv[2]) if len(sys.argv) > 2 else 10
+    for name, body, _ in chunks(data):
+        if name == "LUXP":
+            print(json.dumps(json.loads(body), indent=1, ensure_ascii=False))
+        elif name == "LUXB":
+            for f in families(body):
+                for r in f["rows"]:
+                    if not most:
+                        return
+                    most -= 1
+                    print(f"{r['board'].fen()}  won less lost {r['value']:+.3f}, drawn {r['drawn']:.3f}" + (f", best {r['best']} with {max(r['shares']):.2f}" if "best" in r else ""))
+
+
+if __name__ == "__main__":
+    main()
