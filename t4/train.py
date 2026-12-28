@@ -31,7 +31,8 @@ small layers for experiments, `decided` a loss that cares less for decided posit
 less an even position weighs, `gates` a form of gates for the second layer's inputs, see board.h, `nest` which lanes give a quick
 look of their own, from and to, the share of its loss and perhaps a floor, see step.py. `drawn` lets the run begin from
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
-beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
+beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`. `needs`: a list leaves the
+run out until each of these packages has so many files. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `loud`, for a finishing run: the small layers learn positions in which the side to move can win something at once,
 1 whatever Leela plays there, 2 where her move takes nothing, as in all other runs. The first layer's bias stands still as well, and the held-out sets give just such positions. `seam`: this share of the
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
@@ -69,7 +70,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "calm")
+MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "calm", "needs")
 
 
 def usual(rec, value, quick):
@@ -120,12 +121,17 @@ def before(run):
     return other["name"], step if step >= other["steps"] or run["start"].get("now") else 0
 
 
+def ready(run):
+    """Whether a run may begin: the end of the one before it is there, and so many files of each package that it needs"""
+    return (before(run) or (None, 1))[1] and all(len(store.steps(name)) >= many for name, many in run.get("needs", {}).items())
+
+
 def next_in(lane):
     """The file of the first run in a list that is not over and can go on, or None"""
     with open(lane, encoding="utf-8") as f:
         names = [line.split("#")[0].strip() for line in f]
     for name in filter(None, names):
-        if not store.steps(f"{name}-net") and (store.steps(name) or (before(read_run(file_of(name))) or (None, 1))[1]):
+        if not store.steps(f"{name}-net") and (store.steps(name) or ready(read_run(file_of(name)))):
             return file_of(name)
 
 

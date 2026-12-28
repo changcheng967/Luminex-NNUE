@@ -1,0 +1,55 @@
+{
+  "like": "X0",
+  "name": "Y11",
+  "what": "X0 with 3 percent of the weight on positions of our own games that were changed by chance, all five kinds, and the games have so much less. Here: a man gone, or one of each side, a king elsewhere, another man elsewhere, the other side to move, two or three quiet moves by chance",
+  "more": [
+    "gone",
+    "king",
+    "man",
+    "pass",
+    "walk"
+  ],
+  "needs": {
+    "gone": 20,
+    "king": 20,
+    "man": 20,
+    "pass": 20,
+    "walk": 20
+  },
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.06,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}
