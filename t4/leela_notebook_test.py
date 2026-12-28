@@ -1,7 +1,7 @@
-"""notebook.py without a card and without the dataset: dice say what Leela's network would say, a folder takes the files. Whether every pass gives other rows, whether the files hold them all, whether
+"""leela_notebook.py without a card and without the dataset: dice say what Leela's network would say, a folder takes the files. Whether every pass gives other rows, whether the files hold them all, whether
 another day finds nothing left, and whether nothing stays behind when the work is stopped by hand.
 
-    python t4/notebook_test.py [built]      built: the helper library is there already"""
+    python t4/leela_notebook_test.py [built]      built: the helper library is there already"""
 import glob
 import json
 import os
@@ -15,11 +15,11 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "luxpack")]
-import notebook   # noqa: E402
+import leela_notebook   # noqa: E402
 import plain   # noqa: E402
 
 bad, real = 0, subprocess.run
-notebook.subprocess = type("Machine", (), {"run": staticmethod(lambda c, **k: type("No", (), {"returncode": 1}) if str(c[1]).endswith("probe.cpp") else real(c, **k))})   # one without zstd's headers
+leela_notebook.subprocess = type("Machine", (), {"run": staticmethod(lambda c, **k: type("No", (), {"returncode": 1}) if str(c[1]).endswith("probe.cpp") else real(c, **k))})   # one without zstd's headers
 
 
 def check(good, what):
@@ -63,19 +63,19 @@ def files():
 import score   # noqa: E402
 
 score.UNIT = 1 << 19   # three parts
-notebook.CHANCES = (0.06, 0.06, 0.06, 1.0, 0.0, 0.35)   # few rows, since the plain reader takes a second for ten thousand
+leela_notebook.CHANCES = (0.06, 0.06, 0.06, 1.0, 0.0, 0.35)   # few rows, since the plain reader takes a second for ten thousand
 before, threads = files(), threading.active_count()
 stopped, judge = Folder(), Judge()
 judge.stop = 35_000   # in the second part
 if "built" in sys.argv[1:]:
-    notebook.build = lambda work: None
-notebook.main(0.2, judge, stopped, score.HELD, 3)
-notebook.build = lambda work: None   # once is enough
+    leela_notebook.build = lambda work: None
+leela_notebook.main(0.2, judge, stopped, score.HELD, 3)
+leela_notebook.build = lambda work: None   # once is enough
 check(files() == before and threading.active_count() == threads and len(stopped.there()) == 3, f"stopped by hand after {judge.looks:,} looks, nothing is left of it, {len(stopped.there())} files had been sent")
 whole, judge = Folder(), Judge()
 for name in stopped.there():
     shutil.copy(os.path.join(stopped.at, name), whole.at)
-n = notebook.main(0.2, judge, whole, score.HELD, 3)
+n = leela_notebook.main(0.2, judge, whole, score.HELD, 3)
 names, rows, total = sorted(whole.there()), {}, 0
 for name in names:
     with open(os.path.join(whole.at, name), "rb") as f:
@@ -90,7 +90,7 @@ sets = [set(x) for x in rows.values()]
 both = max(len(sets[a] & sets[b]) / len(sets[a]) for a, b in ((0, 1), (0, 2), (1, 2)))
 check(len(sets) == 3 and all(len(a) == len(b) for a, b in zip(sets, rows.values())), "no row comes twice in a pass")
 check(both < 0.01, f"two passes over the same games share {both:.2%} of their rows, where two positions lead to the same one")
-check(notebook.main(0.2, Judge(), whole, score.HELD, 3) == 0, "another day finds nothing left to do")
+check(leela_notebook.main(0.2, Judge(), whole, score.HELD, 3) == 0, "another day finds nothing left to do")
 check(files() == before and threading.active_count() == threads, "no folder and no thread is left")
 shutil.rmtree(whole.at)
 shutil.rmtree(stopped.at)

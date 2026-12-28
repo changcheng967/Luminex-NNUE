@@ -1,7 +1,7 @@
 """Leela scores positions in a notebook on one large card: a single cell that does one thing after the other and prints each of them. Nothing goes on when it ends, and our engine has no part in it.
 
-    import notebook
-    notebook.main(hours=1)
+    import leela_notebook
+    leela_notebook.main(hours=1)
 
 It takes Leela's network (336 MB) and games of our own tests, which our server has in public, about 9 MB for 16,000 of them. A quiet position of these games gives a row in every pass, each behind
 another quiet move made by chance, see own.cpp. What Leela says of the rows goes into luxpack files, one for a pass, and these go to our public dataset. The key for that comes from its owner, who
@@ -198,7 +198,7 @@ def main(hours=1.0, judge=None, dataset=None, tests=None, passes=PASSES):
             for turn, h, (rows, moves, _) in zip(turns, handles, made):
                 scored(lib, judge, h, rows, moves, pace, card)
                 path, text = os.path.join(work, name(number, turn)), json.loads(score.told(FOLDER, number, many))
-                text.update({"rows": {"2": SAID}, "pass": f"{turn + 1} of {passes}", "made by": "Luminex, https://github.com/changcheng967/Luminex, notebook.py"})
+                text.update({"rows": {"2": SAID}, "pass": f"{turn + 1} of {passes}", "made by": "Luminex, https://github.com/changcheng967/Luminex, leela_notebook.py"})
                 if lib.own_write(h, path.encode(), json.dumps(text).encode(), 1, 2) != len(rows):
                     raise RuntimeError(f"a file has not all its rows: {lib.feed_error().decode()[:300]}")
                 waiting.append(path)
