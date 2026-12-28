@@ -132,6 +132,7 @@ struct Own {
     u32 chance[6];   // of 2 to the 32: that a rare kind is chosen, the middle, any other, then that it gives a row with a quiet move made, and that it gives one itself. The last one
                      // comes on top for 12 men and fewer: games are full of such positions, our searches ask less about them, and an error costs least there
     i64 games = 0, broken = 0, positions = 0, roots = 0;
+    unsigned turn = 0, turns = 0;   // where several passes go over the same games, which of them this is and how many there are: each makes other moves by chance
 };
 
 FN bool calm(const Board& b)   // no check, and nothing to win by one capture
@@ -177,8 +178,19 @@ void look_at(Own& o, Rows& out, const Board& b)
         if (!how && !(h.to & h.them))
             quiet.push_back(h);
     });
-    for (int tries = 0; tries < 8 && !quiet.empty(); ++tries) {
-        const Game& h = quiet[u64(roll(o.dice)) * quiet.size() >> 32];
+    std::vector<unsigned> order;
+    if (o.turns) {   // the same order by chance in every pass, and each takes the next one of its own
+        u64 dice = mix(b.key);
+        for (unsigned i = 0; i < quiet.size(); ++i) {
+            order.push_back(i);
+            std::swap(order[i], order[u64(roll(dice)) * (i + 1) >> 32]);
+        }
+    }
+    for (unsigned tries = 0; tries < 8 && !quiet.empty(); ++tries) {
+        const size_t next = o.turns ? o.turn + tries * o.turns : u64(roll(o.dice)) * quiet.size() >> 32;
+        if (next >= quiet.size())
+            break;
+        const Game& h = quiet[o.turns ? order[next] : next];
         const Board n = after(b, h);
         if (!calm(n))
             continue;
@@ -505,6 +517,13 @@ void* own_open(u64 seed, const u32* chance, i64 tale)
     o->dice = mix(seed);
     std::copy_n(chance, 6, o->chance);
     return o;
+}
+
+// This is pass `turn` of `turns` over the same games
+void own_turn(void* h, unsigned turn, unsigned turns)
+{
+    static_cast<Own*>(h)->turn = turn;
+    static_cast<Own*>(h)->turns = turns;
 }
 
 void own_close(void* h) { delete static_cast<Own*>(h); }
