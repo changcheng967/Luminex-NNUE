@@ -7,6 +7,6 @@ run=${1:-V2}
 file=t4/runs/$run.json
 [ -f "$file" ] || file=t4/runs/$run.txt
 apt-get -o Acquire::Retries=3 update -qq
-apt-get -o Acquire::Retries=3 install -y -qq g++ libcurl4-openssl-dev ca-certificates > /dev/null || exit 1   # for the feeder
+apt-get -o Acquire::Retries=3 install -y -qq g++ libcurl4-openssl-dev libzstd-dev ca-certificates > /dev/null || exit 1   # for the feeder
 python t4/train.py "$file" --data "$CI_PROJECT_DIR" "$@"
 case $? in 0) ;; 3) exit 3 ;; *) exit 1 ;; esac

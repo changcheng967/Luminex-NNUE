@@ -1,0 +1,35 @@
+name: luxpack
+
+on:
+  push:
+    branches: [ luxpack ]
+    paths: [ "luxpack/**", "t4/feed.cpp", "t4/feed.py", "t4/own.cpp", "t4/own_test.py", "t4/score.py", "t4/score_test.py", ".github/workflows/luxpack.yml" ]
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { os: ubuntu-24.04, what: check }   # g++ 13
+        - { os: ubuntu-22.04, what: check }   # g++ 11
+        - { os: ubuntu-24.04, what: speed }
+        - { os: ubuntu-24.04, what: score }
+    name: ${{ matrix.what }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/cache@v4
+      with:
+        path: /tmp/luxdata
+        key: luxdata-152-${{ hashFiles('luxpack/test/match.cpp', 'luxpack/test/part.py', 't4/own.cpp', 't4/offpath.cpp') }}   # made anew when what makes it changes
+    - name: Build and run
+      env:
+        NEEDRESTART_SUSPEND: 1
+      run: |
+        sudo -E apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null 2>&1 || { sudo apt-get update -q > /dev/null && sudo -E apt-get install -y -q libcurl4-openssl-dev libzstd-dev > /dev/null; }
+        [ ${{ matrix.what }} = speed ] || python3 -m pip install -q numpy chess zstandard 2>/dev/null || python3 -m pip install -q --break-system-packages numpy chess zstandard
+        [ ${{ matrix.what }} = score ] || exec bash luxpack/test/run.sh ${{ matrix.what }} /tmp/luxdata
+        python3 -m pip install -q --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu
+        cd t4 && python3 score_test.py && python3 score_test.py late

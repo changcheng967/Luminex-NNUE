@@ -4,6 +4,7 @@
     python t4/score.py NAME --own [--card K OF | --held] [--minutes M]   out of the engine's own test games
     python t4/score.py NAME --step [--card K OF | --held] [--minutes M]  one quiet move off those games
     python t4/score.py NAME --tree [--card K OF | --held] [--minutes M]  met by our engine's own search
+    python t4/score.py --changed [--card K OF | --held] [--minutes M] [--parts N]    of those games, after a change that no move makes
 
 FROM LEELA'S GAMES. A job takes stretches of 16 MB from random places of her games of all years. offpath.cpp picks one position of 64 there, makes a quiet move by chance and keeps what is
 quiet behind it. leela.py gives each its value and the best answer. What a game's own label said is not used, so the older games are as good as the newer ones here, although their labels are
@@ -19,14 +20,23 @@ the feeder also gets the position behind the answer, whose label costs nothing.
 FROM OUR OWN SEARCHES. A network is asked about positions that no game would reach, so a part of what it learns has to come from inside a search. Up to now that part came out of Stockfish's
 searches. Here our own engine, built from its public source, searches positions of our own games with main's network and names one of so many positions that it asks the network about.
 
+CHANGED BY CHANCE. In games everything hangs together: where a king stands, which pawns are left and who is ahead go with each other, so a network can not tell what each of them is worth. What helped it
+most was one quiet move by chance, which takes one man out of that order. --changed goes further, see own_changed() in own.cpp: a man is gone, or one of each side (package gone), a king stands elsewhere
+(king), another man does (man), the other side is to move (pass), or two or three quiet moves by chance have been made in a row (walk). Each part of a test's games gives one of these five, in turn.
+--parts N stops at the first N parts, a fifth of them for each, about 250,000 rows a part.
+
 The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9998, Leela's value as the score and the move that she likes most.
 Rows out of our own games and searches have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
-A job on Leela's games writes one about every forty minutes, one on our own a file for each unit, so little is lost with it."""
+The same rows go into a file of our own format, the package NAME-luxpack. There they stand beside the games that they come from, with all that Leela says of them: won, drawn and lost and her liking for every legal
+move, see luxpack/README.md.
+A job on Leela's games writes one about every forty minutes, one on our own a file for each unit. It begins no unit that it could not end in time, since the next job would have to begin that one
+anew. Then its exit code is 4, and the next job may follow at once."""
 import argparse
 import bz2
 import ctypes
 import glob
 import io
+import json
 import os
 import queue
 import shutil
@@ -54,9 +64,14 @@ PART = 20 << 20   # bytes of a test's file in a unit
 TESTS = {1055: 36997120, 1014: 125501440, 943: 9195520, 878: 23572480, 742: 24268800, 595: 64860160, 592: 65474560, 594: 28764160, 575: 66007040, 574: 15861760, 573: 19015680,
          569: 41728000, 555: 28272640, 546: 28139520, 543: 27965440, 516: 38809600, 510: 60262400, 490: 28456960}
 HELD = {1060: 3665920}   # no run trains on this test's positions, they go into a package of their own and say what a run has learned of the kind
-CHANCES = (1.0, 0.35, 0.06, 0.33, 1.0)   # that a position is chosen: a rare kind, another one with 13 to 23 men, any other, then that it gives a row with a quiet move made, and that it gives one itself
-STEPS = (0.6, 0.6, 0.6, 1.0, 0.0)
+CHANCES = (1.0, 0.35, 0.06, 0.33, 1.0, 1.0)   # that a position is chosen: a rare kind, another one with 13 to 23 men, any other, then that it gives a row with a quiet move made, and that it gives one
+                                              # itself. The last one comes on top for 12 men and fewer
+STEPS = (0.6, 0.6, 0.6, 1.0, 0.0, 0.35)       # half of our games' positions have 12 men and fewer, a third of those that our searches ask about
 SKIP = 6                            # plies behind the opening that many games share
+CHANGES = {   # packages of positions changed by chance, in own.cpp's order, and what their files say of them
+    "gone": "a man but a king taken off by chance, half of the time one of each side", "king": "a king put on another square by chance, on one of his first two ranks as long as there are 13 men",
+    "man": "another man put on another square by chance", "pass": "the other side to move", "walk": "two or three quiet moves made by chance, one after the other"}
+CHANGE = (0.2, 0, 0, 0, 0, 0.35)    # the chance of a position to be changed, and what comes on top for 12 men and fewer
 
 # tests out of whose games our engine's searches begin and quiet moves are made, in turn one that opened with two moves by chance and one with openings that people play, and the bytes of their files
 ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864320, 592: 65474560, 156: 30330880, 575: 66007040, 291: 23367680, 510: 60262400, 191: 16875520,
@@ -65,7 +80,8 @@ ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864
          455: 28344320, 286: 12410880, 448: 27719680, 85: 11612160, 742: 24268800, 294: 11520000, 441: 23316480, 128: 10885120, 422: 20039680, 293: 10752000, 715: 19701760, 47: 9328640,
          476: 19240960, 573: 19015680, 544: 16568320, 484: 16199680, 574: 15861760, 478: 15749120, 437: 14120960, 423: 13905920, 425: 13895680, 413: 12840960, 489: 12646400,
          551: 12328960, 589: 11878400}
-ENGINE = "211c743414bc9bd20a2152ff9267c1a64dc6b1bf"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
+ENGINE = "ceb780818c0dbd6f743febb787271299c357b672"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
+NETWORK = ("https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024w_04q_i8.nnue", "0b05b5ff242d1aaedc572f72b4170555f26fa9a42d56dd9d72b58a03135db5c6")   # main's
 NODES, EACH, PLAYERS = 60_000, 200, 3                 # a search's nodes, how many positions stand behind one that it names, engines at once
 ANSWER = 500                                          # nodes to find the best answer to a move made by chance
 ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
@@ -79,10 +95,13 @@ def library():
         lib = feed.built("own.cpp")   # which holds offpath.cpp and search.cpp too
         p, n, u = ctypes.c_void_p, ctypes.c_int64, ctypes.c_uint64
         lib.off_rows.restype, lib.off_rows.argtypes = n, [p, u, u, ctypes.c_uint32, p, p, p, n]
-        lib.own_open.restype, lib.own_open.argtypes, lib.own_close.restype, lib.own_close.argtypes = p, [u, p], None, [p]
+        lib.own_open.restype, lib.own_open.argtypes, lib.own_close.restype, lib.own_close.argtypes = p, [u, p, n], None, [p]
+        lib.own_said.restype, lib.own_said.argtypes = None, [p, p, p, n, p, p, p, p, p]
+        lib.own_write.restype, lib.own_write.argtypes = n, [p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
         lib.own_rows.restype, lib.own_rows.argtypes = n, [p, p, u, ctypes.c_int, p, p, p, n, p]
         lib.own_roots.restype, lib.own_roots.argtypes = n, [p, p, u, ctypes.c_int, p, n]
         lib.own_met.restype, lib.own_met.argtypes = n, [p, p, u, p, p, p, n, p]
+        lib.own_changed.restype, lib.own_changed.argtypes = n, [p, p, u, ctypes.c_int, ctypes.c_int, p, p, p, n, p]
         lib.own_lines.restype, lib.own_lines.argtypes = n, [p, n, p, n]
         lib.feed_pull.restype, lib.feed_pull.argtypes = n, [ctypes.c_char_p, u, u, p, n, p]
         lib.feed_error.restype = ctypes.c_char_p
@@ -98,7 +117,7 @@ def off(chunks, seed, share):
     n = lib.off_rows(chunks.ctypes.data, len(chunks), seed, int(share * 2 ** 32), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room)
     if n < 0:
         raise RuntimeError("a chunk of games is broken")
-    return rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16)
+    return rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16), None
 
 
 def pull(f, k, room=STRETCH + (4 << 20)):
@@ -163,19 +182,31 @@ def places(moves, words):
 
 
 class Own:
-    """Rows of our own games, each with the place of the best answer among its moves, or -1 where Leela shall name it. Between two units comes a number"""
+    """Rows of our own games, each with the place of the best answer among its moves, or -1 where Leela shall name it, and what keeps their games for a luxpack file. Between two units come a unit's number
+    and that"""
 
-    def __init__(self, name, seed, card=(0, 1), tests=TESTS, part=PART, chances=CHANCES):
-        self.chances, self.place = chances, threading.local()
-        done = {s for s, _ in store.steps(name)}
-        every = [(1000 * t + k, t, k, n) for t, size in tests.items() for n in (-(-size // part),) for k in range(n)][card[0]::card[1]]
-        self.units = [u for u in every if u[0] not in done]
+    kinds = 1, 2   # what a row on the line and one beside it are in a luxpack file, see told()
+
+    def __init__(self, name, seed, card=(0, 1), tests=TESTS, part=PART, chances=CHANCES, most=None):
+        self.name, self.chances, self.place = name, chances, threading.local()
+        self.every = [(1000 * t + k, t, k, n) for t, size in tests.items() for n in (-(-size // part),) for k in range(n)][:most]
+        mine = self.every[card[0]::card[1]]
+        done = {x: {s for s, _ in store.steps(x)} for x in {self.package(u[0]) for u in mine}}
+        self.units = [u for u in mine if u[0] not in done[self.package(u[0])]]
         self.seed, self.ready, self.over = seed, queue.Queue(8), False
-        print(f"[score] {len(self.units)} units of {len(every)} are left", flush=True)
+        print(f"[score] {len(self.units)} units of {len(mine)} are left", flush=True)
         threading.Thread(target=self.work, daemon=True).start()
 
+    def package(self, number):
+        """Where a unit's files go"""
+        return self.name
+
+    def rows(self, h, text, number, *to):
+        return library().own_rows(h, text, len(text), SKIP, *to)
+
     def open(self, number, chances):
-        return library().own_open(self.seed + number, np.minimum(np.array(chances) * 2.0 ** 32, 2.0 ** 32 - 1).astype(np.uint32).ctypes.data)
+        chance = np.minimum(np.array(chances) * 2.0 ** 32, 2.0 ** 32 - 1).astype(np.uint32)   # with a name, or Python frees it before it is read
+        return library().own_open(self.seed + number, chance.ctypes.data, number // 1000)
 
     def player(self):
         """This thread's own engine"""
@@ -203,20 +234,34 @@ class Own:
             for text in pgns(test, k, parts):
                 room = len(text) // 12 + 1000   # a move and what the engine said of it take more
                 rows, moves, before = np.empty((room, 34), np.uint8), np.empty((room, library().off_most()), np.int16), np.empty(room, np.int16)
-                n = library().own_rows(h, text, len(text), SKIP, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room, about.ctypes.data)
+                n = self.rows(h, text, number, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, room, about.ctypes.data)
                 for i in range(0, n, 8192):
                     r, m = rows[i:min(i + 8192, n)], moves[i:min(i + 8192, n)]
-                    self.ready.put((r, m, before[i:min(i + 8192, n)], self.answered(pool, r, m) if pool else np.full(len(r), -1, np.int16)))
-            library().own_close(h)
+                    self.ready.put((r, m, before[i:min(i + 8192, n)], self.answered(pool, r, m) if pool else np.full(len(r), -1, np.int16), h))
             print(f"[score] test {test}, part {k + 1} of {parts}: {about[0]:,} games, {about[1]} broken, {about[2]:,} positions", flush=True)
-            self.ready.put(number)
+            self.ready.put((number, h))
+
+
+class Changed(Own):
+    """Positions of our own games changed by chance, each unit in another way"""
+
+    kinds = 4, 4
+
+    def how(self, number):
+        return next(i for i, u in enumerate(self.every) if u[0] == number) % len(CHANGES)
+
+    def package(self, number):
+        return list(CHANGES)[self.how(number)]
+
+    def rows(self, h, text, number, *to):
+        return library().own_changed(h, text, len(text), SKIP, self.how(number), *to)
 
 
 def engine():
     """Our engine as a program and main's network, out of their public places"""
     import net
     folder = os.path.join(tempfile.gettempdir(), "engine")
-    path, network = os.path.join(folder, "luminex"), net.fetch(folder)
+    path, network = os.path.join(folder, "luminex"), net.fetch(folder, *NETWORK)
     if os.path.exists(path):
         return path, network
     with urllib.request.urlopen(f"https://codeload.github.com/changcheng967/Luminex/tar.gz/{ENGINE}", timeout=120) as r, tarfile.open(fileobj=io.BytesIO(r.read())) as t:
@@ -260,29 +305,30 @@ class Player:
 
 
 class Tree(Own):
-    """Rows of positions that our own searches have met. Between two units comes None"""
+    """Rows of positions that our own searches have met"""
+
+    kinds = 3, 3
 
     def work(self):
         self.program = engine()
         with ThreadPoolExecutor(PLAYERS) as pool:
             for number, test, k, parts in self.units:
-                h, about, roots, t0 = self.open(number, (*ROOT, 0, 0, 0)), np.zeros(2, np.int64), [], time.time()
+                h, about, roots, t0 = self.open(number, (*ROOT, 0, 0, 0, 1)), np.zeros(3, np.int64), [], time.time()
                 for text in pgns(test, k, parts):
                     room = ctypes.create_string_buffer(len(text))
                     size = library().own_roots(h, text, len(text), SKIP, room, len(text))
                     roots += room.raw[:size].decode().splitlines()
                 wait, given = [], 0
                 for i, met in enumerate(pool.map(lambda fen: self.player().met(fen), roots), 1):
-                    wait += met
+                    wait += [f"root {roots[i - 1]}\n", *met]
                     if len(wait) > 20000 or i == len(roots):
                         text = "".join(wait).encode()
                         rows, moves, before = np.empty((len(wait), 34), np.uint8), np.empty((len(wait), library().off_most()), np.int16), np.empty(len(wait), np.int16)
                         n = library().own_met(h, text, len(text), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, len(wait), about.ctypes.data)
-                        self.ready.put((rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16)))
+                        self.ready.put((rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16), h))
                         wait, given = [], given + n
-                library().own_close(h)
-                print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of them calm and new, {time.time() - t0:.0f} s", flush=True)
-                self.ready.put(number)
+                print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of them calm and new, {about[2]:,} came another way than was said, {time.time() - t0:.0f} s", flush=True)
+                self.ready.put((number, h))
         self.ready.put(None)
 
 
@@ -304,11 +350,26 @@ def finished(rows, moves, q, best, answer):
     return rows
 
 
+def told(name, number, parts):
+    """What a luxpack file says of itself"""
+    return json.dumps({
+        "format": "luxpack, see https://github.com/changcheng967/Luminex-NNUE",
+        "made by": "Luminex, https://github.com/changcheng967/Luminex, score.py",
+        "teacher": "one look of BT4-1024x15x32h-swa-6147500, a network of the Leela Chess Zero project, in 16-bit floating point, the position alone without the moves before it",
+        "licence": "ODbL 1.0, as the teacher's network and data",
+        "rows": {"1": "a position of the game, quiet: no check, and nothing to win by one capture or promotion", "2": "quiet, behind one quiet move made by chance off the game",
+                 "3": "quiet, one of so many that a search of Luminex asked its network about",
+                 **({"4": "quiet, a position of the game after a change by chance: " + CHANGES[name]} if name in CHANGES else {})},
+        "source": "the number of a test of ours, its games are at https://bench.luminexchess.com/api/pgns/NUMBER/. number: the game's place in this part of them, for rows of kind 3 that of the position",
+        "package": name, "part": f"{number % 1000 + 1} of {parts} of test {number // 1000}", "made": time.strftime("%Y-%m-%d", time.gmtime())})
+
+
 class File:
     """A binpack that grows by whole chunks"""
 
-    def __init__(self, folder):
-        self.path = os.path.join(folder, "rows.binpack")
+    def __init__(self):
+        self.folder = tempfile.mkdtemp()
+        self.path = os.path.join(self.folder, "rows.binpack")
         self.f, self.rows, self.wait, self.begun = open(self.path, "wb"), 0, [], time.time()
 
     def add(self, rows, last=False):
@@ -331,37 +392,61 @@ def main():
 
     import leela
     a = argparse.ArgumentParser()
-    a.add_argument("name")
+    a.add_argument("name", nargs="?", default="changed")
     a.add_argument("--own", action="store_true")
     a.add_argument("--step", action="store_true")
     a.add_argument("--tree", action="store_true")
+    a.add_argument("--changed", action="store_true")
     a.add_argument("--card", type=int, nargs=2, default=(0, 1))
     a.add_argument("--held", action="store_true")
     a.add_argument("--minutes", type=float, default=168)
     a.add_argument("--rows", type=int, default=10 ** 12)
+    a.add_argument("--parts", type=int)
     a = a.parse_args()
     until, job = store.began() + 60 * a.minutes, int(os.environ.get("CI_JOB_ID", 0))
-    ours = a.own or a.step or a.tree
-    source = (Tree(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree else Own(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, STEPS) if a.step else
+    ours = a.own or a.step or a.tree or a.changed
+    if ours:   # what the last unit needs lies behind the time at which the others stop
+        until += 60 * 8
+    source = (Changed(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, CHANGE, a.parts) if a.changed else Tree(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree else Own(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, STEPS) if a.step else
               Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job))
     if ours and not source.units:
         return
     judge = leela.Judge(leela.fetch(tempfile.gettempdir()), batch=BATCH)
-    folder = tempfile.mkdtemp()
-    out, part, done, t0, change, wait = File(folder), 0, 0, None, 0.0, []
-    while time.time() < until and done < a.rows:
+    out, part, done, t0, change, wait = File(), 0, 0, None, 0.0, []
+    begun, longest, late, saver, saving = time.time(), 0.0, False, ThreadPoolExecutor(1), None
+
+    def save(out, number, tale, whole):
+        """A unit's two files, while the card goes on with the next one"""
+        name = source.package(number)
+        store.put(name, number, "rows.binpack", out.path)
+        path, parts = os.path.join(out.folder, "rows.luxpack"), next(u[3] for u in source.units if u[0] == number)
+        written = library().own_write(tale, path.encode(), told(name, number, parts).encode(), *source.kinds) if out.rows and whole else 0
+        if written == out.rows > 0:
+            print(f"[score] {written:,} rows in {os.path.getsize(path) / written:.2f} bytes each, {os.path.getsize(out.path) / written:.2f} as a binpack", flush=True)
+            store.put(f"{name}-luxpack", number, "rows.luxpack", path)
+        else:   # the binpack is what the runs of today read
+            print(f"[score] no luxpack file: {written:,} of {out.rows:,} rows, {library().feed_error().decode()[:200]}", flush=True)
+        library().own_close(tale)
+        shutil.rmtree(out.folder)
+
+    while time.time() < until and done < a.rows and not late:
         got = source.ready.get(timeout=900)
         if got is None:
             break
-        over = isinstance(got, int)   # a unit of our own games
+        over = isinstance(got[0], int)   # a unit of our own games
         wait += [] if over else [got]
         have = sum(len(w[0]) for w in wait)
         n = min(have if over else have // ROUND * ROUND, a.rows - done)   # the network takes whole batches alone, so the rest waits for more
         if n:
-            rows, moves, before, answer = (np.concatenate(x) for x in zip(*wait))
-            wait = [(rows[n:], moves[n:], before[n:], answer[n:])]
+            tale = wait[0][4]   # all that waits is of one unit
+            rows, moves, before, answer = (np.concatenate(x) for x in list(zip(*wait))[:4])
+            wait = [(rows[n:], moves[n:], before[n:], answer[n:], tale)]
             r, m, a1 = (torch.from_numpy(x[:n]).pin_memory().cuda(non_blocking=True) for x in (rows, moves, answer))
-            q, _, best = judge(r, m)
+            levels = torch.empty(m.shape, dtype=torch.uint8, device="cuda") if tale else None
+            q, d, best = judge(r, m, levels)
+            if tale:
+                q1, d1, b1, l1 = q.float().cpu().numpy(), d.float().cpu().numpy(), best.short().cpu().numpy(), levels.cpu().numpy()
+                library().own_said(tale, rows.ctypes.data, moves.ctypes.data, n, q1.ctypes.data, d1.ctypes.data, b1.ctypes.data, l1.ctypes.data, answer.ctypes.data)
             out.add(finished(r, m, q, best, a1.long()).cpu().numpy())
             if t0 is None:   # the first pass builds the kernels
                 t0, done0 = time.time(), done + n
@@ -369,23 +454,29 @@ def main():
             old = torch.from_numpy(before[:n].astype(np.float32)).cuda()
             change += float((torch.sigmoid(leela.centipawns(q) / 400) - torch.sigmoid(old / 400)).sum())
         if over:
+            (number, tale), wait = got, []
             out.close()
-            store.put(a.name, got, "rows.binpack", out.path)
-            out = File(folder)
+            if saving:
+                saving.result()   # what went wrong there ends the job here
+            saving, out = saver.submit(save, out, number, tale, have == n), File()
+            begun, longest = time.time(), max(longest, time.time() - begun)
+            late = begun + 1.1 * longest > until
         if not ours and time.time() - out.begun > SAVE:
             part += 1
             out.close()
             store.put(a.name, 100 * job + part, "rows.binpack", out.path)
-            out = File(folder)
+            out = File()
         if done // 1_000_000 != (done - n) // 1_000_000 or done >= a.rows:
             print(f"[score] {done:,} rows, {(done - done0) / max(1e-9, time.time() - t0):,.0f} a second" + ("" if ours else f", a move costs {change / done:.4f} of expected score in the mean"), flush=True)
     source.over = True
     out.close()
     if out.rows and not ours:   # a unit that is not over begins anew in another job
         store.put(a.name, 100 * job + part + 1, "rows.binpack", out.path)
-    print(f"[score] OVER: {done:,} rows", flush=True)
+    if saving:
+        saving.result()
+    print(f"[score] OVER: {done:,} rows" + (f", no time for another unit of {longest / 60:.0f} minutes" if late else ""), flush=True)
     sys.stdout.flush()
-    os._exit(0)   # the threads may stand in a download
+    os._exit(4 if late else 0)   # the threads may stand in a download
 
 
 if __name__ == "__main__":
