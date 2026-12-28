@@ -1,6 +1,8 @@
 {
-  "like": "Q5",
+  "like": "Q4",
   "name": "Q7",
-  "what": "Q5 once more with other draws, seed 5: how far do fits of one network lie apart in games, and is one of them better?",
-  "seed": 5
+  "what": "The usual last fit of V7, so that it can be played at once if it beats V4. V7's positions are V4's",
+  "start": {
+    "run": "V7"
+  }
 }

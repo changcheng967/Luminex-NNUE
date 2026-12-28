@@ -1,6 +1,7 @@
-# what the third card takes from this branch: two runs of lessons.txt, then the full run's state at four times the rate and its cooling, which branch t4-next goes on with
+# what the third card takes from this branch: two runs of lessons.txt, then the full run's state at four times the rate and its cooling, which branch t4-next goes on with, and both last fits of that one
 L24
 L23
 W5
 V7
-R4
+Q7
+R7
