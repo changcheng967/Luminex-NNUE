@@ -1,0 +1,36 @@
+{
+  "like": "X0",
+  "name": "L25",
+  "what": "What the sixteen runs L10 to L24 name as the best mix, whole: 60 GB of Leela's older games and twice the weight on both sides of a random move",
+  "older": 60,
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}
