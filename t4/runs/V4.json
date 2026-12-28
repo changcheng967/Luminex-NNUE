@@ -1,7 +1,7 @@
 {
   "like": "V2",
   "name": "V4",
-  "what": "The second part of a full run: 800,000 steps on one cosine from W3's end, on repaired labels alone. V5, the same from an early state, had 1.5 percent of the weight on each side of a mistake, this one 2.25 on twice as many different positions, half of them out of our own games (step). A ninth of the positions from inside a search come from our own engine's (tree)",
+  "what": "The second part of a full run: 800,000 steps on one cosine from W3's end. 60 GB of Leela's older games stand beside the newer ones, others in every job, which was worth 5.5 +- 2.5 Elo in ten short runs. V5, the same from an early state, had 1.5 percent of the weight on each side of a mistake, this one 2.25 on twice as many different positions, half of them out of our own games (step). A ninth of the positions from inside a search come from our own engine's (tree)",
   "steps": 800000,
   "start": {
     "run": "W3"
@@ -45,5 +45,6 @@
   "more": [
     "step",
     "tree"
-  ]
+  ],
+  "older": 60
 }
