@@ -47,10 +47,12 @@ import atexit
 import ctypes
 import json
 import os
+import re
 import shutil
 import ssl  # noqa: F401  Python's own OpenSSL has to be in the process before curl brings the system's
 import subprocess
 import tempfile
+import urllib.request
 
 import numpy as np
 
@@ -98,6 +100,8 @@ STORED = {"off": "random", "step": "random", "own": "extra", "tree": "extra",   
           "step-luxpack": "random", "own-luxpack": "extra", "tree-luxpack": "extra", "gone-luxpack": "extra", "king-luxpack": "extra", "man-luxpack": "extra", "pass-luxpack": "extra",
           "walk-luxpack": "extra",                                               # the same rows in our own format
           "away50": "games", "away100": "games"}                               # the games of seven months with other values, made by twins.py
+DATASET, FOLDERS = "changcheng967/luminex-training-data", {"own-steps": "random"}   # our public dataset, and the source that a folder's luxpack files join. Those alone that a notebook has written,
+                                                                                    # NUMBER-PASS.luxpack: the others are the store's
 RANDOM = (615448796, 614437942, 615293076, 615135384, 639619588, 639658450, 639959418, 663480334)
 SEARCHED = [int(x) for x in """
 4206226852 4213514622 4218994274 4211848082 4175653984 4173622096 4216034178 4233816860 4219857772 4181462456 4582804784 4241728228 4200919256
@@ -146,8 +150,18 @@ GAMES3 = """
 """
 
 
+def folder(name, site=SITE):
+    """[(path, bytes)] of a folder of our dataset"""
+    out, url = [], f"{site}/api/datasets/{DATASET}/tree/main/{name}?limit=1000"
+    while url:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "binpack-feed/1"}), timeout=60) as r:
+            out += [(x["path"], x["size"]) for x in json.load(r) if re.search(r"/\d+-\d+\.luxpack$", x["path"])]
+            url = next((x.split(";")[0].strip(" <>") for x in (r.headers.get("Link") or "").split(",") if 'rel="next"' in x), None)
+    return sorted(out)
+
+
 def files(site=SITE, more=(), older=0, seed=0, t91=None, random=None):
-    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE or STORED. older: bytes of
+    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE, STORED or FOLDERS. older: bytes of
     the files in OLDER that join the games, or a little more, others for another seed. t91: "bt4" or "search" for the games of test91 alone, without January, under those labels, a list of months
     for these alone, or a package of STORED that takes the place of all games. random: so many of the files in RANDOM alone"""
     out = []
@@ -182,6 +196,8 @@ def files(site=SITE, more=(), older=0, seed=0, t91=None, random=None):
         for step, number in store.steps(name) if name in STORED else ():
             f = json.loads(store.ask("GET", f"/packages/{number}/package_files"))[0]
             out.append((STORED[name], f"{name}_{step}", f"{store.API}/projects/{store.PROJECT}/packages/generic/{name}/0.0.{step}/{f['file_name']}", f["size"], f["size"], ""))
+        for path, size in folder(name, site) if name in FOLDERS else ():
+            out.append((FOLDERS[name], f"{name}_{path.rsplit('/', 1)[1]}", f"{site}/datasets/{DATASET}/resolve/main/{path}", size, size, ""))
         for k, (dataset, path, size) in enumerate(MORE.get(name, ())):
             add("extra", f"{name}_{k}", f"xushawn/{dataset}", path, size)
     return out
