@@ -1,0 +1,11 @@
+{
+  "like": "W3",
+  "name": "W7",
+  "what": "The full run goes on from W3's end at twice its rate, as W6 does at four times. V7 against V4 says whether four times is too hot. If it is, this one is the run that later networks cool down from",
+  "steps": 5000000,
+  "seed": 547,
+  "lr": 0.00088,
+  "start": {
+    "run": "W3"
+  }
+}

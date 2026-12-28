@@ -1,4 +1,4 @@
-# C6 and C7 are a second look at a pull that is held, see lessons_b.txt. What a run should learn: with X0 of shapes.txt sixteen runs of 50,000 steps from V5's end that ask six questions at once, played against X0. L25 to L27 take what won there together. Y11 to Y18 ask for positions changed by chance, which Leela scores in the meantime. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
+# C6 and C7 are a second look at a pull that is held, see lessons_b.txt. What a run should learn: with X0 of shapes.txt sixteen runs of 50,000 steps from V5's end that ask six questions at once, played against X0. L25 to L27 take what won there together. Y11 asks for positions changed by chance. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
 X9
 L10
 L11
@@ -21,11 +21,4 @@ L25
 L26
 L27
 Y11
-Y12
-Y13
-Y14
-Y15
-Y16
-Y17
-Y18
 W6
