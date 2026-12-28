@@ -2,6 +2,9 @@
 // in which our network is farther from Leela than Stockfish's (20,800 positions of a match, December 2026) come with a higher chance than the rest. And positions that our engine's search
 // meets when it begins in such a game, own_roots() and own_met().
 //
+// Then positions of those games that were changed in a way that no move does it, own_changed(). A man is gone, stands elsewhere, or the other side is to move, and the choice is chance alone. In games
+// everything hangs together: where a king stands, which pawns are left, who is ahead. A change by chance takes one thing out of that, so its worth can be told from the rest, as in an experiment.
+//
 // The same rows go into a file of our own format, where they stand beside the games that they come from and keep all that Leela says of them, see ../luxpack.
 //
 // Build: g++ -O3 -march=native -std=c++20 -shared -fPIC -pthread own.cpp -o libown.so -lcurl -lzstd
@@ -15,6 +18,8 @@ namespace {
 
 enum : int { WINGS = 1, BARE = 2, FAR = 4, LOCKED = 8, MIDDLE = 16, STEPPED = 32, MET = 64 };   // STEPPED: one quiet move off the game, MET: in a search of our engine
 constexpr unsigned FIRST = 8100;   // the ply of a row is this and its kinds
+enum : int { GONE, KING_ELSEWHERE, MAN_ELSEWHERE, OTHER_TO_MOVE, WALK };   // what own_changed() does to a position
+constexpr unsigned CHANGED = 8400; // the ply of such a row is this, 32 for each of them and its kinds
 
 // A file and its neighbours
 FN u64 around(unsigned file) { return FILE_A << file | (file ? FILE_A << (file - 1) : 0) | (file < 7 ? FILE_A << (file + 1) : 0); }
@@ -136,14 +141,14 @@ FN bool calm(const Board& b)   // no check, and nothing to win by one capture
 }
 
 // Writes a row, and its legal moves in the order in which a luxpack file counts them. False when it gives none
-bool give(Own& o, Rows& out, const Board& b, int kind)
+bool give(Own& o, Rows& out, const Board& b, int kind, unsigned from = FIRST)
 {
     const i64 before = out.n;
     if (out.n == out.room || !o.seen.add(b.key))
         return false;
     b.white ? write<true>(out, game_of(b), unsigned(b.clock), 0) : write<false>(out, game_of(b), unsigned(b.clock), 0);
     if (out.n > before) {
-        const unsigned ply = FIRST + unsigned(kind);
+        const unsigned ply = from + unsigned(kind);
         out.row[34 * before + 28] = u8(ply >> 8);
         out.row[34 * before + 29] = u8(ply & 255);
         std::int16_t* const list = out.move + before * MOST;
@@ -181,6 +186,96 @@ void look_at(Own& o, Rows& out, const Board& b)
             o.tale->move(int(first(h.from) | first(h.to) << 6), true);
         return;
     }
+}
+
+FN unsigned one_of(u64 set, u64& dice) { return first(_pdep_u64(1ull << (u64(roll(dice)) * count(set) >> 32), set)); }
+
+// Takes the man off a square and gives him: his type, and 8 for Black
+unsigned take_off(Board& b, unsigned s)
+{
+    unsigned man = 0;
+    for (int k = 0; k < 4; ++k) {
+        man |= unsigned(b.planes[k] >> s & 1) << k;
+        b.planes[k] &= ~(1ull << s);
+    }
+    b.all &= ~(1ull << s);
+    b.still &= ~(1ull << s);
+    return man;
+}
+
+void put_on(Board& b, unsigned s, unsigned man)
+{
+    for (int k = 0; k < 4; ++k)
+        b.planes[k] |= u64(man >> k & 1) << s;
+    b.all |= 1ull << s;
+}
+
+// Fills n with the board after a change by chance, or says that this try gives no quiet one:
+//   GONE             any man but a king is off the board, half of the time one of the other side too
+//   KING_ELSEWHERE   a king stands on another square, on one of his first two ranks as long as there are 13 men
+//   MAN_ELSEWHERE    another man does, a pawn on any of the ranks that pawns have
+//   OTHER_TO_MOVE    the side that has just moved is to move again
+//   WALK             two or three quiet moves by chance, one after the other
+bool changed(const Board& b, int how, u64& dice, Board& n)
+{
+    const u64 black = b.planes[3], kings = b.planes[0] & b.planes[2];
+    n = b;
+    if (how == WALK) {
+        for (unsigned left = 2 + (roll(dice) & 1); left; --left) {
+            std::vector<Game> quiet;
+            legal_moves(n, [&](const Game& h, int kind) {
+                if (!kind && !(h.to & h.them))
+                    quiet.push_back(h);
+            });
+            if (quiet.empty())
+                return false;
+            n = after(n, quiet[u64(roll(dice)) * quiet.size() >> 32]);
+        }
+        return calm(n);
+    }
+    n.step = 0;
+    n.clock = 0;
+    if (how == GONE) {
+        const unsigned s = one_of(b.all & ~kings, dice);
+        take_off(n, s);
+        const u64 others = (black >> s & 1 ? b.all & ~black : black) & ~kings;
+        if ((roll(dice) & 1) && others)
+            take_off(n, one_of(others, dice));
+    } else if (how == OTHER_TO_MOVE) {
+        n.white = !b.white;
+    } else {
+        const unsigned s = one_of(how == KING_ELSEWHERE ? kings : b.all & ~kings, dice), man = take_off(n, s);
+        u64 free = ~b.all;
+        if ((man & 7) == PAWN)
+            free &= ~(RANK | RANK << 56);
+        else if (how == KING_ELSEWHERE && count(b.all) > 12)
+            free &= man & BLACK ? RANK << 48 | RANK << 56 : RANK | RANK << 8;
+        if (!free)
+            return false;
+        put_on(n, one_of(free, dice), man);
+    }
+    if (!(n.still & 1ull << 4) || !(n.still & (1ull | 1ull << 7)))
+        n.still &= ~RANK;
+    if (!(n.still & 1ull << 60) || !(n.still & (1ull << 56 | 1ull << 63)))
+        n.still &= ~(RANK << 56);
+    n.key = key_of(n);
+    return !hit(n.all, n.planes[0], n.planes[1], n.planes[2], n.planes[3], !n.white) && calm(n);   // the side that has moved left no king to take
+}
+
+void change(Own& o, Rows& out, const Board& b, int how)
+{
+    ++o.positions;
+    if (roll(o.dice) >= o.chance[0] || (count(b.all) < 13 && roll(o.dice) >= o.chance[5]) || !(b.all & ~(b.planes[0] & b.planes[2])) || !calm(b))
+        return;
+    Board n;
+    for (int tries = how == OTHER_TO_MOVE ? 1 : 8; tries; --tries)
+        if (changed(b, how, o.dice, n)) {
+            if (give(o, out, n, kinds_of(n), CHANGED + 32 * unsigned(how)) && o.tale) {
+                o.tale->begin(n, o.games - 1);
+                o.tale->row();
+            }
+            return;
+        }
 }
 
 // A position that a search has met, and the way there from its root if that is known
@@ -425,6 +520,18 @@ i64 own_rows(void* h, const char* text, u64 bytes, int skip, u8* row, std::int16
     });
     if (o.tale)
         o.tale->end();
+    about[0] = o.games;
+    about[1] = o.broken;
+    about[2] = o.positions;
+    return out.n;
+}
+
+// The same for positions of those games after a change by chance. A position is taken by the first of the chances, with 12 men and fewer by the last one on top
+i64 own_changed(void* h, const char* text, u64 bytes, int skip, int how, u8* row, std::int16_t* move, std::int16_t* before, i64 room, i64* about)
+{
+    Own& o = *static_cast<Own*>(h);
+    Rows out{row, move, before, 0, room};
+    read_games(o, text, bytes, skip, [&](const Board& b, float) { change(o, out, b, how); }, [](const Board&, int) {});
     about[0] = o.games;
     about[1] = o.broken;
     about[2] = o.positions;

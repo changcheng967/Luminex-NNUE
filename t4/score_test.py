@@ -1,7 +1,7 @@
 """The scorer's loop without a card: dice say what Leela's network would say, and a small test of ours is cut into units. Every unit has to give both files with the same rows, and a job that has no time for
-another unit has to say so.
+another unit has to say so. changed: the same with positions changed by chance, a unit for each kind of change.
 
-    python t4/score_test.py [late]"""
+    python t4/score_test.py [late | changed]"""
 import os
 import struct
 import sys
@@ -15,7 +15,7 @@ sys.path[:0] = [HERE, os.path.join(HERE, "..", "luxpack")]
 import plain   # noqa: E402
 import store   # noqa: E402
 
-late, kept, empty = "late" in sys.argv[1:], {}, torch.empty
+late, changed, kept, empty = "late" in sys.argv[1:], "changed" in sys.argv[1:], {}, torch.empty
 torch.Tensor.cuda = torch.Tensor.pin_memory = lambda self, *a, **k: self
 torch.empty = lambda *a, device=None, **k: empty(*a, **k)
 
@@ -62,19 +62,22 @@ score.File = File
 score.Own.__init__.__defaults__ = tuple(1 << 20 if x is score.PART else x for x in score.Own.__init__.__defaults__)   # four units
 if late:   # a clock on which each unit takes a hundred minutes
     score.time = types.SimpleNamespace(time=lambda: time.time() + 6000 * max(0, File.many - 1), gmtime=time.gmtime, strftime=time.strftime)
-sys.argv = ["score.py", "test", "--own", "--held", "--minutes", "60"]
+score.UNIT = 1 << 18   # five units of positions changed by chance
+sys.argv = ["score.py", "--changed", "--held", "--minutes", "60"] if changed else ["score.py", "test", "--own", "--held", "--minutes", "60"]
 try:
     code = score.main()
 except SystemExit as e:
     code = e.code
-units = sorted(step for name, step in kept if name == "test")
-for step in units:
-    data, at, rows = kept["test", step], 0, 0
+units = sorted((step, name) for name, step in kept if not name.endswith("-luxpack"))
+for step, name in units:
+    data, at, rows = kept[name, step], 0, 0
     while at < len(data):
         size = struct.unpack_from("<I", data, at + 4)[0]
         rows, at = rows + size // 34, at + 8 + size
-    lux = sum(plain.columns(body)[0] for name, body, _ in plain.chunks(kept["test-luxpack", step]) if name == "LUXB")
-    print(f"  {'ok' if rows == lux > 0 else 'WRONG'}: unit {step}, {rows:,} rows as a binpack, {lux:,} in luxpack, {len(kept['test-luxpack', step]) / max(1, lux):.2f} bytes each")
+    file = kept[f"{name}-luxpack", step]
+    lux = sum(plain.columns(body)[0] for k, body, _ in plain.chunks(file) if k == "LUXB")
+    print(f"  {'ok' if rows == lux > 0 else 'WRONG'}: unit {step} of {name}, {rows:,} rows as a binpack, {lux:,} in luxpack, {len(file) / max(1, lux):.2f} bytes each")
     assert rows == lux > 0
-assert code == (4 if late else 0) and len(units) == (1 if late else 4), (code, units)
+assert code == (4 if late else 0) and len(units) == (1 if late else 5 if changed else 4), (code, units)
+assert not changed or [name for _, name in units] == list(score.CHANGES), units
 print(f"SCORER GOOD, {len(units)} units, exit code {code}")

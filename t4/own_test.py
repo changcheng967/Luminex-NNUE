@@ -51,7 +51,7 @@ def kinds(b):
 test, want = int(sys.argv[1]) if len(sys.argv) > 1 else 944, int(sys.argv[2]) if len(sys.argv) > 2 else 2000
 want_rows = want
 texts = list(score.pgns(test))[:1]
-text = texts[0][:3 << 20]
+text = texts[0][:3 << 18]   # its rows fill one block of a luxpack file
 text = text[:text.rindex(b"\n[Event ")]
 lib, about, one = score.library(), np.zeros(3, np.int64), np.full(6, 2 ** 32 - 1, np.uint32)
 room = len(text) // 4
@@ -125,7 +125,8 @@ size = lib.own_roots(other, text, len(text), 0, fens, len(text))
 got = met(other, fens.raw[:size].decode().splitlines())
 check(same(got), "and so do the positions that own_roots() names")
 lib.own_close(other)
-few = lib.own_open(8, np.array([*one[:5], 2 ** 30], np.uint32).ctypes.data, -1)   # a quarter of those with 12 men and fewer
+quarter = np.array([*one[:5], 2 ** 30], np.uint32)
+few = lib.own_open(8, quarter.ctypes.data, -1)   # a quarter of those with 12 men and fewer
 spare = [np.empty_like(x) for x in (rows, moves, before)]
 k = lib.own_rows(few, text, len(text), 0, *[x.ctypes.data for x in spare], len(rows), about.ctypes.data)
 ends = [int((np.unpackbits(x[:, :8], axis=1).sum(1) < 13).sum()) for x in (rows[:n], spare[0][:k])]
@@ -157,7 +158,8 @@ check(not wrong, f"{i:,} rows of the file are what the scorer meant, {wrong} are
 # the feeder takes the same records out of a luxpack file as out of a binpack with the same rows, those behind a found move too
 said = feed.library()
 said.feed_chances.restype = ctypes.c_void_p
-odds = said.feed_chances(np.zeros(1501, np.uint8).ctypes.data, np.zeros(64, np.uint8).ctypes.data, np.full(128, 2 ** 32 - 1, np.uint32).ctypes.data, np.ones(128, np.float32).ctypes.data, 128)
+table = np.zeros(1501, np.uint8), np.zeros(64, np.uint8), np.full(128, 2 ** 32 - 1, np.uint32), np.ones(128, np.float32)
+odds = said.feed_chances(*(x.ctypes.data for x in table), 128)
 
 
 def records(chunk, mode, lux):
@@ -221,7 +223,8 @@ r, m, z = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.in
 k = lib.own_met(tree, told_, len(told_), r.ctypes.data, m.ctypes.data, z.ctypes.data, room, seen.ctypes.data)
 zero, first = np.zeros(k, np.float32), np.zeros((k, m.shape[1]), np.uint8)
 first[:, 0] = 1   # her best move is the first one everywhere
-lib.own_said(tree, r.ctypes.data, m.ctypes.data, k, zero.ctypes.data, zero.ctypes.data, np.zeros(k, np.int16).ctypes.data, first.ctypes.data, np.full(k, -1, np.int16).ctypes.data)
+best, found = np.zeros(k, np.int16), np.full(k, -1, np.int16)   # with names, or Python frees them before they are read
+lib.own_said(tree, r.ctypes.data, m.ctypes.data, k, zero.ctypes.data, zero.ctypes.data, best.ctypes.data, first.ctypes.data, found.ctypes.data)
 path = os.path.join(tempfile.gettempdir(), "own_tree.luxpack")
 check(k > 300 and seen[2] <= 1 and lib.own_write(tree, path.encode(), b"{}", 3, 3) == k, f"{seen[0]:,} positions with a way, {seen[2]} of them led elsewhere, give {k:,} rows in {os.path.getsize(path):,} bytes")
 with open(path, "rb") as f:
