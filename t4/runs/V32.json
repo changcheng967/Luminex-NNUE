@@ -1,10 +1,10 @@
 {
   "like": "V4",
   "name": "V32",
-  "what": "The first cooling of V9's hot run: 800,000 steps on one cosine from W9's newest state from step 600,000 on, on V9's mix with our own rows after a quiet move and out of our own searches",
+  "what": "The first cooling of V9's hot run: 800,000 steps on one cosine from W9's newest state from step 500,000 on, on V9's mix with our own rows after a quiet move and out of our own searches",
   "start": {
     "run": "W9",
-    "from": 600000
+    "from": 500000
   },
   "bytes": {
     "one": 90,
