@@ -78,7 +78,7 @@ class Step:
         self.done, self.fresh, self.behind, self.open = 0, True, False, None
         if bytes:
             self.board.push, self.board.margin = (0.0, -math.inf) if engine else (bytes["push"], bytes["margin"])
-            if any(top * bytes["one"] % 1 for top in bytes["tops"]):
+            if any(abs(top * bytes["one"] - round(top * bytes["one"])) > 1e-6 for top in bytes["tops"]):
                 raise ValueError(f"a window has to end at a whole step: {bytes}")
         self.load_net(net)
 

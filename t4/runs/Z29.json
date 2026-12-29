@@ -1,0 +1,15 @@
+{
+  "like": "Z19",
+  "name": "Z29",
+  "what": "Z19 with 110 steps to 1.0 in place of 90: the board's sums in a window from -1.24 to 1.09, the relation table's from -1.16 to 1.16. Finer weights and less room, while a squared lane has 95 levels in place of 127",
+  "bytes": {
+    "one": 110,
+    "tops": [
+      1.0909090909090908,
+      1.1636363636363636
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 1
+  }
+}
