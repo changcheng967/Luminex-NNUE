@@ -1,0 +1,51 @@
+{
+  "like": "U1",
+  "name": "U3",
+  "what": "U1 with 15 percent of the weight on positions out of searches in place of 6, quiet and sharp ones as a search asks for them (9 and 6). 30 percent of quiet ones alone had lost in December",
+  "more": [
+    "tree-luxpack",
+    "still-luxpack"
+  ],
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.095,
+      "weight": 0.04,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.04,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.06,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "sh": {
+      "rows": 0.1,
+      "weight": 0.06,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}
