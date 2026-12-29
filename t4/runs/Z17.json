@@ -1,0 +1,15 @@
+{
+  "like": "Z10",
+  "name": "Z17",
+  "what": "Z10 without windows and pushes: 200,000 steps from nothing with both tables in steps of 1/40 alone. Z10 stood 2 percent under Z8 at every gate. This one says whether the coarse steps do that or the pushes that keep every sum in its window",
+  "bytes": {
+    "one": 40,
+    "tops": [
+      2.0,
+      2.4
+    ],
+    "margin": 0.25,
+    "push": 0,
+    "over": 1000000000000
+  }
+}
