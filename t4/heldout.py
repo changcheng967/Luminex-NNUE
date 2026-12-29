@@ -22,7 +22,8 @@ import torch
 SETS = {"DISJOINT": ("jantail.000.lcr", 336261, "5acfc7d39cbabda89caaaa28da4b89c9d15e9b80143efa1d9251ade191ebf844"),
         "TREE": ("tree.000.lcr", 585979, "ea4d7eee7154399c8c721e377dcc52462cb0ad7c1eb4b7a2422df108882117ba")}
 RULER = {"OWN": ("own20k.lcr", 20000, "d9ae321d5151b59318cd862291b8e46b49f295d173ccd606a665855cd5a61fc4")}   # ends of our engine's own searches with Leela's values, for size() alone
-OURS = {"off": ("off-held", 1931957987501, 400000), "own": ("own-held", 1060000, 296005), "tree": ("tree-held", 1060000, 418834)}   # packages in the store, their version and rows, see ours()
+OURS = {"off": ("off-held", 1931957987501, 400000), "own": ("own-held", 1060000, 296005), "tree": ("tree-held", 1060000, 418834),   # packages in the store, their version and rows, see ours()
+        "still": ("still-held-luxpack", 1060000, 351608)}
 PHASES = (0.23, 0.54, 0.23)   # what a position with 26 men and more, with 13 to 25 and with fewer counts in our games, by how often a search asks for one and what an error costs there
 SCALE, CLIP = 400.0, 1500.0
 WORTH = (1, 3, 3, 5, 9, 0, -1, -3, -3, -5, -9, 0)   # pawns by a man's code, for White
@@ -80,14 +81,31 @@ def singles(path):
     return out
 
 
+def packed(path):
+    """The records of a luxpack file, all of its positions in their order"""
+    import feed
+    b, odds, at, out, counts = np.fromfile(path, np.uint8), feed.table(), 0, [], np.zeros(4, np.int64)
+    rec, few, state = np.empty((1 << 17, 32), np.uint8), np.empty((1 << 17, 32), np.uint8), np.zeros(1, np.uint64)
+    while at < len(b):
+        name, n = b[at:at + 4].tobytes(), int.from_bytes(b[at + 4:at + 8].tobytes(), "little")
+        if name == b"LUXB":
+            k = feed.library().feed_decode(b[at + 8:].ctypes.data, n, odds, state.ctypes.data, 2, 1000, rec.ctypes.data, few.ctypes.data, len(rec), counts.ctypes.data)
+            if k < 0:
+                raise ValueError(f"{path}: a broken block at byte {at:,}")
+            out.append(rec[:k].copy())
+        at += 8 + n
+    return np.concatenate(out)
+
+
 def ours(folder, device="cuda"):
-    """Our own held-out positions, each scored by Leela alone: one quiet move by chance off her games, the positions of a test of ours, and those that our searches asked for in its games. No network of
-    ours has trained on them"""
+    """Our own held-out positions, each scored by Leela alone: one quiet move by chance off her games, the positions of a test of ours, those that our searches asked for in its games, and the sharp ones among
+    them with what they are worth without the capture. No network of ours has trained on them"""
     import store
     out = {}
     for tag, (package, version, many) in OURS.items():
-        path = store.get(package, version, "rows.binpack", os.path.join(folder, f"{package}.binpack"))
-        rec = singles(path)
+        lux = package.endswith("-luxpack")
+        path = store.get(package, version, "rows.luxpack" if lux else "rows.binpack", os.path.join(folder, package))
+        rec = (packed if lux else singles)(path)
         os.remove(path)
         if len(rec) != many:
             raise ValueError(f"{package}: {len(rec):,} positions, not {many:,}")

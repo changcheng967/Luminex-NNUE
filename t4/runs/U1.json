@@ -1,0 +1,47 @@
+{
+  "like": "X0",
+  "name": "U1",
+  "what": "X0 with 3 percent of the weight on sharp positions out of our own searches, each with the value of its best quiet move. Two of five positions that a search asks its network about are sharp, and no network of ours has learned from one",
+  "more": [
+    "still-luxpack"
+  ],
+  "needs": {
+    "still-luxpack": 20
+  },
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.06,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

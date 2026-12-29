@@ -1,0 +1,41 @@
+{
+  "like": "U1",
+  "name": "U2",
+  "what": "U1 with 8 percent of the weight on such positions",
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0637,
+      "weight": 0.02,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0263,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.12,
+      "weight": 0.08,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}
