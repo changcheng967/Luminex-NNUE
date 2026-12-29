@@ -1,7 +1,1 @@
-# what the third card takes from this branch: two runs of lessons.txt, then the full run's state at four times the rate and its cooling, which branch t4-next goes on with, and both last fits of that one
-L24
-L23
-W5
-V7
-Q17
-R17
+# what the third card's older row worked through. All of it is over, new rows read card3.txt
