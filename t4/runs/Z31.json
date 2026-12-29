@@ -1,0 +1,15 @@
+{
+  "like": "Z19",
+  "name": "Z31",
+  "what": "Z19 with 127 steps to 1.0, the finest that a byte holds: both windows 2.02 wide, from -1.01 to 1.00 and from -1.00 to 1.01. A squared lane has 126 levels again. The upper ends are the highest that the engine's sums allow (128 and 129 steps)",
+  "bytes": {
+    "one": 127,
+    "tops": [
+      1.0078740157480315,
+      1.015748031496063
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 1
+  }
+}
