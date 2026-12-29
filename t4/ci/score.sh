@@ -5,6 +5,11 @@ set -uo pipefail
 [ -n "${STAYS:-}" ] || [ "$(date -u +%Y%m%d%H)" -lt 2026123120 ] || exit 3   # STAYS: card.sh asks, which looks at the date and at the lists itself
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -o Acquire::Retries=3 install -y -qq g++ libcurl4-openssl-dev libzstd-dev ca-certificates > /dev/null || exit 1
+# clang 23 for our engine, see engine() in score.py. Without it g++ does it
+( . /etc/os-release
+  python -c "import urllib.request as u; open('/etc/apt/trusted.gpg.d/llvm.asc', 'wb').write(u.urlopen('https://apt.llvm.org/llvm-snapshot.gpg.key', timeout=60).read())" &&
+  echo "deb http://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-23 main" > /etc/apt/sources.list.d/llvm.list &&
+  apt-get -o Acquire::Retries=3 update -qq && apt-get -o Acquire::Retries=3 install -y -qq clang-23 lld-23 llvm-23 > /dev/null ) || rm -f /etc/apt/sources.list.d/llvm.list
 minutes() { echo $((($(date +%s) - $(date -d "$CI_JOB_STARTED_AT" +%s)) / 60)); }   # of this job so far
 case "$1 ${2:-0}" in   # three cards first take runs of branch t4-v9: the fourth the shapes that V9 could have, the first and the third those that ask what a network should learn
     "tree 0") list=shapes ;;

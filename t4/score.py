@@ -94,6 +94,8 @@ QUIET, DECIDED, OUT = 300, 200, 4                     # nodes to find a sharp po
                                                       # one look behind that move was 3 points of 100 under what small searches of Leela's found, with a mean square of 95 around it. 500 nodes gave
                                                       # 89, 2,000 gave 64, her own favourite quiet move 165, the best of her four 84 and that of all these moves 49. At 200 and more nine of ten
                                                       # were decided for her too
+PROFILE = ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", "r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N2N2/PP2BPPP/R1BQ1RK1 w - - 0 9",
+           "2r2rk1/1bqnbppp/pp1ppn2/8/2PNP3/1PN1BP2/P2QB1PP/2RR2K1 b - - 3 15", "8/5pk1/6p1/1R5p/r6P/5PP1/5K2/8 w - - 0 45", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1")   # searched for the engine's profile
 ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
 
 _LIB = None
@@ -280,11 +282,27 @@ def engine():
         t.extractall(folder, filter="data")
     t0, flags = time.time(), ["-O3", "-DNDEBUG", "-march=native", "-std=c++23", "-fno-exceptions", "-fno-rtti", "-fno-strict-aliasing", f'-DLUMINEX_DEFAULT_NET="{os.path.basename(network)}"']
     sources = glob.glob(os.path.join(folder, "*", "src", "*.cpp"))
-    with ThreadPoolExecutor(4) as pool:
-        for r in pool.map(lambda x: subprocess.run(["g++", *flags, "-c", x, "-o", x + ".o"], capture_output=True, text=True), sources):
-            if r.returncode:
-                raise RuntimeError(r.stderr[-3000:])
-    subprocess.run(["g++", *(x + ".o" for x in sources), "-o", path + ".new", "-pthread"], check=True)
+
+    def build(out, compiler, *more):
+        with ThreadPoolExecutor(4) as pool:
+            for r in pool.map(lambda x: subprocess.run([compiler, *flags, *more, "-c", x, "-o", x + ".o"], capture_output=True, text=True), sources):
+                if r.returncode:
+                    raise RuntimeError(r.stderr[-3000:])
+        subprocess.run([compiler, *more, *(x + ".o" for x in sources), "-o", out, "-pthread"], check=True)
+
+    try:   # with a profile of searches like the scorer's own clang's program is a seventh faster than that of g++, and the card waits for it
+        first, data, clang = path + ".first", os.path.join(folder, "profile"), ("clang++-23", "-flto=thin", "-fuse-ld=lld", "-fno-pie", "-no-pie", "-Qunused-arguments")
+        build(first, *clang, f"-fprofile-instr-generate={data}.%m.raw")
+        p = Player(first, network)
+        for fen in PROFILE:
+            for line in p.met(fen, 20_000, 100):
+                p.answer(line.split(" moves")[0], QUIET)
+        p.p.communicate("quit\n", timeout=60)
+        subprocess.run(["llvm-profdata-23", "merge", "-o", data, *glob.glob(data + ".*.raw")], check=True)
+        build(path + ".new", *clang, f"-fprofile-instr-use={data}")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        print(f"[score] no clang here, or not all of it, so g++ builds the engine: {type(e).__name__} {str(e)[-200:]}", flush=True)
+        build(path + ".new", "g++")
     os.replace(path + ".new", path)
     print(f"[score] the engine is built in {time.time() - t0:.0f} s", flush=True)
     return path, network
