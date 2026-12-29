@@ -1,0 +1,16 @@
+{
+  "like": "X0",
+  "name": "B14",
+  "what": "50,000 steps like X0 with all weights of both tables and the bias in steps of 1/40, but without a window for the sums and without a push: what the coarser steps cost by themselves, beside B12, which has the windows too",
+  "worst": 1000,
+  "bytes": {
+    "one": 40,
+    "tops": [
+      2.0,
+      2.4
+    ],
+    "margin": 0.25,
+    "push": 0,
+    "over": 1000000000000
+  }
+}
