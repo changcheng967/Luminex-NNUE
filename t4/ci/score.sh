@@ -13,6 +13,9 @@ case "$1 ${2:-0}" in   # three cards first take runs of branch t4-v9: the fourth
     *) list="" ;;
 esac
 if [ -n "$list" ] && [ -z "${STAYS:-}" ]; then
+    code=0   # the runs of a night have the newest trainer, that of t4-joined. Should it fail, the card goes on with its long run as before
+    while [ $code = 0 ] && [ "$(minutes)" -lt 125 ]; do bash t4/ci/newest.sh t4-joined t4/ci/train.sh "night_$list"; code=$?; done
+    [ "$(minutes)" -lt 150 ] || exit 0
     code=0
     while [ $code = 0 ]; do bash t4/ci/newest.sh t4-v9 t4/ci/train.sh $list; code=$?; done
     # 3: none is left. Else this job's time is over, or a run has failed, and then the card has better things to do than to try it again
