@@ -230,7 +230,7 @@ class Judge:
         return self.said(self.whole(unpacked(mask, clock, self.kind)))
 
     @torch.inference_mode()
-    def __call__(self, rows, moves=None, levels=None):
+    def __call__(self, rows, moves=None, levels=None, among=None, first=None):
         qs, ds, bests = [], [], []
         for at in range(0, len(rows), self.batch):
             x, dark = planes(rows[at:at + self.batch], self.kind)
@@ -242,6 +242,9 @@ class Judge:
                 there = m >= 0
                 like = way.gather(1, self.places(m, dark)).masked_fill(~there, -torch.inf)
                 bests.append(like.argmax(1))
+                if first is not None:   # the places of the moves that the network likes most among some of them, -1 where there are no more
+                    top = like.masked_fill(~among[at:at + self.batch], -torch.inf).topk(first.shape[1], 1)
+                    first[at:at + self.batch] = torch.where(top.values > -torch.inf, top.indices, -1)
                 if levels is not None:
                     root = like.softmax(1).sqrt()
                     least = root.masked_fill(~there, 2).amin(1, keepdim=True)

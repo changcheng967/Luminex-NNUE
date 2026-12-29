@@ -18,6 +18,7 @@ namespace {
 
 enum : int { WINGS = 1, BARE = 2, FAR = 4, LOCKED = 8, MIDDLE = 16, STEPPED = 32, MET = 64 };   // STEPPED: one quiet move off the game, MET: in a search of our engine
 constexpr unsigned FIRST = 8100;   // the ply of a row is this and its kinds
+constexpr int CASTLING = 2;        // the kind of such a move in a row's list
 enum : int { GONE, KING_ELSEWHERE, MAN_ELSEWHERE, OTHER_TO_MOVE, WALK };   // what own_changed() does to a position
 constexpr unsigned CHANGED = 8400; // the ply of such a row is this, 32 for each of them and its kinds
 
@@ -505,6 +506,24 @@ template <class Look, class Heard> void read_games(Own& o, const char* text, u64
         set_error("no move: " + last);
 }
 
+// A row's position
+Board board_at(const u8* row)
+{
+    const u64 all = be64(row), low = le64(row + 8), high = le64(row + 16);
+    u64 c[4];
+    for (int j = 0; j < 4; ++j)
+        c[j] = _pdep_u64(_pext_u64(low, NIBBLES << j) | _pext_u64(high, NIBBLES << j) << 16, all);
+    const u64 more = c[3] & c[2], pawn = more & ~c[1] & ~c[0], rook_w = more & ~c[1] & c[0], rook_b = more & c[1] & ~c[0], king_b = more & c[1] & c[0];
+    Board b{};
+    b.all = all;
+    b.planes = v4{c[1] | (more & c[0]), (c[2] & ~more) | rook_w | rook_b, (c[3] & ~more) | king_b, (c[0] & ~more) | (more & c[1]) | (pawn & ~(RANK << 24))};
+    b.white = !king_b;
+    b.still = rook_w | rook_b | (rook_w ? 1ull << 4 : 0) | (rook_b ? 1ull << 60 : 0);
+    b.step = b.white ? pawn << 8 : pawn >> 8;   // the square behind the other side's pawn
+    b.clock = int(be16(row + 30));
+    return b;
+}
+
 }   // namespace
 
 extern "C" {
@@ -638,19 +657,7 @@ i64 own_lines(const u8* row, i64 n, char* out, i64 room)
 {
     i64 k = 0;
     for (; n > 0; --n, row += 34) {
-        const u64 all = be64(row), low = le64(row + 8), high = le64(row + 16);
-        u64 c[4];
-        for (int j = 0; j < 4; ++j)
-            c[j] = _pdep_u64(_pext_u64(low, NIBBLES << j) | _pext_u64(high, NIBBLES << j) << 16, all);
-        const u64 more = c[3] & c[2], pawn = more & ~c[1] & ~c[0], rook_w = more & ~c[1] & c[0], rook_b = more & c[1] & ~c[0], king_b = more & c[1] & c[0];
-        Board b{};
-        b.all = all;
-        b.planes = v4{c[1] | (more & c[0]), (c[2] & ~more) | rook_w | rook_b, (c[3] & ~more) | king_b, (c[0] & ~more) | (more & c[1]) | (pawn & ~(RANK << 24))};
-        b.white = !king_b;
-        b.still = rook_w | rook_b | (rook_w ? 1ull << 4 : 0) | (rook_b ? 1ull << 60 : 0);
-        b.step = b.white ? pawn << 8 : pawn >> 8;   // the square behind the other side's pawn
-        b.clock = int(be16(row + 30));
-        const std::string s = fen_of(b) + '\n';
+        const std::string s = fen_of(board_at(row)) + '\n';
         if (k + i64(s.size()) > room)
             break;
         std::memcpy(out + k, s.data(), s.size());
@@ -697,5 +704,39 @@ i64 own_write(void* h, const char* path, const char* text, int kept, int beside)
 }
 
 int own_kinds(const char* fen) { return kinds_of(read_fen(fen)); }
+
+// Which of the n rows' legal moves take nothing and are no promotion, a byte for each place of their lists
+void own_quiet(const u8* row, const std::int16_t* move, i64 n, u8* out)
+{
+    for (i64 i = 0; i < n; ++i, row += 34) {
+        const Board b = board_at(row);
+        const u64 pawns = b.all & ~(b.planes[0] | b.planes[1] | b.planes[2]);
+        for (int j = 0; j < MOST; ++j, ++move, ++out) {
+            const int kind = *move >> 12, to = *move >> 6 & 63;
+            *out = *move >= 0 && (kind == CASTLING || (!kind && !(b.all >> to & 1) && !(pawns >> (*move & 63) & 1 && (to < 8 || to > 55))));
+        }
+    }
+}
+
+// The rows behind such moves. take: places in each row's list, `each` of them, -1 for none. known: 9 where the row behind the move was written, else what that is worth for the side that moved there, 1 for a
+// mate and 0 for a stalemate, -9 for no move
+void own_behind(const u8* row, const std::int16_t* move, const std::int16_t* take, i64 n, int each, u8* behind, float* known)
+{
+    std::int16_t reply[MOST], bound[1];
+    std::fill_n(known, n * each, -9.0f);
+    for (i64 i = 0; i < n; ++i, row += 34, move += MOST, take += each, behind += 34 * each, known += each) {
+        const Board b = board_at(row);
+        legal_moves(b, [&](const Game& h, int how) {
+            for (int j = 0; j < each; ++j) {
+                if (take[j] < 0 || move[take[j]] != std::int16_t(code_of(h) | how << 12))
+                    continue;
+                const Board c = after(b, h);
+                Rows out{behind + 34 * j, reply, bound, 0, 1};
+                c.white ? write<true>(out, game_of(c), unsigned(c.clock), 0) : write<false>(out, game_of(c), unsigned(c.clock), 0);
+                known[j] = out.n ? 9.0f : hit(c.all, c.planes[0], c.planes[1], c.planes[2], c.planes[3], c.white) ? 1.0f : 0.0f;
+            }
+        });
+    }
+}
 
 }   // extern "C"

@@ -4,6 +4,7 @@
     python t4/score.py NAME --own [--card K OF | --held] [--minutes M]   out of the engine's own test games
     python t4/score.py NAME --step [--card K OF | --held] [--minutes M]  one quiet move off those games
     python t4/score.py NAME --tree [--card K OF | --held] [--minutes M]  met by our engine's own search
+    python t4/score.py NAME --still [--card K OF | --held] [--minutes M] of those the sharp ones, with the value of their best quiet move
     python t4/score.py --changed [--card K OF | --held] [--minutes M] [--parts N]    of those games, after a change that no move makes
 
 FROM LEELA'S GAMES. A job takes stretches of 16 MB from random places of her games of all years. offpath.cpp picks one position of 64 there, makes a quiet move by chance and keeps what is
@@ -19,6 +20,10 @@ the feeder also gets the position behind the answer, whose label costs nothing.
 
 FROM OUR OWN SEARCHES. A network is asked about positions that no game would reach, so a part of what it learns has to come from inside a search. Up to now that part came out of Stockfish's
 searches. Here our own engine, built from its public source, searches positions of our own games with main's network and names one of so many positions that it asks the network about.
+
+WITHOUT THE CAPTURE. Two of five positions that a search asks the network about are sharp: the side to move can win something by one capture. What such a position is worth is of no use there, since the search
+tries the captures itself. What it wants to know is what the mover has if it lets them be: the value of the best quiet move. So --still takes these positions, asks Leela which quiet moves she likes most, STILL of
+them, and what each of them is worth. The best one becomes the row's best move and its value the row's. This is ours, and until December 29, 2026 no network of ours had learned anything of such positions.
 
 CHANGED BY CHANCE. In games everything hangs together: where a king stands, which pawns are left and who is ahead go with each other, so a network can not tell what each of them is worth. What helped it
 most was one quiet move by chance, which takes one man out of that order. --changed goes further, see own_changed() in own.cpp: a man is gone, or one of each side (package gone), a king stands elsewhere
@@ -102,6 +107,7 @@ def library():
         lib.own_roots.restype, lib.own_roots.argtypes = n, [p, p, u, ctypes.c_int, p, n]
         lib.own_met.restype, lib.own_met.argtypes = n, [p, p, u, p, p, p, n, p]
         lib.own_sharp.restype, lib.own_sharp.argtypes = None, [p]
+        lib.own_quiet.restype, lib.own_quiet.argtypes, lib.own_behind.restype, lib.own_behind.argtypes = None, [p, p, n, p], None, [p, p, p, n, ctypes.c_int, p, p]
         lib.own_changed.restype, lib.own_changed.argtypes = n, [p, p, u, ctypes.c_int, ctypes.c_int, p, p, p, n, p]
         lib.own_lines.restype, lib.own_lines.argtypes = n, [p, n, p, n]
         lib.feed_pull.restype, lib.feed_pull.argtypes = n, [ctypes.c_char_p, u, u, p, n, p]
@@ -344,6 +350,39 @@ class Sharp(Tree):
         return h
 
 
+class Still(Sharp):
+    """The same with the value of their best quiet move"""
+
+    kinds = 6, 6
+
+
+STILL = 4   # quiet moves of a sharp position that are asked for
+
+
+def without_captures(judge, rows, moves):
+    """For sharp positions: won less lost and drawn after the best of STILL quiet moves, for the side that makes it, and the move's place. Positions without a quiet move keep their own value and move. rows and moves
+    in the processor's memory, the answers on the card"""
+    import torch
+    n, lib = len(rows), library()
+    calm = np.empty(moves.shape, np.uint8)
+    lib.own_quiet(rows.ctypes.data, moves.ctypes.data, n, calm.ctypes.data)
+    r, m, first = torch.from_numpy(rows).cuda(), torch.from_numpy(moves).cuda(), torch.empty((n, STILL), dtype=torch.int16, device="cuda")
+    q, d, best = judge(r, m, among=torch.from_numpy(calm).cuda().bool(), first=first)
+    take, behind, known = first.cpu().numpy(), np.empty((n * STILL, 34), np.uint8), np.empty(n * STILL, np.float32)
+    lib.own_behind(rows.ctypes.data, moves.ctypes.data, take.ctypes.data, n, STILL, behind.ctypes.data, known.ctypes.data)
+    known = torch.from_numpy(known).cuda()
+    there = known > 5
+    say, drawn = known.clone(), torch.zeros_like(known)
+    a, b, _ = judge(torch.from_numpy(behind).cuda()[there])
+    say[there], drawn[there] = -a.float(), b.float()
+    drawn[known == 0] = 1.0   # a stalemate
+    top = say.view(n, STILL).max(1)
+    some = top.values > -5
+    pick = top.indices[:, None]
+    return (torch.where(some, top.values, q.float()), torch.where(some, drawn.view(n, STILL).gather(1, pick)[:, 0], d.float()),
+            torch.where(some, first.long().gather(1, pick)[:, 0], best))
+
+
 def finished(rows, moves, q, best, answer):
     """The rows, on the card, with Leela's value and move in the words of the format. answer: the move's place where our engine has looked for it, else -1"""
     import torch
@@ -372,7 +411,9 @@ def told(name, number, parts):
         "rows": {"1": "a position of the game, quiet: no check, and nothing to win by one capture or promotion", "2": "quiet, behind one quiet move made by chance off the game",
                  "3": "quiet, one of so many that a search of Luminex asked its network about",
                  **({"4": "quiet, a position of the game after a change by chance: " + CHANGES[name]} if name in CHANGES else {}),
-                 **({"5": "sharp, one of so many that a search of Luminex asked its network about: no check, and something to win by one capture or promotion"} if name.startswith("sharp") else {})},
+                 **({"5": "sharp, one of so many that a search of Luminex asked its network about: no check, and something to win by one capture or promotion"} if name.startswith("sharp") else {}),
+                 **({"6": f"the same kind of sharp position, but its value, best move and shares are those of its best quiet move: the best of the {STILL} that the teacher likes most, each valued by one more look"}
+                    if name.startswith("still") else {})},
         "source": "the number of a test of ours, its games are at https://bench.luminexchess.com/api/pgns/NUMBER/. number: the game's place in this part of them, for rows of kind 3 that of the position",
         "package": name, "part": f"{number % 1000 + 1} of {parts} of test {number // 1000}", "made": time.strftime("%Y-%m-%d", time.gmtime())})
 
@@ -410,6 +451,7 @@ def main():
     a.add_argument("--step", action="store_true")
     a.add_argument("--tree", action="store_true")
     a.add_argument("--sharp", action="store_true")
+    a.add_argument("--still", action="store_true")
     a.add_argument("--changed", action="store_true")
     a.add_argument("--card", type=int, nargs=2, default=(0, 1))
     a.add_argument("--held", action="store_true")
@@ -418,10 +460,10 @@ def main():
     a.add_argument("--parts", type=int)
     a = a.parse_args()
     until, job = store.began() + 60 * a.minutes, int(os.environ.get("CI_JOB_ID", 0))
-    ours = a.own or a.step or a.tree or a.sharp or a.changed
+    ours = a.own or a.step or a.tree or a.sharp or a.still or a.changed
     if ours:   # what the last unit needs lies behind the time at which the others stop
         until += 60 * 8
-    source = (Changed(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, CHANGE, a.parts) if a.changed else (Sharp if a.sharp else Tree)(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree or a.sharp else Own(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, STEPS) if a.step else
+    source = (Changed(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, CHANGE, a.parts) if a.changed else (Still if a.still else Sharp if a.sharp else Tree)(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree or a.sharp or a.still else Own(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, STEPS) if a.step else
               Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job))
     if ours and not source.units:
         return
@@ -458,6 +500,8 @@ def main():
             r, m, a1 = (torch.from_numpy(x[:n]).pin_memory().cuda(non_blocking=True) for x in (rows, moves, answer))
             levels = torch.empty(m.shape, dtype=torch.uint8, device="cuda") if tale else None
             q, d, best = judge(r, m, levels)
+            if a.still:
+                q, d, best = without_captures(judge, rows[:n], moves[:n])
             if tale:
                 q1, d1, b1, l1 = q.float().cpu().numpy(), d.float().cpu().numpy(), best.short().cpu().numpy(), levels.cpu().numpy()
                 library().own_said(tale, rows.ctypes.data, moves.ctypes.data, n, q1.ctypes.data, d1.ctypes.data, b1.ctypes.data, l1.ctypes.data, answer.ctypes.data)
