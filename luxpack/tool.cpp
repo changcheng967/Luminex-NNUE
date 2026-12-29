@@ -217,7 +217,7 @@ static int take(const char* in, const char* path, const char* text, int kind, i6
             s.won = u16(step_of(score & 1 ? -int(score + 1) / 2 : int(score / 2)));
             s.flags = u8(move && (type == 1 || type == 3 || (type == 0 && (p.all >> to & 1))));
             if (ply == 9999 && move) {
-                const unsigned want = type == 1 ? PROMOTE + KNIGHT + (move & 3) : type == 2 ? unsigned(CASTLE) : type == 3 ? unsigned(PASSANT) : unsigned(PLAIN);
+                const unsigned want = type == 1 ? unsigned(PROMOTE) + unsigned(KNIGHT) + (move & 3) : type == 2 ? unsigned(CASTLE) : type == 3 ? unsigned(PASSANT) : unsigned(PLAIN);
                 int j = 0;
                 Legal(turned(p)).each([&](Move m) {
                     const Way x = way_of(m, p.black);
@@ -229,7 +229,7 @@ static int take(const char* in, const char* path, const char* text, int kind, i6
                     throw std::runtime_error("a move that is not legal: " + fen_of(turned(p)));
             }
             a.row = true;
-            a.kept = u8(kind ? kind : ply >= 8100 && (ply - 8100 & 32) ? 2 : 1);
+            a.kept = u8(kind ? kind : ply >= 8100 && ((ply - 8100) & 32) ? 2 : 1);
             a.source = source;
             k.families.push_back(a);
             k.said.push_back(s);

@@ -139,7 +139,11 @@ g++ -O3 -march=native -std=c++20 tool.cpp -o luxpack -lzstd
 ./luxpack rows FILE 10
 ./luxpack pack FILE OUT light
 ./luxpack binpack FILE OUT
+./luxpack take FILE.binpack OUT TEXT.json KIND SOURCE
+./luxpack join OUT TEXT.json FILE...
 ```
+
+`take` turns a binpack of single positions into a luxpack file in which each position is a family of its own, 9 to 15 bytes a row in place of 34. TEXT.json is what the new file says of itself. A binpack has the teacher's value and one move. The value stays within half a step. The move stays where a search has found it (rows with the ply 9999). Any other is the teacher's own, and only whether it takes something is kept. `join` puts the blocks of several files into one, byte for byte.
 
 In C++:
 
