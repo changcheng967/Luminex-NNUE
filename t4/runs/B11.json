@@ -1,0 +1,14 @@
+{
+  "like": "X0",
+  "name": "B11",
+  "what": "50,000 steps like X0, whose network the engine could keep with its lanes in bytes, 64 steps to 1.0. The sums of today's network leave a byte's range in 75 lanes of a view. So they come round at 16 in the beginning and at 2 from step 20,000 on, and a sum beyond 1.75 is pushed back, four times as hard as in B10",
+  "worst": 1000,
+  "bytes": {
+    "edge": 1.75,
+    "push": 16,
+    "round": [
+      16,
+      20000
+    ]
+  }
+}

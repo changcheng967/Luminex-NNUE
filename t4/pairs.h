@@ -36,7 +36,10 @@ typedef unsigned short u16;
 #ifndef AW
 #define AW 32        // warps in a block of add_uses()
 #endif
-#define MOST 511     // the engine cuts a lane's sum of relation rows off this many steps of 1/128 away from zero
+#ifndef BYTES
+#define BYTES 0      // 1: the engine keeps lanes in bytes, see board.h. Then a weight is an even number of steps, and nothing cuts a sum off
+#endif
+#define MOST (BYTES ? 2047 : 511)     // the engine cuts a lane's sum of relation rows off this many steps of 1/128 away from zero
 #define USES 96      // places for a view's rows
 #ifndef SMS
 #define SMS 40       // blocks a tile, one for each multiprocessor, so that all of them work on the same tile
@@ -191,7 +194,9 @@ extern "C" __global__ void rare_uses(const int* groups, const u16* uses, const u
     }
 }
 
+DEV u32 even(int w) { return (u32)(imin((w + (1 << 20)) >> 21, 63) * 2 + 128); }
 DEV u32 bytes(int a, int b, int c, int d) {   // four weights as the forward pass reads them
+    if (BYTES) return even(a) | even(c) << 8 | even(b) << 16 | even(d) << 24;
     const int half = (1 << 19) + (128 << 20);
     return (u32)((a + half) >> 20) | (u32)((c + half) >> 20) << 8 | (u32)((b + half) >> 20) << 16 | (u32)((d + half) >> 20) << 24;
 }

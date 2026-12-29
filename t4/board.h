@@ -80,6 +80,13 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #ifndef JOINED
 #define JOINED 0
 #endif
+// With BYTES the engine keeps a lane in a byte, 64 steps to 1.0, so the sum of its rows comes round again beyond -2 and 2. forward() then reads the rows in such steps, lets every sum come round
+// at -limit and limit, and marks in the roots' bytes which ones lie beyond edge: 1 and 253 below, 2 and 254 above, the larger ones where the activation reads 1. backward() pushes these back by
+// push, in units of a lane over 1024, whatever the second layer wants. No sum gets lost, so rows can come and go in any order as long as the last one is inside. Activations that live with sums that
+// come round: Ni and others 2021 (WrapNet). Weights that never let a sum out: Colbert and others 2023 (A2Q)
+#ifndef BYTES
+#define BYTES 0
+#endif
 #define KING_ROW(b) (640 + ((31 - ((b) & 31)) >> 2) * 8 + 4 + ((31 - ((b) & 31)) & 3))   // the view's own king stands on this one square of its block, in every view
 DEV int imin(int a, int b) { return a < b ? a : b; }
 DEV int imax(int a, int b) { return a > b ? a : b; }
@@ -110,6 +117,9 @@ DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
 
 // The activation c = clamp(x / 2048, 0, 1). u is a word plus 0x80008000, so its halves are two sums counted from -32768. As the low bits of a float of 6144 they are steps of 1/2048,
 // so an addition gives them as floats without an error.
+// The two weights of a word in steps of 1/64, halves upward
+DEV u32 coarse(u32 v) { return ((v + 0x80108010u) & 0xFFE0FFE0u) - 0x80008000u; }
+
 DEV u32 squares(float a, float b) {   // c * c in whole steps, two half floats. The sums leave 1024 + n in 16 bits, which is a half float's own pattern
     const float k = PLAIN ? 128.000015f : 127.f;   // the float after 128, so that a half goes upward and nothing else changes
     if (PLAIN) { a = fminf(a, 2043.f / 2048.f); b = fminf(b, 2043.f / 2048.f); }   // 127 steps
@@ -131,6 +141,25 @@ DEV u32 activate(u32 u, u32 v, const float* d, u32& hu, u32& hv) {   // two lane
     hu = squares(a, b);
     hv = squares(c, e);
     return codes(a, b, c, e);
+}
+
+// With BYTES. The same as activate() for sums that come round, with marks for those beyond edge
+DEV u32 turned(u32 u, u32 v, const float* d, float limit, float edge, u32& hu, u32& hv) {
+    const float s[4] = {__uint_as_float((u & 0xFFFFu) | 0x45C00000u) - 6160.f + d[0], __uint_as_float(joined(u, 0x45C0u, 16)) - 6160.f + d[1],
+                        __uint_as_float((v & 0xFFFFu) | 0x45C00000u) - 6160.f + d[2], __uint_as_float(joined(v, 0x45C0u, 16)) - 6160.f + d[3]};
+    float c[4];
+    u32 all = 0u;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        c[j] = __saturatef(s[j] - 2.f * limit * floorf((s[j] + limit) / (2.f * limit)));
+        int k = (int)(c[j] * 255.f + 0.5f);
+        k = k == 1 ? 0 : k == 2 ? 3 : k == 253 || k == 254 ? 252 : k;   // these are marks
+        if (fabsf(s[j]) > edge) k = (c[j] > 0.5f ? 253 : 1) + (s[j] > 0.f);
+        all |= (u32)k << (8 * j);
+    }
+    hu = squares(c[0], c[1]);
+    hv = squares(c[2], c[3]);
+    return all;
 }
 
 // With GATED. Two lanes of two views, values or gates, as whole numbers from 0 to 4096 that count their way from the lower limit to the upper one, two in a word, and their bytes for the way back
@@ -208,7 +237,7 @@ DEV void put_shares(float2* zs, const float (&z)[4][8], int first, int end, int 
 //   cc [32][SLOTS / 16][8][16] words out: the roots' bytes, a word holds two lanes of view q in its lower half and those of view q + 8 in the upper one,
 //   zs [SLOTS][16] out: a view's share of the second layer's sums, the steps of its numbers already taken out. early, with NEST: the part that its tiles have in it.
 extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* most,
-                                                              const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early) {
+                                                              const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early, float limit, float edge) {
     int unit = blockIdx.x;
     if (unit >= ustart[BLOCKS]) return;
     int b = block_of(ustart, unit), king = JOINED ? 0 : KING_ROW(b) * 4;
@@ -224,7 +253,10 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
     const char* tile = (const char*)(shared4 + s);
     for (int t = 0; t < TILES; ++t) {
         const uint4* src = hi + (size_t)(b * TILES + t) * (ROWS * 4);
-        for (int i = tid; i < ROWS * 4; i += FW * 32) shared4[i] = src[i];
+        for (int i = tid; i < ROWS * 4; i += FW * 32) {
+            const uint4 x = src[i];
+            shared4[i] = BYTES ? make_uint4(coarse(x.x), coarse(x.y), coarse(x.z), coarse(x.w)) : x;
+        }
         if (tid < 4) shared4[tid] = make_uint4(0u, 0u, 0u, 0u);   // row 0, a pawn on the first rank, stands for "no man"
         __syncthreads();
         for (int i = tid; i < many * 128; i += FW * 32) {   // set i / 128, thread i / 4 % 32, word j: lane 8 * (q / 2) + 2 * j + q % 2 of the rows 2s and 2s + 1 of the set
@@ -289,6 +321,11 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                     h0[j] = parts(gate ? 0x10001000u : m0[j], of_lane(m0[j], lane | 3));
                     h1[j] = parts(gate ? 0x10001000u : m1[j], of_lane(m1[j], lane | 3));
                 }
+            } else if (BYTES) {
+                c.x = turned(a0.x, a1.x, d[0], limit, edge, h0[0], h1[0]);
+                c.y = turned(a0.y, a1.y, d[1], limit, edge, h0[1], h1[1]);
+                c.z = turned(a0.z, a1.z, d[2], limit, edge, h0[2], h1[2]);
+                c.w = turned(a0.w, a1.w, d[3], limit, edge, h0[3], h1[3]);
             } else {
                 c.x = activate(a0.x, a1.x, d[0], h0[0], h1[0]);
                 c.y = activate(a0.y, a1.y, d[1], h0[1], h1[1]);
@@ -338,7 +375,8 @@ DEV int step(int w, u32& m16, u32& v16, u32& x16, float g, const Adam& A, u32 r)
     const float d = m * A.rate / (sqrtf(wide(x16)) * A.root + A.eps);
     m16 = (__float_as_uint(m) + ((r >> 8) & 0xFFFFu)) >> 16;
     // amsgrad's largest v keeps a step below 32 times the rate, far inside the 2^22 that the low bits of this sum can hold
-    return w - (__float_as_int(fmaf(d, 134217728.f, 12582912.f)) - 0x4B400000);
+    w -= __float_as_int(fmaf(d, 134217728.f, 12582912.f)) - 0x4B400000;
+    return BYTES ? imin(imax(w, -(127 << 21)), 127 << 21) : w;   // a byte's range in steps of 1/64
 }
 
 DEV void split(int wa, int wb, u32& hi, u32& lo) {   // two weights into the summable word of their upper halves and the plain pair of the rest
@@ -412,6 +450,7 @@ extern "C" __global__ __launch_bounds__(512) void catch_up(uint4* hi, uint4* lo,
                 mk[n] = (__float_as_uint(m * f1) + ((r >> 8) & 0xFFFFu)) >> 16;
                 vk[n] = (u32)imin(imax(((int)(__float_as_uint(v) + (r >> 19)) >> 13) - 65536, 0), 65535);
             }
+            if (BYTES) { w[0] = imin(imax(w[0], -(127 << 21)), 127 << 21); w[1] = imin(imax(w[1], -(127 << 21)), 127 << 21); }
             split(w[0], w[1], hw[j], lw[j]);
             mn[j] = (mk[0] & 0xFFFFu) | mk[1] << 16;
             vn[j] = vk[0] | vk[1] << 16;
@@ -443,7 +482,7 @@ DEV void put_w2(float* o, float* d, int q, int s) {   // one warp's share of a k
 // Two lanes (2w and 2w + 1) of two views on their way back. x: the four roots' bytes as forward() left them. f: the second layer's weights of these lanes, z0 and z1: the
 // gradient at its outputs 0 to 7 and 8, all as the tensor cores want them, so that f * z times a root is the gradient in the lane's units over 1024. t0 and t1: the
 // same gradient turned round for the second layer's own weights, whose sums are d. a and b: the two views' words. n0, n1: the same numbers as half floats, a lane's for both views.
-DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1) {
+DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1, float push) {
     const u32 y0 = (x & 0x00FF00FFu) | 0x64006400u, y1 = ((x >> 8) & 0x00FF00FFu) | 0x64006400u;   // 1024 + root, lane 2w of both views and lane 2w + 1
     const u32 k0 = add2(y0, 0xE400E400u), k1 = add2(y1, 0xE400E400u);
     const u32 s0 = mul2(k0, sub2_unit(0x64FF64FFu, y0)), s1 = mul2(k1, sub2_unit(0x64FF64FFu, y1));   // a lane at its limit, root 255, has no slope
@@ -453,8 +492,19 @@ DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float*
     // rounded up or down at random: v + 512 + u with u from 0 to 1 in steps of 2^-14, in units of 1/1024, is cut off at 0 and 1024 and rounded down
     r = r * 1664525u + 1013904223u;
     const float u0 = __uint_as_float(joined(r, 0xFC00u, 18)), u1 = __uint_as_float(((r >> 4) & 16383u) | 0x3F000000u);
-    const u32 v0 = __float_as_uint(add_down(fma_unit(e0, lower(s0), u0), 8192.f)), v1 = __float_as_uint(add_down(fma_unit(e1, upper(s0), u1), 8192.f));
-    const u32 v2 = __float_as_uint(add_down(fma_unit(e2, lower(s1), u0), 8192.f)), v3 = __float_as_uint(add_down(fma_unit(e3, upper(s1), u1), 8192.f));
+    float g0 = 0.f, g1 = 0.f, g2 = 0.f, g3 = 0.f;
+    if (BYTES) {   // marked lanes get the push alone. Among the marks the even ones lie above the edge. folded: 1 and 254 become 1, 2 and 253 become 2
+        const u32 folded = x ^ ((x >> 7 & 0x01010101u) * 255u), marked = (folded + 0x7F7F7F7Fu) & ~(folded + 0x7D7D7D7Du) & 0x80808080u;
+        g0 = e0 * lower(s0); g1 = e1 * upper(s0); g2 = e2 * lower(s1); g3 = e3 * upper(s1);
+        if (marked) {
+            if (marked & 0x80u) g0 = x & 1u ? -push : push;
+            if (marked & 0x800000u) g1 = x >> 16 & 1u ? -push : push;
+            if (marked & 0x8000u) g2 = x >> 8 & 1u ? -push : push;
+            if (marked & 0x80000000u) g3 = x >> 24 & 1u ? -push : push;
+        }
+    }
+    const u32 v0 = __float_as_uint(add_down(BYTES ? add_unit(g0, u0) : fma_unit(e0, lower(s0), u0), 8192.f)), v1 = __float_as_uint(add_down(BYTES ? add_unit(g1, u1) : fma_unit(e1, upper(s0), u1), 8192.f));
+    const u32 v2 = __float_as_uint(add_down(BYTES ? add_unit(g2, u0) : fma_unit(e2, lower(s1), u0), 8192.f)), v3 = __float_as_uint(add_down(BYTES ? add_unit(g3, u1) : fma_unit(e3, upper(s1), u1), 8192.f));
     a = (v2 << 16) + v0 - 0x48000200u;   // both halves have 512 too much, and the lower one a float's exponent
     b = (v3 << 16) + v1 - 0x48000200u;
     n0 = add2((v1 << 16) + v0 + 0x1E006400u, 0xE600E600u);   // 1536 + n as the pattern of a half float, less 1536
@@ -538,7 +588,7 @@ DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's
 // A warp takes a group, eight views at a time. A thread has four lanes of two of them, so a warp has two sets of 16 lanes and every product has lanes for its rows and views for its columns.
 extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* most, const int* gkind,
                                                                const uint4* lists, const int* dense, const int* sets, const u32* mask, const u32* cc, const u32* gzh, const uint4* w2b, const float* gain, u32* gx,
-                                                               float* dw2, int* dbias, const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed) {
+                                                               float* dw2, int* dbias, const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed, float push) {
     const int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31, king = JOINED ? 1 : KING_ROW(b);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3;
     for (int i = tid; i < (int)(sizeof(Room) / 16); i += BW * 32) ((uint4*)room)[i] = make_uint4(0u, 0u, 0u, 0u);
@@ -599,8 +649,8 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
                 } else if (GATED) {
                     two_pairs(x0, x1, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, a1, e1, n2, n3);
                 } else {
-                    two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1);
-                    two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1, n2, n3);
+                    two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, push);
+                    two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1, n2, n3, push);
                 }
                 const u32 m = __byte_perm(ms[h * 16], ms[h * 16 + 32], half);   // row 8k + q of both views in the bits k of the two halves
 #pragma unroll

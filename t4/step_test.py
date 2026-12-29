@@ -1,5 +1,5 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
-    python t4/step_test.py FOLDER        the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder"""
+    python t4/step_test.py FOLDER [bytes]        the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone"""
 import json
 import math
 import os
@@ -52,7 +52,7 @@ w = torch.rand(len(few), device="cuda", generator=torch.Generator("cuda").manual
 def compare(S, net, least=50, tag="", none=None):
     """The values of a few positions and one step's gradients against the reference. least: how far the values are from nought in the mean, so that a dead network does not pass. none: weights of
     a block that must not move"""
-    R, n, read = Reference(net), len(few), len(S.board.read)
+    R, n, read = Reference(net, limit=S.bytes["round"][0] if S.bytes else 0), len(few), len(S.board.read)
     v, want = S.values(few), R.values(few)
     off = (v - want).abs()
     size = float(want.abs().mean())
@@ -72,6 +72,13 @@ def compare(S, net, least=50, tag="", none=None):
         check(f"{tag}gradient of {k}", near(small[k], g[k2]) < 3e-3, f"{near(small[k], g[k2]):.1e}")
     w0, _ = S.tables()
     S.board.scales(gz, (few[:, 27].long() - 1) >> 2, first)
+    if S.bytes:   # a sum beyond the edge is pushed back and hears nothing else
+        R.lanes(few)
+        way = (R.straight > S.board.edge).float() - (R.straight < -S.board.edge).float()
+        g["x"] = torch.where(way != 0, way * S.board.push * S.board.gain, g["x"])
+        got, want = S.beyond(few), (float(way.abs().sum() / (2 * n)), float((R.straight.abs() > S.board.limit).float().sum() / (2 * n)))
+        check(tag + "lanes beyond", abs(got[0] / want[0] - 1) < 1e-3 and 0 < got[1] <= want[1] * 1.001, f"{got[0]:.2f} and {want[0]:.2f} of a view, {got[1]:.2f} of them read the wrong way, {want[1]:.2f} came round")
+        S.forward(few, w)
     rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
     dw2, dbias = S.board.backward(o, S.lists.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99, first=first)
     W2 = torch.cat((dw2[:8], dw2[8:]), 1)
@@ -106,7 +113,31 @@ def compare(S, net, least=50, tag="", none=None):
 for tag, part in sets.items():
     r = heldout.measure(part, S.values(part))
     print(heldout.text(tag, r), flush=True)
+
+
+def timed(S, batch, name):
+    one = torch.ones(N, device="cuda")
+    S.choose(batch)
+    S.schedule(lr=1e-5, steps=100000)
+    for i in range(264):   # from step 200 on the rows that a batch does not use wait
+        S.timer.on = i >= 224
+        with S.timer("a step"):
+            l = S.train(batch, one)
+        if i in (0, 30, 263):
+            print(f"step {i}: loss {float(l):.6f}")
+    t = S.timer.report()
+    print(f"milliseconds on a training batch{name}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second", flush=True)
+
+
 compare(S, net)
+T = Step(net, N, bytes=dict(edge=1.75, push=4, round=[4.0, 1000]))
+T.choose(rec)
+compare(T, net, 20, "bytes, ")
+if sys.argv[2:] == ["bytes"]:
+    batch = sample.batch(N)
+    timed(S, batch, "")
+    timed(T, batch, ", lanes in bytes")
+    raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 some, kept = few[few[:, 27] < 29], {k: v.clone() for k, v in S.tail.state().items()}   # a position that is marked for the readout above reads as in the network whose readouts have moved down by one
 marked = some.clone()
 marked[:, 26] |= 128
@@ -209,16 +240,7 @@ batch = sample.batch(N)
 one = torch.ones(N, device="cuda")
 for form in (None, "a quick look", "pairs", "fours"):
     S = Step(net, N, nest=(0, 256, 0.3) if form else None) if form in (None, "a quick look") else Step(files.gated(net, form), N)
-    S.choose(batch)
-    S.schedule(lr=1e-5, steps=100000)
-    for i in range(264):   # from step 200 on the rows that a batch does not use wait
-        S.timer.on = i >= 224
-        with S.timer("a step"):
-            l = S.train(batch, one)
-        if i in (0, 30, 263):
-            print(f"step {i}: loss {float(l):.6f}")
-    t = S.timer.report()
-    print(f"milliseconds on a training batch{f' with {form}' if form else ''}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second")
+    timed(S, batch, f" with {form}" if form else "")
 for form in FORMS:
     S = Step(net, N, small=form)
     S.choose(batch)

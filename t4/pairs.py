@@ -21,13 +21,13 @@ PARTS = ("hi", "lo", "mo", "ve", "mx")
 
 
 class Pairs:
-    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID):
-        self.slots, self.dev, self.sw, self.aw, self.mid = slots, dev, sw, aw, mid
+    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID, bytes=False):
+        self.slots, self.dev, self.sw, self.aw, self.mid, self.bytes = slots, dev, sw, aw, mid, bytes
         if timer is None:
             timer = Timer()
             timer.on = False
         self.timer = timer
-        self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw), "pairs.h")
+        self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw, BYTES=int(bytes)), "pairs.h")
         self.k_sums, self.k_add, self.k_step = self.mod.kernel("sums", HOT * 32, "cache"), self.mod.kernel("add_uses", HOT * 64, "shared"), self.mod.kernel("step_rows", carveout="cache")
         self.k_rare = self.mod.kernel("rare_uses", carveout="cache")
         zero = lambda *s: torch.zeros(s, dtype=torch.int32, device=dev)   # noqa: E731
@@ -58,7 +58,8 @@ class Pairs:
 
     def round(self):
         """What the forward pass reads, made from the weights"""
-        b = (((self.weights() + (1 << 19)) >> 20) + 128).to(torch.uint8).view(ROWS, 64, 4)[:, :, [0, 2, 1, 3]]
+        w = self.weights()
+        b = ((((w + (1 << 20)) >> 21).clamp(max=63) * 2 if self.bytes else (w + (1 << 19)) >> 20) + 128).to(torch.uint8).view(ROWS, 64, 4)[:, :, [0, 2, 1, 3]]
         self.eight.copy_(self.by_place(b.contiguous().view(torch.int32).view(ROWS, 64)))
         self.eight[:, 0] = -0x7F7F7F80   # a row of zeros is a row of bytes 128
 

@@ -11,7 +11,10 @@ gradients pass it as if it were not there.
 Step(net, 131072, without=("pairs",)) leaves families of relation rows out, by their names in rows.FAMILIES: no view has them and their weights are nought. small names a form of the small layers
 that smalls.py knows, for experiments: such a network has no file for the engine yet. decided is Tail's, a loss that cares less for positions that are won or lost anyway, and so
 are uneven, which weighs a value that is too high more than one that is too low, level, which weighs even positions less, and held, which keeps large errors from pulling harder than others. A network with
-gates, as net.gated() makes one, and one with regions of the king's places, as net.joined() does, say so themselves. plain: the second layer reads a lane times itself in steps of 1/128, see PLAIN in board.h."""
+gates, as net.gated() makes one, and one with regions of the king's places, as net.joined() does, say so themselves. plain: the second layer reads a lane times itself in steps of 1/128, see PLAIN in board.h.
+
+bytes={"edge": 1.75, "push": 4, "round": [8, 20000]} is for an engine that keeps its lanes in bytes, see BYTES in board.h. A network that has never known it has one lane of fourteen beyond a byte's
+range. So its sums come round at 8 in the beginning, at 2 after so many steps, and in between the place moves by the same factor in every step."""
 import math
 import os
 
@@ -51,26 +54,28 @@ def both_tables(hi, lo, rhi, rlo):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
         self.N, self.dev, self.timer, self.engine, self.seam = positions, dev, Timer(), engine, seam
-        self.timer.on = False
+        self.timer.on, self.bytes = False, bytes
         joined = bool(getattr(net, "regions", None))
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, bytes=bool(bytes), **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None
         if nest:
             self.quick.W2 = self.tail.W2   # for the scales of its whole numbers
         S = self.board.slots
-        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer)
+        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer, bytes=bool(bytes))
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
         self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind, self.open = 0, True, False, None
+        if bytes:
+            self.board.edge, self.board.push = bytes["edge"], bytes["push"]
         self.load_net(net)
 
     # ---- weights
@@ -78,7 +83,8 @@ class Step:
         """The tables from a network file's whole numbers (or fp32 ones, or the trainer's own), moments at zero"""
         if self.engine:
             net = rounded(net)
-        hi, lo = Board.pack(fine(net.board.to(self.dev), 65536).view(BLOCKS * ROWS, LANES))
+        w = fine(net.board.to(self.dev), 65536).view(BLOCKS * ROWS, LANES)
+        hi, lo = Board.pack(w.clamp(-(127 << 21), 127 << 21) if self.bytes else w)
         for part, x in ((self.board.hi, hi), (self.board.lo, lo)):
             part.copy_(x.view(BLOCKS, ROWS, TILES, 16).transpose(1, 2).reshape(BLOCKS * TILES, ROWS, 16))
         for part in (self.board.mo, self.board.ve, self.board.mx, self.board.last):
@@ -93,10 +99,13 @@ class Step:
             getattr(self.quick, k).copy_(known[k])
         self.quick_new = bool(self.quick) and not known   # the first forward pass finds where it begins
 
-    def tables(self):
-        """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [121724, 256]"""
+    def tables(self, read=False):
+        """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [121724, 256]. read: with bytes as the forward pass reads them, in steps of 1/64"""
         self.settle()
-        return both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo))
+        board, rel = both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo))
+        if read and self.bytes:   # the board's weights are rounded to 1/2048 first, as they lie on the card
+            board, rel = ((board + 32768 >> 16) + 16 >> 5) << 21, ((rel + (1 << 20)) >> 21).clamp(max=63) << 21
+        return board, rel
 
     def settle(self):
         """Every row of the board table as if it had been moved in each step. Before anybody reads the whole table"""
@@ -115,8 +124,8 @@ class Step:
             board.w2f = numbers
         else:
             board.second_layer(t.W2, t.draw)
-        b = t.bias.double() * 2048.0
-        board.bias.copy_(words(((b.abs() + 0.5).floor() * b.sign()).clamp(-32768, 32767).int()).view(TILES, 16))   # halves go away from zero, as net.write() has them
+        b, one = t.bias.double() * (64.0 if self.bytes else 2048.0), 32 if self.bytes else 1
+        board.bias.copy_(words(((b.abs() + 0.5).floor() * b.sign()).clamp(-32768 // one, 32767 // one).int() * one).view(TILES, 16))   # halves go away from zero, as net.write() has them
 
     # ---- fewer lanes
     def narrow(self, lanes, rec):
@@ -198,6 +207,9 @@ class Step:
                 self.board.catch_up(self.done, self.lr, self.steps, *self.betas, self.eps)
         with T("relation rows"):
             self.relation.sums(o, L.uses, L.counts, self.board.xr)
+        if self.bytes:
+            first, over = self.bytes["round"]
+            self.board.limit = max(2.0, first * (2.0 / first) ** (self.done / over))
         with T("forward"):
             self.board.forward(o, L.lists)
         with T("tail"):
@@ -226,6 +238,14 @@ class Step:
         b.sets, b.dplace = kept
         self.quick_values = torch.cat(first) if first else None   # what the quick look says of them
         return torch.cat(out)
+
+    def beyond(self, rec):
+        """With bytes: how many lanes of a view lie beyond the edge, and how many of these have come round and read the wrong way"""
+        x = rec[:self.N]
+        o = self.forward(x, torch.ones(x.shape[0], device=self.dev))[1]
+        c = self.board.roots()[o.view_slot.long()]
+        many = lambda *marks: sum(int((c == k).sum()) for k in marks) / len(c)   # noqa: E731
+        return many(1, 2, 253, 254), many(2, 253)
 
     def opened(self, rec):
         """With a gate for three values: the share of the gates that are open for these records' views. So much of the second layer's work is left for the engine"""

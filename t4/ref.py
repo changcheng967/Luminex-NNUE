@@ -119,8 +119,9 @@ def terms(p, draw, rec):
 
 
 class Reference:
-    def __init__(self, net, device="cuda", rows=None, plain=False):
-        """rows: another reference's rows for the same vocabularies, which saves compiling their kernel again. plain: the second layer reads plain_steps()"""
+    def __init__(self, net, device="cuda", rows=None, plain=False, limit=0):
+        """rows: another reference's rows for the same vocabularies, which saves compiling their kernel again. plain: the second layer reads plain_steps(). limit: the tables are read in steps of 1/64, and a
+        lane's sum comes round at -limit and limit, see BYTES in board.h"""
         def table(t, one):   # in fp32 with 1.0 at the top of the activation. Sums of whole steps are exact there. one: how many of the engine's steps that is
             t = t.to(device)
             if t.dtype == torch.int32:   # the trainer's weights, of which a forward pass reads the engine's steps
@@ -128,6 +129,10 @@ class Reference:
             return t.float() if t.is_floating_point() else t.float() / one
         self.board, self.rel = table(net.board, 2048), table(net.rel, 128)
         self.bias = net.bias.to(device).float() / (1 if net.bias.is_floating_point() else 2048)
+        self.limit = limit
+        if limit:
+            self.board, self.rel = (self.board * 64 + 0.5).floor().clamp(-127, 127) / 64, (self.rel * 64 + 0.5).floor().clamp(max=63) / 64
+            self.bias = (self.bias.abs() * 64 + 0.5).floor() * self.bias.sign() / 64
         self.P = {k: getattr(net, k).detach().to(device).float() for k in READOUTS}
         self.whole, self.scales, self.unit = {}, {}, {}   # the engine's readouts: whole numbers, scales, and what one step of a sum of products is worth
         for name, (q, s) in N.tail8(net).items():
@@ -141,10 +146,11 @@ class Reference:
         board, rel, cnt, _ = self.rows(rec)
         men, table = rec[:, 27].repeat(2), self.board
         x = bag(table, board, men) if rounding != "bf16" else bf16(bag(bf16(table), board, men))
-        r = bag(self.rel, rel, cnt).clamp(-511 / 128, 511 / 128)
+        r = bag(self.rel, rel, cnt).clamp(*((-2047 / 128, 2047 / 128) if self.limit else (-511 / 128, 511 / 128)))
         x = x + self.bias
         x[:, self.shared] += r
-        return x
+        self.straight = x
+        return x - 2 * self.limit * ((x + self.limit) / (2 * self.limit)).floor() if self.limit else x
 
     def eight(self, name, P):
         """A layer's int8 weights in fp64 with the gradient of its float weights"""
