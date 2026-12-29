@@ -7,7 +7,7 @@ A part's new file is held row by row against its binpack before it goes into the
 the move that our engine has found where one was looked for. What these old files do not have was never kept: Leela's chances to win, draw and lose, her shares for the moves and the games' numbers.
 
 The joined files are the packages hub-FOLDER-KIND, one version for each file of about 100 MB. KIND is `whole` where a row has all that Leela said and `values` where it has her value alone. A joined file holds
-the blocks of its parts as they stand and names the parts in its own text, so a part goes into one of them only. The last parts wait until another file is full, unless none can follow."""
+the blocks of its parts as they stand and names the parts in its own text, so a part goes into one of them only. Later the last parts wait until another file is full, unless none can follow."""
 import argparse, json, os, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -121,7 +121,7 @@ def join(name, lux, until, test):
                     part.append(wait[k].pop(0))
                     total += part[-1][2]
                 last = k == "values" and not old - set(every)   # nothing of the old kind can follow once every binpack has its luxpack file
-                if total < FULL and not (last or test):
+                if total < FULL and not (last or test or not have[k]):   # the first time nothing is left behind
                     break
                 n += 1
                 text = text_of(part[0][1])
