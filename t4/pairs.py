@@ -21,7 +21,7 @@ PARTS = ("hi", "lo", "mo", "ve", "mx")
 
 
 class Pairs:
-    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID, bytes=False):
+    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID, bytes=0):
         self.slots, self.dev, self.sw, self.aw, self.mid, self.bytes = slots, dev, sw, aw, mid, bytes
         if timer is None:
             timer = Timer()
@@ -59,7 +59,7 @@ class Pairs:
     def round(self):
         """What the forward pass reads, made from the weights"""
         w = self.weights()
-        b = ((((w + (1 << 20)) >> 21).clamp(max=63) * 2 if self.bytes else (w + (1 << 19)) >> 20) + 128).to(torch.uint8).view(ROWS, 64, 4)[:, :, [0, 2, 1, 3]]
+        b = (((w.long() * self.bytes + (1 << 26) >> 27).clamp(-127, 127) if self.bytes else (w + (1 << 19)) >> 20) + 128).to(torch.uint8).view(ROWS, 64, 4)[:, :, [0, 2, 1, 3]]
         self.eight.copy_(self.by_place(b.contiguous().view(torch.int32).view(ROWS, 64)))
         self.eight[:, 0] = -0x7F7F7F80   # a row of zeros is a row of bytes 128
 

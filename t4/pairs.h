@@ -37,9 +37,9 @@ typedef unsigned short u16;
 #define AW 32        // warps in a block of add_uses()
 #endif
 #ifndef BYTES
-#define BYTES 0      // 1: the engine keeps lanes in bytes, see board.h. Then a weight is an even number of steps, and nothing cuts a sum off
+#define BYTES 0      // the engine keeps lanes in bytes with so many steps to 1.0, see board.h. Then a weight has such steps, sums() gives each as 32 units, and nothing cuts a sum off
 #endif
-#define MOST (BYTES ? 2047 : 511)     // the engine cuts a lane's sum of relation rows off this many steps of 1/128 away from zero
+#define MOST (BYTES ? 1023 : 511)     // the engine cuts a lane's sum of relation rows off this many steps of 1/128 away from zero
 #define USES 96      // places for a view's rows
 #ifndef SMS
 #define SMS 40       // blocks a tile, one for each multiprocessor, so that all of them work on the same tile
@@ -54,7 +54,8 @@ DEV int high(u32 v) { return (int)(v - (u32)low(v)) >> 16; }
 DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
 DEV u32 cut(u32 v, int rows) {   // the sums of so many rows' bytes as a word in steps of 1/2048
     v -= (u32)rows * 0x00800080u;
-    return word(imin(imax(low(v), -MOST), MOST) * 16, imin(imax(high(v), -MOST), MOST) * 16);
+    const int unit = BYTES ? 32 : 16;
+    return word(imin(imax(low(v), -MOST), MOST) * unit, imin(imax(high(v), -MOST), MOST) * unit);
 }
 DEV uint4 cut4(const uint4& a, int rows) { return make_uint4(cut(a.x, rows), cut(a.y, rows), cut(a.z, rows), cut(a.w, rows)); }
 DEV u32 joined(u32 low, u32 high, u32 by) { return __funnelshift_rc(low, high, by); }   // the 64 bits high:low moved down
@@ -194,9 +195,9 @@ extern "C" __global__ void rare_uses(const int* groups, const u16* uses, const u
     }
 }
 
-DEV u32 even(int w) { return (u32)(imin((w + (1 << 20)) >> 21, 63) * 2 + 128); }
+DEV u32 step_of(int w) { return (u32)(imin(imax((int)(((long long)w * BYTES + (1 << 26)) >> 27), -127), 127) + 128); }
 DEV u32 bytes(int a, int b, int c, int d) {   // four weights as the forward pass reads them
-    if (BYTES) return even(a) | even(c) << 8 | even(b) << 16 | even(d) << 24;
+    if (BYTES) return step_of(a) | step_of(c) << 8 | step_of(b) << 16 | step_of(d) << 24;
     const int half = (1 << 19) + (128 << 20);
     return (u32)((a + half) >> 20) | (u32)((c + half) >> 20) << 8 | (u32)((b + half) >> 20) << 16 | (u32)((d + half) >> 20) << 24;
 }

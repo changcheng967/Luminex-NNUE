@@ -119,9 +119,9 @@ def terms(p, draw, rec):
 
 
 class Reference:
-    def __init__(self, net, device="cuda", rows=None, plain=False, limit=0):
-        """rows: another reference's rows for the same vocabularies, which saves compiling their kernel again. plain: the second layer reads plain_steps(). limit: the tables are read in steps of 1/64, and a
-        lane's two sums, the board's and the relation table's, come round at -limit and limit, see BYTES in board.h"""
+    def __init__(self, net, device="cuda", rows=None, plain=False, bytes=None):
+        """rows: another reference's rows for the same vocabularies, which saves compiling their kernel again. plain: the second layer reads plain_steps(). bytes: (steps to 1.0, the window
+        of the board's sums as its upper end and its width, that of the relation table's), see BYTES in board.h"""
         def table(t, one):   # in fp32 with 1.0 at the top of the activation. Sums of whole steps are exact there. one: how many of the engine's steps that is
             t = t.to(device)
             if t.dtype == torch.int32:   # the trainer's weights, of which a forward pass reads the engine's steps
@@ -129,10 +129,11 @@ class Reference:
             return t.float() if t.is_floating_point() else t.float() / one
         self.board, self.rel = table(net.board, 2048), table(net.rel, 128)
         self.bias = net.bias.to(device).float() / (1 if net.bias.is_floating_point() else 2048)
-        self.limit = limit
-        if limit:
-            self.board, self.rel = (self.board * 64 + 0.5).floor().clamp(-127, 127) / 64, (self.rel * 64 + 0.5).floor().clamp(max=63) / 64
-            self.bias = (self.bias.abs() * 64 + 0.5).floor() * self.bias.sign() / 64
+        self.bytes = bytes
+        if bytes:
+            one = bytes[0]
+            self.board, self.rel = ((x * one + 0.5).floor().clamp(-127, 127) / one for x in (self.board, self.rel))
+            self.bias = (self.bias.abs() * one + 0.5).floor() * self.bias.sign() / one
         self.P = {k: getattr(net, k).detach().to(device).float() for k in READOUTS}
         self.whole, self.scales, self.unit = {}, {}, {}   # the engine's readouts: whole numbers, scales, and what one step of a sum of products is worth
         for name, (q, s) in N.tail8(net).items():
@@ -146,13 +147,14 @@ class Reference:
         board, rel, cnt, _ = self.rows(rec)
         men, table = rec[:, 27].repeat(2), self.board
         x = bag(table, board, men) if rounding != "bf16" else bf16(bag(bf16(table), board, men))
-        r = bag(self.rel, rel, cnt).clamp(*((-2047 / 128, 2047 / 128) if self.limit else (-511 / 128, 511 / 128)))
+        r = bag(self.rel, rel, cnt)
+        r = r if self.bytes else r.clamp(-511 / 128, 511 / 128)
         x = x + self.bias
-        if self.limit:
+        if self.bytes:
             both = torch.zeros_like(x)
             both[:, self.shared] = r
             self.straight = x, both
-            x, r = (y - 2 * self.limit * ((y + self.limit) / (2 * self.limit)).floor() for y in (x, r))
+            x, r = (y - wide * (((y - top) / wide).floor() + 1) for y, (top, wide) in zip((x, r), self.bytes[1:]))
         x[:, self.shared] += r
         return x
 

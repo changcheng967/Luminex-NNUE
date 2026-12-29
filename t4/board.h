@@ -80,15 +80,16 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #ifndef JOINED
 #define JOINED 0
 #endif
-// With BYTES the engine keeps a lane in a byte, 64 steps to 1.0, so a sum of rows comes round again beyond -2 and 2. It has two sums for the lanes of the relation table, one of the board's rows
-// and the bias and one of that table's, and adds the two at the end, cut off at the byte's limits, which the activation never sees. forward() reads the rows in such steps, lets both sums come
-// round at -limit and limit, and marks in the roots' bytes a lane one of whose sums lies beyond edge: 1 to 4 where the activation reads less than a half and 251 to 254 elsewhere, each in the order
-// board's sum below, above, table's sum below, above. backward() pushes the rows of this sum back by push, in units of a lane over 1024, whatever the second layer wants. No sum gets lost, so rows
-// can come and go in any order as long as the last one is inside. Activations that live with sums that come round: Ni and others 2021 (WrapNet). Weights that never let a sum out: Colbert and
-// others 2023 (A2Q)
+// With BYTES the engine keeps a lane in a byte, BYTES steps to 1.0, so a sum of rows has a window of 256 steps and comes round again beyond it. Where the window lies is free, since the engine takes
+// off what lies below 0 anyway. The lanes of the relation table have two sums, one of the board's rows and the bias and one of that table's, and the two are added at the end, where nothing comes
+// round any more. forward() reads the rows in such steps, takes a window for each of the two sums as (its upper end, its width), and marks in the roots' bytes a lane one of whose sums lies less
+// than `margin` inside its window or outside: 1 to 4 where the activation reads less than a half and 251 to 254 elsewhere, each in the order board's sum below, above, table's sum below, above.
+// backward() pushes the rows of this sum back by push, in units of a lane over 1024, whatever the second layer wants. No sum gets lost, so rows can come and go in any order as long as the last one
+// is inside. Activations that live with sums that come round: Ni and others 2021 (WrapNet). Weights that never let a sum out: Colbert and others 2023 (A2Q)
 #ifndef BYTES
 #define BYTES 0
 #endif
+#define MOST_BYTE (int)(127LL * (1 << 27) / (BYTES ? BYTES : 1))   // the largest weight that a byte holds, in steps of 2^-27
 #define KING_ROW(b) (640 + ((31 - ((b) & 31)) >> 2) * 8 + 4 + ((31 - ((b) & 31)) & 3))   // the view's own king stands on this one square of its block, in every view
 DEV int imin(int a, int b) { return a < b ? a : b; }
 DEV int imax(int a, int b) { return a > b ? a : b; }
@@ -119,8 +120,8 @@ DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
 
 // The activation c = clamp(x / 2048, 0, 1). u is a word plus 0x80008000, so its halves are two sums counted from -32768. As the low bits of a float of 6144 they are steps of 1/2048,
 // so an addition gives them as floats without an error.
-// The two weights of a word in steps of 1/64, halves upward
-DEV u32 coarse(u32 v) { return ((v + 0x80108010u) & 0xFFE0FFE0u) - 0x80008000u; }
+// The two weights of a word in steps of 1 / BYTES, halves upward, each step as 32 of the sums' units: with BYTES 64 of these make 1.0 as ever, and turned() knows of the others
+DEV u32 coarse(u32 v) { return word((low(v) * BYTES + 1024 >> 11) * 32, (high(v) * BYTES + 1024 >> 11) * 32); }
 
 DEV u32 squares(float a, float b) {   // c * c in whole steps, two half floats. The sums leave 1024 + n in 16 bits, which is a half float's own pattern
     const float k = PLAIN ? 128.000015f : 127.f;   // the float after 128, so that a half goes upward and nothing else changes
@@ -146,21 +147,25 @@ DEV u32 activate(u32 u, u32 v, const float* d, u32& hu, u32& hv) {   // two lane
 }
 
 // With BYTES. The same as activate() for sums that come round, with marks for those beyond edge
-DEV float round_at(float s, float limit) { return s - 2.f * limit * floorf((s + limit) / (2.f * limit)); }
-DEV u32 turned(u32 u, u32 v, u32 ru, u32 rv, const float* d, float limit, float edge, u32 m0, u32 m1, u32& hu, u32& hv) {   // ru, rv: the relation table's sums
+struct Window { float top, wide; };
+DEV float inside_of(float s, const Window& w) { return s - w.wide * (floorf((s - w.top) / w.wide) + 1.f); }
+DEV u32 turned(u32 u, u32 v, u32 ru, u32 rv, const float* d, const Window& w, const Window& wr, float margin, u32 m0, u32 m1, u32& hu, u32& hv) {   // ru, rv: the relation table's sums, wr their window
+    const float one = BYTES ? 64.f / (float)(BYTES ? BYTES : 1) : 1.f;
     const float s[4] = {__uint_as_float((u & 0xFFFFu) | 0x45C00000u) - 6160.f + d[0], __uint_as_float(joined(u, 0x45C0u, 16)) - 6160.f + d[1],
                         __uint_as_float((v & 0xFFFFu) | 0x45C00000u) - 6160.f + d[2], __uint_as_float(joined(v, 0x45C0u, 16)) - 6160.f + d[3]};
-    const float o[4] = {(float)low(ru) * (1.f / 2048.f), (float)high(ru) * (1.f / 2048.f), (float)low(rv) * (1.f / 2048.f), (float)high(rv) * (1.f / 2048.f)};
+    const float o[4] = {(float)low(ru) * (1.f / 2048.f), (float)high(ru) * (1.f / 2048.f), (float)low(rv) * (1.f / 2048.f), (float)high(rv) * (1.f / 2048.f)};   // both in units of 1 / one
     float c[4];
     u32 all = 0u;
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-        c[j] = __saturatef(round_at(s[j], limit) + round_at(o[j], limit));
+        const float x = s[j] * one, y = o[j] * one;
+        c[j] = __saturatef(inside_of(x, w) + inside_of(y, wr));
         int k = (int)(c[j] * 255.f + 0.5f);
         k = k < 3 ? 0 : k < 5 ? 5 : k > 250 && k < 255 ? 250 : k;   // what lies between is for marks
-        const bool other = fabsf(o[j]) > fabsf(s[j]);   // the sum that is farther out counts
-        const float far = other ? o[j] : s[j];
-        if (fabsf(far) > edge && !((j < 2 ? m0 : m1) & 0x8000u)) k = (c[j] > 0.5f ? 251 : 1) + (other ? 2 : 0) + (far > 0.f);
+        const float x1 = x - w.top, x0 = w.top - w.wide - x, y1 = y - wr.top, y0 = wr.top - wr.wide - y;   // how far out each sum lies above and below
+        const bool other = fmaxf(y1, y0) > fmaxf(x1, x0);   // the sum that is farther out counts
+        const float above = other ? y1 : x1, below = other ? y0 : x0;
+        if (fmaxf(above, below) > -margin && !((j < 2 ? m0 : m1) & 0x8000u)) k = (c[j] > 0.5f ? 251 : 1) + (other ? 2 : 0) + (above > below);
         all |= (u32)k << (8 * j);
     }
     hu = squares(c[0], c[1]);
@@ -243,7 +248,8 @@ DEV void put_shares(float2* zs, const float (&z)[4][8], int first, int end, int 
 //   cc [32][SLOTS / 16][8][16] words out: the roots' bytes, a word holds two lanes of view q in its lower half and those of view q + 8 in the upper one,
 //   zs [SLOTS][16] out: a view's share of the second layer's sums, the steps of its numbers already taken out. early, with NEST: the part that its tiles have in it.
 extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* most,
-                                                              const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early, float limit, float edge) {
+                                                              const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early, float top, float wide, float rel_top, float rel_wide, float margin) {
+    const Window win = {top, wide}, rel_win = {rel_top, rel_wide};
     int unit = blockIdx.x;
     if (unit >= ustart[BLOCKS]) return;
     int b = block_of(ustart, unit), king = JOINED ? 0 : KING_ROW(b) * 4;
@@ -330,10 +336,10 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                     h1[j] = parts(gate ? 0x10001000u : m1[j], of_lane(m1[j], lane | 3));
                 }
             } else if (BYTES) {
-                c.x = turned(a0.x, a1.x, r0.x, r1.x, d[0], limit, edge, m0, m1, h0[0], h1[0]);
-                c.y = turned(a0.y, a1.y, r0.y, r1.y, d[1], limit, edge, m0, m1, h0[1], h1[1]);
-                c.z = turned(a0.z, a1.z, r0.z, r1.z, d[2], limit, edge, m0, m1, h0[2], h1[2]);
-                c.w = turned(a0.w, a1.w, r0.w, r1.w, d[3], limit, edge, m0, m1, h0[3], h1[3]);
+                c.x = turned(a0.x, a1.x, r0.x, r1.x, d[0], win, rel_win, margin, m0, m1, h0[0], h1[0]);
+                c.y = turned(a0.y, a1.y, r0.y, r1.y, d[1], win, rel_win, margin, m0, m1, h0[1], h1[1]);
+                c.z = turned(a0.z, a1.z, r0.z, r1.z, d[2], win, rel_win, margin, m0, m1, h0[2], h1[2]);
+                c.w = turned(a0.w, a1.w, r0.w, r1.w, d[3], win, rel_win, margin, m0, m1, h0[3], h1[3]);
             } else {
                 c.x = activate(a0.x, a1.x, d[0], h0[0], h1[0]);
                 c.y = activate(a0.y, a1.y, d[1], h0[1], h1[1]);
@@ -384,7 +390,7 @@ DEV int step(int w, u32& m16, u32& v16, u32& x16, float g, const Adam& A, u32 r)
     m16 = (__float_as_uint(m) + ((r >> 8) & 0xFFFFu)) >> 16;
     // amsgrad's largest v keeps a step below 32 times the rate, far inside the 2^22 that the low bits of this sum can hold
     w -= __float_as_int(fmaf(d, 134217728.f, 12582912.f)) - 0x4B400000;
-    return BYTES ? imin(imax(w, -(127 << 21)), 127 << 21) : w;   // a byte's range in steps of 1/64
+    return BYTES ? imin(imax(w, -MOST_BYTE), MOST_BYTE) : w;
 }
 
 DEV void split(int wa, int wb, u32& hi, u32& lo) {   // two weights into the summable word of their upper halves and the plain pair of the rest
@@ -460,7 +466,7 @@ extern "C" __global__ __launch_bounds__(512) void catch_up(uint4* hi, uint4* lo,
                 mk[n] = (__float_as_uint(m * f1) + ((r >> 8) & 0xFFFFu)) >> 16;
                 vk[n] = (u32)imin(imax(((int)(__float_as_uint(v) + (r >> 19)) >> 13) - 65536, 0), 65535);
             }
-            if (BYTES) { w[0] = imin(imax(w[0], -(127 << 21)), 127 << 21); w[1] = imin(imax(w[1], -(127 << 21)), 127 << 21); }
+            if (BYTES) { w[0] = imin(imax(w[0], -MOST_BYTE), MOST_BYTE); w[1] = imin(imax(w[1], -MOST_BYTE), MOST_BYTE); }
             split(w[0], w[1], hw[j], lw[j]);
             mn[j] = (mk[0] & 0xFFFFu) | mk[1] << 16;
             vn[j] = vk[0] | vk[1] << 16;

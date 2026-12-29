@@ -52,7 +52,7 @@ w = torch.rand(len(few), device="cuda", generator=torch.Generator("cuda").manual
 def compare(S, net, least=50, tag="", none=None):
     """The values of a few positions and one step's gradients against the reference. least: how far the values are from nought in the mean, so that a dead network does not pass. none: weights of
     a block that must not move"""
-    R, n, read = Reference(net, limit=S.bytes["round"][0] if S.bytes else 0), len(few), len(S.board.read)
+    R, n, read = Reference(net, bytes=(S.bytes["one"], *S.windows()) if S.bytes else None), len(few), len(S.board.read)
     v, want = S.values(few), R.values(few)
     off = (v - want).abs()
     size = float(want.abs().mean())
@@ -75,12 +75,16 @@ def compare(S, net, least=50, tag="", none=None):
     of_rel = g["x"]   # what the relation rows learn from
     if S.bytes:   # a sum beyond the edge is pushed back, and the lane's rows hear nothing else
         R.lanes(few)
-        s, r = R.straight
-        far, other = torch.where(r.abs() > s.abs(), r, s), r.abs() > s.abs()
-        push = torch.where(far.abs() > S.board.edge, far.sign() * S.board.push * S.board.gain, 0)
-        g["x"], of_rel = (torch.where(push != 0, push * mine, g["x"]) for mine in (~other, other))
-        got = S.beyond(few)
-        want = [float((m & (far.abs() > 2)).float().sum() / (2 * n)) for m in (~other, other)]
+        def out(windows, margin):   # which sum of a lane lies farther out, whether it lies out at all, and on which side
+            (x1, x0), (y1, y0) = ((y - top, top - wide - y) for y, (top, wide) in zip(R.straight, windows))
+            other = torch.maximum(y1, y0) > torch.maximum(x1, x0)
+            above, below = torch.where(other, y1, x1), torch.where(other, y0, x0)
+            return other, torch.maximum(above, below) > -margin, torch.where(above > below, 1.0, -1.0)
+        other, far, way = out(S.windows(), S.board.margin)
+        push = torch.where(far, way * S.board.push * S.board.gain, 0)
+        g["x"], of_rel = (torch.where(far, push * mine, g["x"]) for mine in (~other, other))
+        got, (other, far, _) = S.beyond(few), out(S.windows(last=True), 0.0)
+        want = [float((far & m).float().sum() / (2 * n)) for m in (~other, other)]
         check(tag + "lanes beyond", all(abs(a / b - 1) < 1e-3 and b > 0.01 for a, b in zip(got, want)), f"{got[0]:.2f} and {got[1]:.2f} of a view, {want[0]:.2f} and {want[1]:.2f} by hand")
         S.forward(few, w)
     rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
@@ -134,9 +138,11 @@ def timed(S, batch, name):
 
 
 compare(S, net)
-T = Step(net, N, bytes=dict(edge=2.25, push=4, round=[4.0, 1000]))   # pushes from 1.75 on
-T.choose(rec)
-compare(T, net, 20, "bytes, ")
+for one, tops in ((64, (2, 2)), (40, (1.5, 2.5))):
+    T = Step(net, N, bytes=dict(one=one, tops=tops, margin=0.25, push=4, over=1000))
+    T.windows = lambda last=False, T=T: tuple((top * (1 if last else 1.5), 256 / one * (1 if last else 1.5)) for top in tops)   # half as wide again, so that some come round and most do not
+    T.choose(rec)
+    compare(T, net, 20, f"bytes of {one} steps, ")
 if sys.argv[2:] == ["bytes"]:
     batch = sample.batch(N)
     timed(S, batch, "")
