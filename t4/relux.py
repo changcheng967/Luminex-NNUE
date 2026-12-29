@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FULL = 100_000_000   # bytes of a joined file
 KINDS = {   # package: the folder of the dataset, the tests that its games come from, the bytes of a part, and what luxpack take calls its rows
     "step": ("own-steps", score.ROOTS, 3 * score.UNIT, 2), "tree": ("own-searches", score.ROOTS, score.UNIT, 3), "own": ("own-games", score.TESTS, score.PART, 0),
+    "still": ("own-sharp", score.ROOTS, score.UNIT, 6),
     "own-held": ("held-out", score.HELD, score.PART, 0), "tree-held": ("held-out", score.HELD, score.UNIT, 3), "off-held": ("held-out", {}, 1, 2)}   # no run trains on these, and they stay files of their own
 LEFT_OUT = "won, drawn and lost, her shares for the moves and the number of the game: they were not kept when these rows were scored"
 
@@ -116,12 +117,12 @@ def join(name, lux, until, test):
         for k in kinds:
             n = max((s for s, _ in have[k]), default=0)
             while wait[k] and time.time() < until:
-                part, total = [], 0
-                while wait[k] and total < FULL:
+                part, total, kind = [], 0, text_of(wait[k][0][1])["rows"]
+                while wait[k] and total < FULL and text_of(wait[k][0][1])["rows"] == kind:   # rows that were made in another way begin another file
                     part.append(wait[k].pop(0))
                     total += part[-1][2]
                 last = k == "values" and not old - set(every)   # nothing of the old kind can follow once every binpack has its luxpack file
-                if total < FULL and not (last or test or not have[k]):   # the first time nothing is left behind
+                if total < FULL and not (last or test or not have[k] or wait[k]):   # the first time nothing is left behind
                     break
                 n += 1
                 text = text_of(part[0][1])
@@ -167,7 +168,7 @@ def main():
         with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
             ends = list(pool.map(one, todo))
         print(f"[relux] {ends.count('done')} done, {ends.count('wrong')} wrong, {ends.count('no time')} without time", flush=True)
-        for name in ("step", "tree", "own"):
+        for name in ("step", "tree", "own", "still"):
             if time.time() < until:
                 join(name, lux, until, a.test)
     print("[relux] OVER", flush=True)
