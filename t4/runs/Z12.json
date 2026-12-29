@@ -1,0 +1,16 @@
+{
+  "like": "Z13",
+  "name": "Z12",
+  "what": "Z13 with the lanes in bytes from the first step on, 40 steps to 1.0 and Z10's windows. After 200,000 steps such a network (Z10) stood 2 percent under Z8, which had the usual lanes",
+  "worst": 1000,
+  "bytes": {
+    "one": 40,
+    "tops": [
+      2.0,
+      2.4
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 1
+  }
+}
