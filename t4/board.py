@@ -84,6 +84,7 @@ class Board:
 
     def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None, plain=False, joined=False, bytes=False):
         self.limit, self.edge, self.push = 2.0, 1.75, 0.0   # with bytes: where a lane's sum comes round, from where on it is pushed back and by how many of its units
+        win = 96 if bytes else win   # the pushes of a lane that lies beyond its edge in most views go one way, so the sums in 16 bits hold fewer views
         self.N, self.dev, self.fw, self.bw, self.gates, self.nest = positions, dev, fw, bw, gates, nest
         self.read = firsts(16, TILES, dev) if GATES[gates] == 1 else torch.arange(LANES, device=dev)   # the lanes at whose places the second layer's inputs stand
         self.shared = relation_lanes(gates, dev)
