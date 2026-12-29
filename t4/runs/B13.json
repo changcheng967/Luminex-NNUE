@@ -1,13 +1,13 @@
 {
   "like": "X0",
   "name": "B13",
-  "what": "50,000 steps like X0, whose network the engine could keep with its lanes in bytes, 32 steps to 1.0. Its two sums, the board's and the relation table's, come round apart, in windows of 256 steps that end at 2.6 and 3.4. The windows reach from -16 to 16 in the beginning and get to their places at step 20,000. A sum less than a quarter inside its window or outside is pushed back",
+  "what": "50,000 steps like X0, whose network the engine could keep with its lanes in bytes, 32 steps to 1.0. Its two sums, the board's and the relation table's, come round apart, in windows of 256 steps that end at 2.625 and 3.375. The windows reach from -16 to 16 in the beginning and get to their places at step 20,000. A sum less than a quarter inside its window or outside is pushed back",
   "worst": 1000,
   "bytes": {
     "one": 32,
     "tops": [
-      2.6,
-      3.4
+      2.625,
+      3.375
     ],
     "margin": 0.25,
     "push": 4,

@@ -19,7 +19,11 @@ What the object holds after read(), all of it in the processor's memory:
 
 write() takes the board and the relation table also in fp32 (1.0 is the top of the activation) and as the trainer has them, int32 in steps of 2 to the minus 27th, the
 relation table also as int16 in steps of 1/2048, and the bias in fp32. It rounds and clips them as trainer/quantize_i8.py --rows and the conversion after it did.
-The format is LNT8 of layout 2: docs/NNUE.md of https://github.com/changcheng967/Luminex describes the network, load_stream() in its src/nnue.cpp reads the file."""
+The format is LNT8 of layout 2: docs/NNUE.md of https://github.com/changcheng967/Luminex describes the network, load_stream() in its src/nnue.cpp reads the file.
+
+A network whose lanes the engine keeps in bytes has `bytes`: (steps to 1.0, the upper end of the window of the board's sums in such steps, that of the relation table's), see BYTES in board.h. Its file
+begins with LNY8. There both tables are int8 and the bias int32 in these steps, and the header names the three numbers in the places of the grids and of the pawn pairs. read() gives its tables and its
+bias in fp32."""
 import copy
 import hashlib
 import math
@@ -76,8 +80,8 @@ def fetch(folder, url=URL, sha256=SHA256, tries=5):
     raise ValueError(f"{url} did not come whole in {tries} tries")
 
 
-def header(rows, layout=2):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
-    return b"LNT8", L1, L2, L3, BOARD_ROWS, BUCKETS, LANES, rows, 11, 4, 0, layout
+def header(rows, layout=2, bytes=None):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
+    return (b"LNY8" if bytes else b"LNT8", L1, L2, L3, BOARD_ROWS, BUCKETS, LANES, rows, *(bytes or (11, 4, 0)), layout)
 
 
 def read(path):
@@ -100,12 +104,15 @@ def read(path):
 
         head = numbers("<4s11i")
         rows = head[7]
-        if head not in (header(rows), header(rows, 3)):
+        net.bytes = head[8:11] if head[0] == b"LNY8" else None
+        if head not in (header(rows), header(rows, 3), header(rows, 2, net.bytes)):
             raise ValueError(f"{path} is no network of this shape: {head}")
         if head[11] == 3:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
             fact, classes = numbers("<2i")
             net.regions = [fact, list(numbers(f"<{96 * classes}B"))]
-        net.board, net.bias, net.rel = block(np.int16, BOARD_ROWS, L1), block(np.int32, L1), block(np.int8, rows, LANES)
+        net.board, net.bias, net.rel = block(np.int8 if net.bytes else np.int16, BOARD_ROWS, L1), block(np.int32, L1), block(np.int8, rows, LANES)
+        if net.bytes:
+            net.board, net.bias, net.rel = (t.float() / net.bytes[0] for t in (net.board, net.bias, net.rel))
         if numbers("<i") != (3,):
             raise ValueError(f"{path}: other families of rows than pawn shapes, balance and passed pawns")
         keys = []
@@ -182,6 +189,9 @@ def whole(table, times, top, kind, even):
 def in_file(net, name):
     """(one of the tables or the bias as the file holds it, how many of its weights were clipped for that)"""
     t, (kind, per_one, top, even) = getattr(net, name), FORMS[name]
+    if getattr(net, "bytes", None):
+        kind, per_one, top, even = torch.int32 if name == "bias" else torch.int8, net.bytes[0], 2 ** 31 - 1 if name == "bias" else 127, False
+        return whole(t, per_one, top, kind, even) if t.is_floating_point() else (t.cpu().to(kind), 0)   # whole numbers are such steps already
     times = per_one if t.is_floating_point() else 1 if t.dtype == kind else STEPS.get((name, t.dtype))
     if times is None:
         raise ValueError(f"{name} is {t.dtype}")
@@ -192,6 +202,8 @@ def rounded(net):
     """The network with both tables in the file's whole numbers and the rest as it is. A finishing run holds them still and trains what stands behind them"""
     new = copy.copy(net)
     new.board, new.rel = in_file(net, "board")[0], in_file(net, "rel")[0]
+    if getattr(net, "bytes", None):
+        new.board, new.rel = new.board.float() / net.bytes[0], new.rel.float() / net.bytes[0]
     return new
 
 
@@ -299,7 +311,7 @@ def pieces(net, clipped=None):
     """All of the file's parts in their order as (name, bytes). clipped, a dict, gets the number of clipped weights of each table."""
     clipped, rows = {} if clipped is None else clipped, table_rows(net)
     regions = getattr(net, "regions", None)
-    yield "header", struct.pack("<4s11i", *header(rows, 3 if regions else 2)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
+    yield "header", struct.pack("<4s11i", *header(rows, 3 if regions else 2, getattr(net, "bytes", None))) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
     for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
         if tuple(getattr(net, name).shape) != shape:
             raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")

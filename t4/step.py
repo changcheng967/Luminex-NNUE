@@ -21,7 +21,7 @@ import os
 
 import torch
 
-from board import BLOCKS, LANES, OUTS, ROWS, TILES, Board, Order
+from board import BLOCKS, LANES, OUTS, ROWS, TILES, Board, Order, levels
 from cuda import Module, Timer
 from lists import Lists
 from net import rounded
@@ -60,13 +60,13 @@ class Step:
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
         self.N, self.dev, self.timer, self.engine, self.seam = positions, dev, Timer(), engine, seam
-        self.timer.on, self.bytes = False, bytes
+        self.timer.on, self.bytes, self.at_last = False, bytes, False
         joined = bool(getattr(net, "regions", None))
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
         self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, bytes=bytes["one"] if bytes else 0, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
-        self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power)
+        self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power, read=levels(bytes["one"]) if bytes else None)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None
         if nest:
             self.quick.W2 = self.tail.W2   # for the scales of its whole numbers
@@ -77,6 +77,8 @@ class Step:
         self.done, self.fresh, self.behind, self.open = 0, True, False, None
         if bytes:
             self.board.push, self.board.margin = bytes["push"], bytes["margin"]
+            if any(top * bytes["one"] % 1 for top in bytes["tops"]):
+                raise ValueError(f"a window has to end at a whole step: {bytes}")
         self.load_net(net)
 
     # ---- weights
@@ -211,7 +213,7 @@ class Step:
         with T("relation rows"):
             self.relation.sums(o, L.uses, L.counts, self.board.xr)
         if self.bytes:
-            self.board.windows = self.windows()
+            self.board.windows = self.windows(self.at_last)
         with T("forward"):
             self.board.forward(o, L.lists)
         with T("tail"):
@@ -242,21 +244,19 @@ class Step:
         return torch.cat(out)
 
     def windows(self, last=False):
-        """With bytes: the two windows as (upper end, width) at this step, or at last"""
-        part, wide, out = 1.0 if last else min(1.0, self.done / self.bytes["over"]), 256 / self.bytes["one"], []
+        """With bytes: the two windows as (upper end, width) at this step, or at last. The end lies half a step below the first number outside, so no rounding decides"""
+        part, wide, half, out = 1.0 if last else min(1.0, self.done / self.bytes["over"]), 256 / self.bytes["one"], 0.5 / self.bytes["one"], []
         for top in self.bytes["tops"]:
             above, below = (16.0 * (x / 16.0) ** part for x in (top, wide - top))
-            out.append((above, above + below))
+            out.append((above - half, above + below))
         return tuple(out)
 
     def beyond(self, rec):
         """With bytes: how many lanes of a view have a sum of board rows outside its last window, and how many one of relation rows"""
-        x, kept = rec[:self.N], (self.windows, self.board.margin)
-        last = self.windows(last=True)
-        self.windows, self.board.margin = lambda: last, 0.0
+        x, margin = rec[:self.N], self.board.margin
+        self.at_last, self.board.margin = True, 0.0
         o = self.forward(x, torch.ones(x.shape[0], device=self.dev))[1]
-        self.board.margin = kept[1]
-        del self.windows
+        self.at_last, self.board.margin = False, margin
         c = self.board.roots()[o.view_slot.long()]
         many = lambda *marks: sum(int((c == k).sum()) for k in marks) / len(c)   # noqa: E731
         return many(1, 2, 251, 252), many(3, 4, 253, 254)

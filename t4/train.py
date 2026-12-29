@@ -417,10 +417,10 @@ class Job:
             print(text, flush=True)
             self.note("heldout.txt", text)
             return trained, trained
-        tail = S.tail.state()
-        if S.bytes:   # today's engine reads such a file as well. Its lanes have 16 bits, so in its hands no sum comes round
-            tail["bias"] = (tail["bias"].abs() * 64 + 0.5).floor() * tail["bias"].sign() / 64
-        clipped = files.write(path, network(self.net, *S.tables(read=True), tail))
+        whole = network(self.net, *S.tables(read=True), S.tail.state())
+        if S.bytes:
+            whole.bytes = tuple(round(x) for x in (S.bytes["one"], *(top * S.bytes["one"] for top in S.bytes["tops"])))
+        clipped = files.write(path, whole)
         E = Reference(files.read(path), rows=S.rows, plain=self.run.get("plain", False))
         for tag, rec in self.sets.items():
             mine, its = S.values(rec), E.values(rec, "engine")

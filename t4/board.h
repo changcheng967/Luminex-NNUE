@@ -89,6 +89,8 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #ifndef BYTES
 #define BYTES 0
 #endif
+// What the second layer reads then is a lane times itself, shifted down by three bits, by four from 33 steps on and by five from 46 on, halves upward: from 0 to LEVELS, at most 128
+#define LEVELS ((float)(BYTES * BYTES) / (BYTES > 45 ? 32.f : BYTES > 32 ? 16.f : 8.f))
 #define MOST_BYTE (int)(127LL * (1 << 27) / (BYTES ? BYTES : 1))   // the largest weight that a byte holds, in steps of 2^-27
 #define KING_ROW(b) (640 + ((31 - ((b) & 31)) >> 2) * 8 + 4 + ((31 - ((b) & 31)) & 3))   // the view's own king stands on this one square of its block, in every view
 DEV int imin(int a, int b) { return a < b ? a : b; }
@@ -124,7 +126,7 @@ DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
 DEV u32 coarse(u32 v) { return word((low(v) * BYTES + 1024 >> 11) * 32, (high(v) * BYTES + 1024 >> 11) * 32); }
 
 DEV u32 squares(float a, float b) {   // c * c in whole steps, two half floats. The sums leave 1024 + n in 16 bits, which is a half float's own pattern
-    const float k = PLAIN ? 128.000015f : 127.f;   // the float after 128, so that a half goes upward and nothing else changes
+    const float k = BYTES ? LEVELS * 1.0000002f : PLAIN ? 128.000015f : 127.f;   // the float after 128, so that a half goes upward and nothing else changes
     if (PLAIN) { a = fminf(a, 2043.f / 2048.f); b = fminf(b, 2043.f / 2048.f); }   // 127 steps
     const u32 x = __float_as_uint(fmaf(a * a, k, 8388608.f + 25600.f)), y = __float_as_uint(fmaf(b * b, k, 8388608.f + 6400.f));
     return add2((y << 16) + x, 0xE400E400u);
@@ -223,7 +225,7 @@ DEV void add_rows(uint4& a, const char* tile, u32 o) {   // two rows, the places
 extern __shared__ uint4 shared4[];
 
 DEV void put_two(float2& to, float a, float b, bool less) {
-    const float u = GATED == 2 || PLAIN ? 1.f / 128.f : GATED ? 1.f / 64.f : 1.f / 127.f;
+    const float u = BYTES ? 1.f / LEVELS : GATED == 2 || PLAIN ? 1.f / 128.f : GATED ? 1.f / 64.f : 1.f / 127.f;
     to = less ? make_float2(a * u - to.x, b * u - to.y) : make_float2(a * u, b * u);
 }
 

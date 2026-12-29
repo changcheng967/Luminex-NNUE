@@ -1,1 +1,2 @@
 # card 2, see ci/card.sh. V18 and Q18 stood here and are over
+B12

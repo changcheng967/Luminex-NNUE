@@ -32,7 +32,7 @@ import torch.nn.functional as F
 
 import heldout
 import net as N
-from board import GATES, relation_lanes
+from board import GATES, levels, relation_lanes
 from rows import Rows
 
 DRAW = 1e-3   # the draw head's share of the loss
@@ -74,6 +74,12 @@ def plain_steps(x):
     """The activation in whole steps of 1/128, halves upward and 127 of them at the most: a lane times itself as the engine's rounding multiplication gives it"""
     a = square(x) * 128
     return through(a, (a.detach() + 0.5).floor().clamp(max=127))
+
+
+def byte_steps(x, most):
+    """The activation in steps of 1 / most, halves upward: a lane in a byte times itself, shifted down"""
+    a = square(x) * most
+    return through(a, (a.detach() + 0.5).floor())
 
 
 def one_rounding(product, factor, bias):
@@ -129,16 +135,18 @@ class Reference:
             return t.float() if t.is_floating_point() else t.float() / one
         self.board, self.rel = table(net.board, 2048), table(net.rel, 128)
         self.bias = net.bias.to(device).float() / (1 if net.bias.is_floating_point() else 2048)
+        if not bytes and getattr(net, "bytes", None):   # a file says it itself
+            bytes = (net.bytes[0], *(((top - 0.5) / net.bytes[0], 256 / net.bytes[0]) for top in net.bytes[1:]))
         self.bytes = bytes
         if bytes:
-            one = bytes[0]
+            one, self.levels = bytes[0], levels(bytes[0])
             self.board, self.rel = ((x * one + 0.5).floor().clamp(-127, 127) / one for x in (self.board, self.rel))
             self.bias = (self.bias.abs() * one + 0.5).floor() * self.bias.sign() / one
         self.P = {k: getattr(net, k).detach().to(device).float() for k in READOUTS}
         self.whole, self.scales, self.unit = {}, {}, {}   # the engine's readouts: whole numbers, scales, and what one step of a sum of products is worth
         for name, (q, s) in N.tail8(net).items():
             self.whole[name], self.scales[name] = q.to(device).float(), s.to(device)
-            self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(128 if plain and name == "W2" else 127))).to(device)
+            self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(127 if name != "W2" else self.levels if self.bytes else 128 if plain else 127))).to(device)
         self.plain, self.rows = plain, rows or Rows(net.pawn, net.baln, device, getattr(net, "regions", None))
         self.gates = getattr(net, "gates", None)
         self.shared = relation_lanes(self.gates, device)
@@ -167,7 +175,7 @@ class Reference:
         P, n = P or self.P, len(rec)
         white, bucket = (rec[:, 26] & 1).bool(), ((rec[:, 27].long() - 1) >> 2).repeat(2)
         half = torch.cat((~white, white)).long()   # 0 for the side to move's view
-        h, most = (pairs(x), 64) if GATES[self.gates] == 1 else (fours(x), 128) if self.gates else (plain_steps(x), 128) if self.plain else (steps(x), 127)
+        h, most = (byte_steps(x, self.levels), self.levels) if self.bytes else (pairs(x), 64) if GATES[self.gates] == 1 else (fours(x), 128) if self.gates else (plain_steps(x), 128) if self.plain else (steps(x), 127)
         each = h.shape[1]
         if rounding == "engine":
             h, W2, Wd = h.double(), self.eight("W2", P), P["Wd"].double() / most

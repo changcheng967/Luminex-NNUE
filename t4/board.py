@@ -50,6 +50,11 @@ class Order:
 GATES = {None: 0, "pairs": 1, "pawns": 1, "fours": 2}   # a network's `gates`, what its second layer reads, and GATED in board.h. "pawns" are pairs whose values know the pieces and whose gates the pawns
 
 
+def levels(one):
+    """How many steps the second layer's inputs have when the engine keeps its lanes in bytes with so many steps to 1.0, LEVELS in board.h"""
+    return one * one / (32 if one > 45 else 16 if one > 32 else 8)
+
+
 def shut(dev):
     """[768 rows, 1024 lanes] the weights of a block that stay nought with "pawns": the pawns' in the values and the pieces' in the gates. The kings' are all in use"""
     kind, gate = torch.arange(ROWS, device=dev) >> 6, (torch.arange(LANES, device=dev) & 31) >= 16
