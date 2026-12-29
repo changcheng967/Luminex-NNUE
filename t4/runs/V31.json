@@ -1,0 +1,53 @@
+{
+  "like": "V4",
+  "name": "V31",
+  "what": "V4, the full run's last 800,000 steps, once more with 3 percent of the weight on sharp positions with the worth of their best quiet move. V4 became the network gen1024w_05q",
+  "more": [
+    "step-luxpack",
+    "tree-luxpack",
+    "still-luxpack"
+  ],
+  "lift": 0.09,
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0567,
+      "weight": 0.0178,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0234,
+      "weight": 0.0089,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.011,
+      "weight": 0.0033,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "sh": {
+      "rows": 0.06,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}
