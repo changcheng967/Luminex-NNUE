@@ -105,7 +105,8 @@ def met(h, lines):
     """The rows that own_met() makes of lines of FEN, by the men on the board, each with its moves and its clock"""
     text, room, seen = "".join(x + "\n" for x in lines).encode(), len(lines), np.zeros(3, np.int64)
     r, m, z = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.int16), np.empty(room, np.int16)
-    k = lib.own_met(h, text, len(text), r.ctypes.data, m.ctypes.data, z.ctypes.data, room, seen.ctypes.data)
+    of = np.empty(room, np.int32)
+    k = lib.own_met(h, text, len(text), None, r.ctypes.data, m.ctypes.data, z.ctypes.data, of.ctypes.data, room, seen.ctypes.data)
     check(seen[0] == len(lines) and not seen[1] and ((r[:k, 29].astype(int) + 256 * r[:k, 28].astype(int) - 8100) >> 6 == 1).all(), f"{len(lines):,} lines, {seen[1]} unreadable, give {k:,} rows")
     return {bytes(x[:24]): (bytes(y), bytes(x[30:32])) for x, y in zip(r[:k], m[:k])}
 
@@ -225,7 +226,8 @@ if there:
     words.append(words[-1].rsplit(" ", 1)[0] + " a1a2" if " moves " in words[-1] else words[-1])   # and one that leads elsewhere
 told_, room, seen = "".join(x + "\n" for x in words).encode(), len(words), np.zeros(3, np.int64)
 r, m, z = np.empty((room, 34), np.uint8), np.empty((room, lib.off_most()), np.int16), np.empty(room, np.int16)
-k = lib.own_met(tree, told_, len(told_), r.ctypes.data, m.ctypes.data, z.ctypes.data, room, seen.ctypes.data)
+of = np.empty(room, np.int32)
+k = lib.own_met(tree, told_, len(told_), None, r.ctypes.data, m.ctypes.data, z.ctypes.data, of.ctypes.data, room, seen.ctypes.data)
 zero, first = np.zeros(k, np.float32), np.zeros((k, m.shape[1]), np.uint8)
 first[:, 0] = 1   # her best move is the first one everywhere
 best, found = np.zeros(k, np.int16), np.full(k, -1, np.int16)   # with names, or Python frees them before they are read

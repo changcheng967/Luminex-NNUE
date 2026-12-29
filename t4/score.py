@@ -23,7 +23,7 @@ searches. Here our own engine, built from its public source, searches positions 
 
 WITHOUT THE CAPTURE. Two of five positions that a search asks the network about are sharp: the side to move can win something by one capture. What such a position is worth is of no use there, since the search
 tries the captures itself. What it wants to know is what the mover has if it lets them be: the value of the best quiet move. So --still takes these positions, our engine finds that move in a short search,
-and Leela says what the position behind it is worth. This is ours, and until December 29, 2026 no network of ours had learned anything of such positions.
+and Leela says what the position behind it is worth. Half of them are decided whatever is played, and since such a row teaches next to nothing most of those are left out. This is ours, and until December 29, 2026 no network of ours had learned anything of such positions.
 
 CHANGED BY CHANCE. In games everything hangs together: where a king stands, which pawns are left and who is ahead go with each other, so a network can not tell what each of them is worth. What helped it
 most was one quiet move by chance, which takes one man out of that order. --changed goes further, see own_changed() in own.cpp: a man is gone, or one of each side (package gone), a king stands elsewhere
@@ -52,6 +52,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -88,7 +89,11 @@ ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864
 ENGINE = "ceb780818c0dbd6f743febb787271299c357b672"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
 NETWORK = ("https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024w_05q_i8.nnue", "1f6a05a464265c967d8a522885c7633e4d60310f8077c14f819caca64d7a7e42")   # main's
 NODES, EACH, PLAYERS = 60_000, 200, 3                 # a search's nodes, how many positions stand behind one that it names, engines at once
-ANSWER = 500                                          # nodes to find the best answer to a move made by chance, or the best quiet move
+ANSWER = 500                                          # nodes to find the best answer to a move made by chance
+QUIET, DECIDED, OUT = 300, 200, 4                     # nodes to find a sharp position's best quiet move, the score from which on it is decided, and one of so many such stays. On December 29, 2026
+                                                      # one look behind that move was 3 points of 100 under what small searches of Leela's found, with a mean square of 95 around it. 500 nodes gave
+                                                      # 89, 2,000 gave 64, her own favourite quiet move 165, the best of her four 84 and that of all these moves 49. At 200 and more nine of ten
+                                                      # were decided for her too
 ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
 
 _LIB = None
@@ -105,9 +110,9 @@ def library():
         lib.own_write.restype, lib.own_write.argtypes = n, [p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
         lib.own_rows.restype, lib.own_rows.argtypes = n, [p, p, u, ctypes.c_int, p, p, p, n, p]
         lib.own_roots.restype, lib.own_roots.argtypes = n, [p, p, u, ctypes.c_int, p, n]
-        lib.own_met.restype, lib.own_met.argtypes = n, [p, p, u, p, p, p, n, p]
+        lib.own_met.restype, lib.own_met.argtypes = n, [p, p, u, p, p, p, p, p, n, p]
         lib.own_sharp.restype, lib.own_sharp.argtypes = None, [p]
-        lib.own_calm.restype, lib.own_calm.argtypes, lib.own_behind.restype, lib.own_behind.argtypes = n, [p, p, n, p, n], None, [p, p, p, n, p, p]
+        lib.own_ask.restype, lib.own_ask.argtypes, lib.own_behind.restype, lib.own_behind.argtypes = n, [p, p, u, p, n], None, [p, p, p, n, p, p]
         lib.own_changed.restype, lib.own_changed.argtypes = n, [p, p, u, ctypes.c_int, ctypes.c_int, p, p, p, n, p]
         lib.own_lines.restype, lib.own_lines.argtypes = n, [p, n, p, n]
         lib.feed_pull.restype, lib.feed_pull.argtypes = n, [ctypes.c_char_p, u, u, p, n, p]
@@ -293,13 +298,15 @@ class Player:
         self.ask(f"setoption name Hash value 16\nsetoption name NNUEFile value {network}\nisready", "readyok")
 
     def ask(self, text, last):
-        """The positions that it names before a line that begins with `last`, and that line"""
+        """The positions that it names before a line that begins with `last`, and that line. The last score of a search stays in `said`"""
         self.p.stdin.write(text + "\n")
         self.p.stdin.flush()
         met = []
         for line in self.p.stdout:
             if line.startswith("row "):
                 met.append(line[4:])
+            elif " score " in line:
+                self.said = line
             elif line.startswith(last):
                 return met, line
         raise RuntimeError("the engine has ended")
@@ -307,9 +314,14 @@ class Player:
     def met(self, fen, nodes, each):
         return self.ask(f"setoption name TreeRows value {each}\nposition fen {fen}\ngo nodes {nodes}", "bestmove")[0]
 
-    def answer(self, fen, among=""):
+    def answer(self, fen, nodes=ANSWER, among=""):
         """Its best move, or the best one of some"""
-        return self.ask(f"position fen {fen}\ngo nodes {ANSWER}" + (f" searchmoves {among}" if among else ""), "bestmove")[1].split()[1]
+        return self.ask(f"position fen {fen}\ngo nodes {nodes}" + (f" searchmoves {among}" if among else ""), "bestmove")[1].split()[1]
+
+    def worth(self):
+        """The score of its last search in centipawns, a mate as a very large one"""
+        kind, x = self.said.split(" score ")[1].split()[:2]
+        return int(x) if kind == "cp" else 10000 if int(x) > 0 else -10000
 
 
 class Tree(Own):
@@ -317,8 +329,8 @@ class Tree(Own):
 
     kinds, nodes, each = (3, 3), NODES, EACH
 
-    def answered(self, pool, rows, moves):
-        return np.full(len(rows), -1, np.int16)
+    def sought(self, pool, h, text):
+        """A list with a move for each line of the text, None for one that is left out, or None when all are taken and Leela names the moves"""
 
     def work(self):
         self.program = engine()
@@ -335,8 +347,10 @@ class Tree(Own):
                     if len(wait) > 20000 or i == len(roots):
                         text = "".join(wait).encode()
                         rows, moves, before = np.empty((len(wait), 34), np.uint8), np.empty((len(wait), library().off_most()), np.int16), np.empty(len(wait), np.int16)
-                        n = library().own_met(h, text, len(text), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, len(wait), about.ctypes.data)
-                        self.ready.put((rows[:n], moves[:n], before[:n], self.answered(quick, rows[:n], moves[:n]), h))
+                        best, of = self.sought(quick, h, text), np.empty(len(wait), np.int32)
+                        take = np.array([b is not None for b in best], np.uint8) if best else None
+                        n = library().own_met(h, text, len(text), take.ctypes.data if best else None, rows.ctypes.data, moves.ctypes.data, before.ctypes.data, of.ctypes.data, len(wait), about.ctypes.data)
+                        self.ready.put((rows[:n], moves[:n], before[:n], places(moves[:n], [best[k] for k in of[:n]]) if best and n else np.full(n, -1, np.int16), h))
                         wait, given = [], given + n
                 print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of the wanted kind and new, {about[2]:,} came another way than was said, {time.time() - t0:.0f} s", flush=True)
                 self.ready.put((number, h))
@@ -357,29 +371,33 @@ class Sharp(Tree):
 class Still(Sharp):
     """The same with their best quiet move, which our engine finds in a short search"""
 
-    kinds, nodes, each = (6, 6), 20_000, 60
+    kinds, nodes, each = (6, 6), 20_000, 30
 
-    def answered(self, pool, rows, moves):
-        room = ctypes.create_string_buffer((100 + 5 * moves.shape[1]) * len(rows))
-        size = library().own_calm(rows.ctypes.data, moves.ctypes.data, len(rows), room, len(room))
-        return places(moves, list(pool.map(self.quiet, room.raw[:size].decode().splitlines())))
+    def sought(self, pool, h, text):
+        room = ctypes.create_string_buffer(800 * text.count(b"\n"))
+        size = library().own_ask(h, text, len(text), room, len(room))
+        return list(pool.map(self.quiet, room.raw[:size].decode().splitlines()))
 
     def quiet(self, line):
         fen, _, calm = line.partition(" moves ")
-        return self.player().answer(fen, calm) if " " in calm else calm or "0000"
+        if not calm:
+            return None
+        p = self.player()
+        move = p.answer(fen, QUIET, calm)
+        return move if abs(p.worth()) < DECIDED or zlib.crc32(fen.encode()) % OUT == 0 else None
 
 
 def without_captures(judge, rows, moves, found):
-    """For sharp positions: won less lost and drawn after the quiet move that our engine has found, for the side that makes it, the move's place and no shares. One without a quiet move keeps its own value
-    and the first move of its list, which takes something, so that the feeder leaves it out"""
+    """For sharp positions: won less lost and drawn after the quiet move that our engine has found, for the side that makes it, the move's place and no shares"""
     import torch
+    if (found < 0).any():
+        raise RuntimeError("a row without its quiet move")
     behind, known = np.empty((len(rows), 34), np.uint8), np.empty(len(rows), np.float32)
     library().own_behind(rows.ctypes.data, moves.ctypes.data, found.ctypes.data, len(rows), behind.ctypes.data, known.ctypes.data)
     q, d, _ = judge(torch.from_numpy(behind).cuda())
     known = torch.from_numpy(known).cuda()
-    over = known.abs() < 5
-    return (torch.where(over, known, torch.where(known > 0, -q.float(), q.float())), torch.where(over, (known == 0).float(), d.float()),
-            torch.from_numpy(found).cuda().long().clamp(min=0), torch.zeros(moves.shape, dtype=torch.uint8, device="cuda"))
+    over = known < 5   # a mate or a stalemate
+    return torch.where(over, known, -q.float()), torch.where(over, (known == 0).float(), d.float()), torch.from_numpy(found).cuda().long(), torch.zeros(moves.shape, dtype=torch.uint8, device="cuda")
 
 
 def finished(rows, moves, q, best, answer):
@@ -411,7 +429,7 @@ def told(name, number, parts):
                  "3": "quiet, one of so many that a search of Luminex asked its network about",
                  **({"4": "quiet, a position of the game after a change by chance: " + CHANGES[name]} if name in CHANGES else {}),
                  **({"5": "sharp, one of so many that a search of Luminex asked its network about: no check, and something to win by one capture or promotion"} if name.startswith("sharp") else {}),
-                 **({"6": f"the same kind of sharp position with what it is worth without the capture: found and best are the quiet move that Luminex liked most in a search of {ANSWER} nodes, the value is the teacher's of the position behind it, for the side that makes the move. No shares"}
+                 **({"6": f"the same kind of sharp position with what it is worth without the capture: found and best are the quiet move that Luminex liked most in a search of {QUIET} nodes, the value is the teacher's of the position behind it, for the side that makes the move. No shares. Of those with a score of {DECIDED} and more there one in {OUT}"}
                     if name.startswith("still") else {})},
         "source": "the number of a test of ours, its games are at https://bench.luminexchess.com/api/pgns/NUMBER/. number: the game's place in this part of them, for rows of kind 3 that of the position",
         "package": name, "part": f"{number % 1000 + 1} of {parts} of test {number // 1000}", "made": time.strftime("%Y-%m-%d", time.gmtime())})

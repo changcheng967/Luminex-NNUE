@@ -294,12 +294,26 @@ void change(Own& o, Rows& out, const Board& b, int how)
         }
 }
 
-// A position that a search has met, and the way there from its root if that is known
+// A position that a search has met, the line that told of it, and the way there from its root if that is known
 struct Met {
     Board b;
+    std::int32_t line = 0;
     std::vector<luxpack::Way> way;
     bool known = false;
 };
+
+// The position of such a line. Its FEN may name the square behind a pawn where nobody can take it
+Board read_met(const std::string& line)
+{
+    Board b = read_fen(line.substr(0, line.find(" moves")));
+    if (b.step) {
+        const Game g = game_of(b);
+        const u64 pawn = b.white ? b.step >> 8 : b.step << 8, beside = ((pawn & ~FILE_A) >> 1 | (pawn & ~FILE_H) << 1) & g.us;
+        b.step = beside ? passant(b.planes, g.us, g.them, b.step, pawn, beside) : 0;
+        b.key = key_of(b);
+    }
+    return b;
+}
 
 // Reads a way as our engine writes it, and whether it leads from the root to this very position. The move of a child that was only looked at stands for another one, so some do not
 bool way_to(const Board& root, const std::string& words, const Board& b, std::vector<luxpack::Way>& way)
@@ -340,7 +354,7 @@ bool way_to(const Board& root, const std::string& words, const Board& b, std::ve
 }
 
 // The rows of one search. In a luxpack file they are one family: the ways in their order, so that what two of them have in common is told once. A position whose way is not known stands alone
-void give_search(Own& o, Rows& out, const Board& root, std::vector<Met>& met)
+void give_search(Own& o, Rows& out, const Board& root, std::vector<Met>& met, std::int32_t* of)
 {
     const auto before = [](const luxpack::Way& a, const luxpack::Way& b) { return std::tie(a.from, a.to, a.kind) < std::tie(b.from, b.to, b.kind); };
     const auto alike = [](const luxpack::Way& a, const luxpack::Way& b) { return a.from == b.from && a.to == b.to && a.kind == b.kind; };
@@ -350,8 +364,10 @@ void give_search(Own& o, Rows& out, const Board& root, std::vector<Met>& met)
     std::vector<const Met*> given;
     size_t at = 0;
     for (; at < met.size() && met[at].known; ++at)
-        if (give(o, out, met[at].b, kinds_of(met[at].b) | MET))
+        if (give(o, out, met[at].b, kinds_of(met[at].b) | MET)) {
+            of[out.n - 1] = met[at].line;
             given.push_back(&met[at]);
+        }
     if (o.tale && !given.empty()) {
         o.tale->begin(root, o.roots - 1);
         luxpack::Pack& k = o.tale->pack;
@@ -384,9 +400,12 @@ void give_search(Own& o, Rows& out, const Board& root, std::vector<Met>& met)
         o.tale->given = true;
     }
     for (; at < met.size(); ++at)
-        if (give(o, out, met[at].b, kinds_of(met[at].b) | MET) && o.tale) {
-            o.tale->begin(met[at].b, std::max<i64>(0, o.roots - 1));
-            o.tale->row();
+        if (give(o, out, met[at].b, kinds_of(met[at].b) | MET)) {
+            of[out.n - 1] = met[at].line;
+            if (o.tale) {
+                o.tale->begin(met[at].b, std::max<i64>(0, o.roots - 1));
+                o.tale->row();
+            }
         }
 }
 
@@ -598,9 +617,10 @@ i64 own_roots(void* h, const char* text, u64 bytes, int skip, char* fens, i64 ro
 
 // Rows out of lines that our engine's searches have written: "root FEN" where one begins, then "FEN moves e2e4 0000 ..." for a position that it has met, with the way there. about: positions, those that
 // are none, and those whose way led somewhere else. Gives the number of rows
+// take: a byte for each line, nought for one that is left out, or null. of: the line of each row
 void own_sharp(void* h) { static_cast<Own*>(h)->sharp = true; }
 
-i64 own_met(void* h, const char* text, u64 bytes, u8* row, std::int16_t* move, std::int16_t* before, i64 room, i64* about)
+i64 own_met(void* h, const char* text, u64 bytes, const u8* take, u8* row, std::int16_t* move, std::int16_t* before, std::int32_t* of, i64 room, i64* about)
 {
     Own& o = *static_cast<Own*>(h);
     Rows out{row, move, before, 0, room};
@@ -608,13 +628,15 @@ i64 own_met(void* h, const char* text, u64 bytes, u8* row, std::int16_t* move, s
     bool rooted = false;
     std::vector<Met> met;
     const auto over = [&] {
-        give_search(o, out, root, met);
+        give_search(o, out, root, met, of);
         met.clear();
     };
+    std::int32_t at = -1;
     for (const char *p = text, *const end = text + bytes; p < end;) {
         const char* const e = std::find(p, end, '\n');
         std::string line(p, e);
         p = e + (e < end);
+        ++at;
         const bool begins = !line.compare(0, 5, "root ");
         if (begins) {
             over();
@@ -624,25 +646,20 @@ i64 own_met(void* h, const char* text, u64 bytes, u8* row, std::int16_t* move, s
         }
         const size_t way = line.find(" moves");
         Met m;
+        m.line = at;
         try {
-            m.b = read_fen(line.substr(0, way));
+            m.b = read_met(line);
         } catch (const std::exception&) {
             about[1] += !begins;
             rooted &= !begins;
             continue;
         }
-        Board& b = m.b;
-        if (b.step) {   // a FEN may name the square behind a pawn where nobody can take it
-            const Game g = game_of(b);
-            const u64 pawn = b.white ? b.step >> 8 : b.step << 8, beside = ((pawn & ~FILE_A) >> 1 | (pawn & ~FILE_H) << 1) & g.us;
-            b.step = beside ? passant(b.planes, g.us, g.them, b.step, pawn, beside) : 0;
-            b.key = key_of(b);
-        }
+        const Board& b = m.b;
         if (begins) {
             root = b;
             rooted = true;
             ++o.roots;
-        } else if (wanted(b, o.sharp)) {
+        } else if ((!take || take[at]) && wanted(b, o.sharp)) {
             m.known = rooted && way != std::string::npos && way_to(root, line.substr(way + 6), b, m.way);
             about[2] += rooted && !m.known;
             met.push_back(std::move(m));
@@ -705,26 +722,39 @@ i64 own_write(void* h, const char* path, const char* text, int kept, int beside)
 
 int own_kinds(const char* fen) { return kinds_of(read_fen(fen)); }
 
-// Rows as lines for an engine, each a FEN, "moves" and its quiet moves, those that take nothing and promote no pawn. Gives the bytes written
-i64 own_calm(const u8* row, const std::int16_t* move, i64 n, char* out, i64 room)
+// For each line of a text as own_met() reads it the position and " moves" with its quiet moves, those that take nothing and promote no pawn, if it is of the wanted kind and has some, else an empty line.
+// Gives the bytes written
+i64 own_ask(void* h, const char* text, u64 bytes, char* out, i64 room)
 {
+    const Own& o = *static_cast<Own*>(h);
     i64 k = 0;
-    for (; n > 0; --n, row += 34, move += MOST) {
-        const Board b = board_at(row);
-        const u64 pawns = b.all & ~(b.planes[0] | b.planes[1] | b.planes[2]);
-        std::string s = fen_of(b) + " moves";
-        for (int j = 0; j < MOST && move[j] >= 0; ++j) {
-            const int kind = move[j] >> 12, from = move[j] & 63;
-            int to = move[j] >> 6 & 63;
-            if (kind == CASTLING)
-                to = to > from ? from + 2 : from - 2;
-            else if (kind || b.all >> to & 1 || (pawns >> from & 1 && (to < 8 || to > 55)))
-                continue;
-            s += {' ', char('a' + (from & 7)), char('1' + (from >> 3)), char('a' + (to & 7)), char('1' + (to >> 3))};
+    for (const char *p = text, *const end = text + bytes; p < end;) {
+        const char* const e = std::find(p, end, '\n');
+        const std::string line(p, e);
+        p = e + (e < end);
+        std::string s, calm;
+        try {
+            if (line.compare(0, 5, "root ")) {
+                const Board b = read_met(line);
+                if (wanted(b, o.sharp)) {
+                    legal_moves(b, [&](const Game& g, int how) {
+                        const int code = code_of(g), from = code & 63, kind = how | code >> 12;
+                        int to = code >> 6 & 63;
+                        if (kind == CASTLING)
+                            to = to > from ? from + 2 : from - 2;
+                        else if (kind || b.all >> to & 1)
+                            return;
+                        calm += {' ', char('a' + (from & 7)), char('1' + (from >> 3)), char('a' + (to & 7)), char('1' + (to >> 3))};
+                    });
+                    if (!calm.empty())
+                        s = fen_of(b) + " moves" + calm;
+                }
+            }
+        } catch (const std::exception&) {
         }
         s += '\n';
         if (k + i64(s.size()) > room)
-            break;
+            return -1;
         std::memcpy(out + k, s.data(), s.size());
         k += i64(s.size());
     }

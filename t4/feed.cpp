@@ -234,6 +234,7 @@ struct Reader {   // what a thread needs to read chunks
     u64 dice = 1;            // of the one that shuffles
     unsigned split = 0;      // positions of fewer men go into the second block
     bool answers = false;    // or the positions behind the best answers to those read, see answer()
+    const std::int16_t* label = nullptr;   // centipawns by a luxpack file's value step
     bool ordered = false;    // for the checks: as they come, not shuffled
     int loud = 0;            // 1: only the positions in which the side to move can win something at once, whatever Leela plays there, 2: those of them where her move takes nothing. 0: all in which it does not
     bool calm = false;       // positions whose move gives check stay out as well. They are one in ten and make a quarter of the gradient's noise
@@ -623,17 +624,23 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
     return true;
 }
 
+// Centipawns by the step of a luxpack file's value. lift: what an even position's value gets on top, from -1 to 1, a decided one less and a won or lost one nothing
+using Labels = std::array<std::int16_t, 1024>;
+Labels labels(double lift)
+{
+    Labels t{};
+    for (int a = 0; a < 1024; ++a) {
+        const double said = luxpack::value_of(a), q = said + lift * (1 - said * said);
+        t[size_t(a)] = std::int16_t(std::clamp(std::lround(660.6 * q / (1 - 0.9751875 * std::pow(q, 10))), -30000L, 30000L));
+    }
+    return t;
+}
+
 // The same for a block of a luxpack file. A row's place in its game says nothing here. With `answers` come the positions behind the best moves that a search has found, as in answer()
 template <bool Every> static bool read_lux(Reader& R, const u8* p, u32 n)
 {
-    static const std::array<std::int16_t, 1024> label = [] {   // centipawns by the value's step
-        std::array<std::int16_t, 1024> t{};
-        for (int a = 0; a < 1024; ++a) {
-            const double q = luxpack::value_of(a);
-            t[size_t(a)] = std::int16_t(std::clamp(std::lround(660.6 * q / (1 - 0.9751875 * std::pow(q, 10))), -30000L, 30000L));
-        }
-        return t;
-    }();
+    static const Labels plain = labels(0);
+    const std::int16_t* const label = R.label ? R.label : plain.data();
     Snap* out = R.snap;
     const auto put = [&](v4 planes, u64 all, bool black, int score, bool takes, bool answered) {
         Game g{};
@@ -1077,6 +1084,7 @@ struct Source {
     const Chances* odds = nullptr;
     unsigned split = 0;
     int loud = 0;
+    Labels label{};
     Traffic traffic;
     // counts
     u64 raw = 0, read = 0, kept = 0, chunks = 0, readings = 0, broken = 0;
@@ -1098,10 +1106,10 @@ struct Outlet {   // one kind of record that the trainer asks for
     double net = 0, dec = 0;   // seconds that fill() waited for the connections and for the decoders
 };
 
-constexpr int SOURCES = 4, OUTLETS = 6;
+constexpr int SOURCES = 5, OUTLETS = 7;
 
 struct Settings {
-    double window, start, rate, apart, split, loud;
+    double window, start, rate, apart, split, loud, lift;
 };
 
 // A line about a file, its fields between tabs: the source's number, name, address, bytes, bytes that may be read, sum. Gives the source
@@ -1134,7 +1142,7 @@ public:
 
     void open(const char* files, const Settings* set, const Chances& odds, u64 seed, int decoders, int connections, u64 stretch, const std::string& folder)
     {
-        static const char* const NAMES[SOURCES] = {"games", "searched", "random", "extra"};
+        static const char* const NAMES[SOURCES] = {"games", "searched", "random", "extra", "sharp"};
         odds_ = odds;
         plain_.chance[0] = ~0u;   // everything that is quiet stays, with the weight 1
         const float one = 1;
@@ -1165,6 +1173,7 @@ public:
             s.rate = set[k].rate;
             s.split = unsigned(set[k].split);
             s.loud = int(set[k].loud);
+            s.label = labels(set[k].lift);
             s.odds = k == 0 ? &odds_ : &plain_;
             u64 slots = s.files.empty() ? 0 : std::max<u64>(u64(set[k].window / (1 << 20)), 8);
             const u64 most = total / 1000000 + 2 * s.files.size() + 8;
@@ -1176,7 +1185,7 @@ public:
             bytes += slots * ROOM;
         }
         window_open(folder, bytes);
-        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}};
+        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}, {4, 0}};
         for (int k = 0; k < OUTLETS; ++k) {
             outlet[k].source = &source[FROM[k][0]];
             outlet[k].side = FROM[k][1];
@@ -1523,6 +1532,7 @@ private:
             R->split = s.split;
             R->loud = s.loud < 3 ? s.loud : 0;
             R->calm = s.loud == 3;
+            R->label = s.label.data();
             R->raw = R->marked = R->kept = 0;
             for (int j = 0; j < 2; ++j) {
                 R->into[j] = got[j].get();
