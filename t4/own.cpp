@@ -132,14 +132,17 @@ struct Own {
     u32 chance[6];   // of 2 to the 32: that a rare kind is chosen, the middle, any other, then that it gives a row with a quiet move made, and that it gives one itself. The last one
                      // comes on top for 12 men and fewer: games are full of such positions, our searches ask less about them, and an error costs least there
     i64 games = 0, broken = 0, positions = 0, roots = 0;
+    bool sharp = false;   // own_met() gives the positions where something can be won by one capture, and not the calm ones
     unsigned turn = 0, turns = 0;   // where several passes go over the same games, which of them this is and how many there are: each makes other moves by chance
 };
 
-FN bool calm(const Board& b)   // no check, and nothing to win by one capture
+FN bool wanted(const Board& b, bool sharp)   // no check, and something to win by one capture, or nothing
 {
     const Game g = game_of(b);
-    return !hit(b.all, b.planes[0], b.planes[1], b.planes[2], b.planes[3], b.white) && !(b.white ? pending<true>(g) : pending<false>(g));
+    return !hit(b.all, b.planes[0], b.planes[1], b.planes[2], b.planes[3], b.white) && (b.white ? pending<true>(g) : pending<false>(g)) == sharp;
 }
+
+FN bool calm(const Board& b) { return wanted(b, false); }
 
 // Writes a row, and its legal moves in the order in which a luxpack file counts them. False when it gives none
 bool give(Own& o, Rows& out, const Board& b, int kind, unsigned from = FIRST)
@@ -576,6 +579,8 @@ i64 own_roots(void* h, const char* text, u64 bytes, int skip, char* fens, i64 ro
 
 // Rows out of lines that our engine's searches have written: "root FEN" where one begins, then "FEN moves e2e4 0000 ..." for a position that it has met, with the way there. about: positions, those that
 // are none, and those whose way led somewhere else. Gives the number of rows
+void own_sharp(void* h) { static_cast<Own*>(h)->sharp = true; }
+
 i64 own_met(void* h, const char* text, u64 bytes, u8* row, std::int16_t* move, std::int16_t* before, i64 room, i64* about)
 {
     Own& o = *static_cast<Own*>(h);
@@ -618,7 +623,7 @@ i64 own_met(void* h, const char* text, u64 bytes, u8* row, std::int16_t* move, s
             root = b;
             rooted = true;
             ++o.roots;
-        } else if (calm(b)) {
+        } else if (wanted(b, o.sharp)) {
             m.known = rooted && way != std::string::npos && way_to(root, line.substr(way + 6), b, m.way);
             about[2] += rooted && !m.known;
             met.push_back(std::move(m));

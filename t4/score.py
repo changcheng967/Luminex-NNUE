@@ -101,6 +101,7 @@ def library():
         lib.own_rows.restype, lib.own_rows.argtypes = n, [p, p, u, ctypes.c_int, p, p, p, n, p]
         lib.own_roots.restype, lib.own_roots.argtypes = n, [p, p, u, ctypes.c_int, p, n]
         lib.own_met.restype, lib.own_met.argtypes = n, [p, p, u, p, p, p, n, p]
+        lib.own_sharp.restype, lib.own_sharp.argtypes = None, [p]
         lib.own_changed.restype, lib.own_changed.argtypes = n, [p, p, u, ctypes.c_int, ctypes.c_int, p, p, p, n, p]
         lib.own_lines.restype, lib.own_lines.argtypes = n, [p, n, p, n]
         lib.feed_pull.restype, lib.feed_pull.argtypes = n, [ctypes.c_char_p, u, u, p, n, p]
@@ -332,6 +333,17 @@ class Tree(Own):
         self.ready.put(None)
 
 
+class Sharp(Tree):
+    """Those of them where something can be won by one capture. No network learns from such rows, but every network is asked about them"""
+
+    kinds = 5, 5
+
+    def open(self, number, chances):
+        h = super().open(number, chances)
+        library().own_sharp(h)
+        return h
+
+
 def finished(rows, moves, q, best, answer):
     """The rows, on the card, with Leela's value and move in the words of the format. answer: the move's place where our engine has looked for it, else -1"""
     import torch
@@ -359,7 +371,8 @@ def told(name, number, parts):
         "licence": "ODbL 1.0, as the teacher's network and data",
         "rows": {"1": "a position of the game, quiet: no check, and nothing to win by one capture or promotion", "2": "quiet, behind one quiet move made by chance off the game",
                  "3": "quiet, one of so many that a search of Luminex asked its network about",
-                 **({"4": "quiet, a position of the game after a change by chance: " + CHANGES[name]} if name in CHANGES else {})},
+                 **({"4": "quiet, a position of the game after a change by chance: " + CHANGES[name]} if name in CHANGES else {}),
+                 **({"5": "sharp, one of so many that a search of Luminex asked its network about: no check, and something to win by one capture or promotion"} if name.startswith("sharp") else {})},
         "source": "the number of a test of ours, its games are at https://bench.luminexchess.com/api/pgns/NUMBER/. number: the game's place in this part of them, for rows of kind 3 that of the position",
         "package": name, "part": f"{number % 1000 + 1} of {parts} of test {number // 1000}", "made": time.strftime("%Y-%m-%d", time.gmtime())})
 
@@ -396,6 +409,7 @@ def main():
     a.add_argument("--own", action="store_true")
     a.add_argument("--step", action="store_true")
     a.add_argument("--tree", action="store_true")
+    a.add_argument("--sharp", action="store_true")
     a.add_argument("--changed", action="store_true")
     a.add_argument("--card", type=int, nargs=2, default=(0, 1))
     a.add_argument("--held", action="store_true")
@@ -404,10 +418,10 @@ def main():
     a.add_argument("--parts", type=int)
     a = a.parse_args()
     until, job = store.began() + 60 * a.minutes, int(os.environ.get("CI_JOB_ID", 0))
-    ours = a.own or a.step or a.tree or a.changed
+    ours = a.own or a.step or a.tree or a.sharp or a.changed
     if ours:   # what the last unit needs lies behind the time at which the others stop
         until += 60 * 8
-    source = (Changed(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, CHANGE, a.parts) if a.changed else Tree(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree else Own(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, STEPS) if a.step else
+    source = (Changed(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, CHANGE, a.parts) if a.changed else (Sharp if a.sharp else Tree)(a.name, job, a.card, HELD if a.held else ROOTS, UNIT) if a.tree or a.sharp else Own(a.name, job, a.card, HELD if a.held else ROOTS, 3 * UNIT, STEPS) if a.step else
               Own(a.name, job, a.card, HELD if a.held else TESTS) if a.own else Games(job))
     if ours and not source.units:
         return
