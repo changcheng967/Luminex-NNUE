@@ -190,8 +190,12 @@ def in_file(net, name):
     """(one of the tables or the bias as the file holds it, how many of its weights were clipped for that)"""
     t, (kind, per_one, top, even) = getattr(net, name), FORMS[name]
     if getattr(net, "bytes", None):
-        kind, per_one, top, even = torch.int32 if name == "bias" else torch.int8, net.bytes[0], 2 ** 31 - 1 if name == "bias" else 127, False
-        return whole(t, per_one, top, kind, even) if t.is_floating_point() else (t.cpu().to(kind), 0)   # whole numbers are such steps already
+        one = net.bytes[0]
+        if name == "bias":
+            return whole(t, one, 2 ** 31 - 1, torch.int32, False)
+        if t.dtype == torch.int32:   # the trainer's own weights, as its forward pass reads them, the board's by way of steps of 1/2048
+            t = ((t + 32768 >> 16) * one + 1024 >> 11 if name == "board" else t.long() * one + (1 << 26) >> 27).float() / one
+        return whole(t, one, 127, torch.int8, False)
     times = per_one if t.is_floating_point() else 1 if t.dtype == kind else STEPS.get((name, t.dtype))
     if times is None:
         raise ValueError(f"{name} is {t.dtype}")

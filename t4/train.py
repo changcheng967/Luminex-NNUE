@@ -417,9 +417,8 @@ class Job:
             print(text, flush=True)
             self.note("heldout.txt", text)
             return trained, trained
-        whole = network(self.net, *S.tables(read=True), S.tail.state())
-        if S.bytes:
-            whole.bytes = tuple(round(x) for x in (S.bytes["one"], *(top * S.bytes["one"] for top in S.bytes["tops"])))
+        whole = network(self.net, *S.tables(), S.tail.state())
+        whole.bytes = S.in_steps()
         clipped = files.write(path, whole)
         E = Reference(files.read(path), rows=S.rows, plain=self.run.get("plain", False))
         for tag, rec in self.sets.items():

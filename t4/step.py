@@ -15,7 +15,8 @@ gates, as net.gated() makes one, and one with regions of the king's places, as n
 
 bytes={"one": 64, "tops": [2, 2], "margin": 0.25, "push": 4, "over": 20000} is for an engine that keeps its lanes in bytes with so many steps to 1.0, see BYTES in board.h. tops: the upper ends
 of the windows of the board's sums and of the relation table's. A network that has never known them has many a sum outside. So the windows reach from -16 to 16 in the beginning, get to their places
-after so many steps, and in between each end moves by the same factor in every step"""
+after so many steps, and in between each end moves by the same factor in every step. A run with engine=True has them at their places from the start and pushes nothing"""
+import copy
 import math
 import os
 
@@ -60,7 +61,7 @@ class Step:
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
         self.N, self.dev, self.timer, self.engine, self.seam = positions, dev, Timer(), engine, seam
-        self.timer.on, self.bytes, self.at_last = False, bytes, False
+        self.timer.on, self.bytes, self.at_last = False, bytes, engine
         joined = bool(getattr(net, "regions", None))
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None)
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
@@ -76,7 +77,7 @@ class Step:
         self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind, self.open = 0, True, False, None
         if bytes:
-            self.board.push, self.board.margin = bytes["push"], bytes["margin"]
+            self.board.push, self.board.margin = (0.0, -math.inf) if engine else (bytes["push"], bytes["margin"])
             if any(top * bytes["one"] % 1 for top in bytes["tops"]):
                 raise ValueError(f"a window has to end at a whole step: {bytes}")
         self.load_net(net)
@@ -85,6 +86,8 @@ class Step:
     def load_net(self, net):
         """The tables from a network file's whole numbers (or fp32 ones, or the trainer's own), moments at zero"""
         if self.engine:
+            net = copy.copy(net)
+            net.bytes = self.in_steps()
             net = rounded(net)
         w = fine(net.board.to(self.dev), 65536).view(BLOCKS * ROWS, LANES)
         most = int(127 * 2 ** 27 / self.bytes["one"]) if self.bytes else 0
@@ -103,14 +106,14 @@ class Step:
             getattr(self.quick, k).copy_(known[k])
         self.quick_new = bool(self.quick) and not known   # the first forward pass finds where it begins
 
-    def tables(self, read=False):
-        """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [121724, 256]. read: with bytes as the forward pass reads them, in the engine's own steps"""
+    def tables(self):
+        """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [121724, 256]"""
         self.settle()
-        board, rel = both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo))
-        if read and self.bytes:   # the board's weights are rounded to 1/2048 first, as they lie on the card
-            one = self.bytes["one"]
-            board, rel = (board + 32768 >> 16) * one + 1024 >> 11, (rel.long() * one + (1 << 26) >> 27).clamp(-127, 127).int()
-        return board, rel
+        return both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo))
+
+    def in_steps(self):
+        """With bytes: what a network's file says of them, see net.py. None without"""
+        return self.bytes and tuple(round(x) for x in (self.bytes["one"], *(top * self.bytes["one"] for top in self.bytes["tops"])))
 
     def settle(self):
         """Every row of the board table as if it had been moved in each step. Before anybody reads the whole table"""
@@ -253,10 +256,10 @@ class Step:
 
     def beyond(self, rec):
         """With bytes: how many lanes of a view have a sum of board rows outside its last window, and how many one of relation rows"""
-        x, margin = rec[:self.N], self.board.margin
+        x, kept = rec[:self.N], (self.at_last, self.board.margin)
         self.at_last, self.board.margin = True, 0.0
         o = self.forward(x, torch.ones(x.shape[0], device=self.dev))[1]
-        self.at_last, self.board.margin = False, margin
+        self.at_last, self.board.margin = kept
         c = self.board.roots()[o.view_slot.long()]
         many = lambda *marks: sum(int((c == k).sum()) for k in marks) / len(c)   # noqa: E731
         return many(1, 2, 251, 252), many(3, 4, 253, 254)
