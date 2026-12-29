@@ -1,0 +1,44 @@
+{
+  "like": "Q4",
+  "name": "Q16",
+  "what": "V16 fitted to the engine's whole numbers on its own mix",
+  "start": {
+    "run": "V16"
+  },
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0478,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0197,
+      "weight": 0.0075,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.0225,
+      "weight": 0.0075,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

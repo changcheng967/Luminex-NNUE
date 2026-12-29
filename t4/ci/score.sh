@@ -2,7 +2,7 @@
 # score.sh KIND [K OF]: one job of Leela's scoring on card K of so many. KIND: step for positions one quiet move off our own games, tree for those that our own searches have met, own for positions of
 # the games themselves. When none is left, positions one quiet move off hers. It ends with the month's extra cards
 set -uo pipefail
-[ "$(date -u +%Y%m%d%H)" -lt 2026123120 ] || exit 3
+[ -n "${STAYS:-}" ] || [ "$(date -u +%Y%m%d%H)" -lt 2026123120 ] || exit 3   # STAYS: card.sh asks, which looks at the date and at the lists itself
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -o Acquire::Retries=3 install -y -qq g++ libcurl4-openssl-dev libzstd-dev ca-certificates > /dev/null || exit 1
 minutes() { echo $((($(date +%s) - $(date -d "$CI_JOB_STARTED_AT" +%s)) / 60)); }   # of this job so far
@@ -12,7 +12,7 @@ case "$1 ${2:-0}" in   # three cards first take runs of branch t4-v9: the fourth
     "step 1") list=lessons_b ;;
     *) list="" ;;
 esac
-if [ -n "$list" ]; then
+if [ -n "$list" ] && [ -z "${STAYS:-}" ]; then
     code=0
     while [ $code = 0 ]; do bash t4/ci/newest.sh t4-v9 t4/ci/train.sh $list; code=$?; done
     # 3: none is left. Else this job's time is over, or a run has failed, and then the card has better things to do than to try it again

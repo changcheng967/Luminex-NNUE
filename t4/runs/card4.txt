@@ -1,0 +1,2 @@
+# card 4, see ci/card.sh: the full run at twice the rate. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
+W7

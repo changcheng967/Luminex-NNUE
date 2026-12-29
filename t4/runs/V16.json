@@ -1,0 +1,45 @@
+{
+  "like": "V4",
+  "name": "V16",
+  "what": "W6's state of the night to December 29, a million and more steps at four times the full run's rate behind it, cooled for 800,000 steps as V4 was. A quarter of the positions from inside a search are our own engine's in place of a ninth",
+  "start": {
+    "run": "W6",
+    "now": true
+  },
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0478,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0197,
+      "weight": 0.0075,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.0225,
+      "weight": 0.0075,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

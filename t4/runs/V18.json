@@ -1,0 +1,9 @@
+{
+  "like": "V16",
+  "name": "V18",
+  "what": "The same from W7's state at the same hour, which learned at twice the rate. The two say which of them the long run of January takes",
+  "start": {
+    "run": "W7",
+    "now": true
+  }
+}
