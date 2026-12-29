@@ -1,4 +1,5 @@
 # more of them on the first card, and the control
 S25
 X30
+S30
 S15
