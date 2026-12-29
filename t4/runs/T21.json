@@ -1,0 +1,37 @@
+{
+  "like": "X0",
+  "name": "T21",
+  "what": "One of sixteen runs that ask six questions of a loss whose curves keep the values' spread, see curve.py. On in this one: an error that is too low for the side to move counts twice, three times the weight on positions from inside a search",
+  "curve": true,
+  "uneven": -0.5,
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.1,
+      "weight": 0.06,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.045,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

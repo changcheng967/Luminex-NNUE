@@ -1,0 +1,9 @@
+{
+  "like": "X0",
+  "name": "T16",
+  "what": "One of sixteen runs that ask six questions of a loss whose curves keep the values' spread, see curve.py. On in this one: the square of the error in place of the cube, an error that is too low for the side to move counts twice, twice the rate",
+  "curve": true,
+  "power": 2,
+  "uneven": -0.5,
+  "lr": 0.00088
+}

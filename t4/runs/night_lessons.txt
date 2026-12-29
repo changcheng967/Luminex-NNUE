@@ -1,0 +1,9 @@
+# what the first card's older row takes before its long run: the rest of the sixteen
+T12
+T13
+T14
+T15
+T17
+T19
+T21
+T23

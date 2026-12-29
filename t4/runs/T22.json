@@ -1,0 +1,17 @@
+{
+  "like": "X0",
+  "name": "T22",
+  "what": "One of sixteen runs that ask six questions of a loss whose curves keep the values' spread, see curve.py. On in this one: the square of the error in place of the cube, weights by the number of men, by how often a search asks and what an error costs",
+  "curve": true,
+  "power": 2,
+  "men": [
+    0.2,
+    1.0,
+    1.1,
+    1.3,
+    1.6,
+    1.95,
+    1.55,
+    0.25
+  ]
+}

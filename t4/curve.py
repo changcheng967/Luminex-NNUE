@@ -18,12 +18,15 @@ ENOUGH = 2000                         # so many positions make a knot good. Beyo
 LEAST = 0.2                           # of the logistic function's slope, that a curve always has
 
 
-def count(values, batches):
-    """How often, by weight, a score stands at a knot of a readout [8, KNOTS, PARTS], and the number of positions there [8, KNOTS]. A value between two knots counts for both, by how near it is"""
+def count(values, batches, decided=None):
+    """How often, by weight, a score stands at a knot of a readout [8, KNOTS, PARTS], and the number of positions there [8, KNOTS]. A value between two knots counts for both, by how near it is. decided is
+    the run's, see DECIDED in tail.h"""
     many = sizes = None
     for rec, weight in batches:
         v, (label, kind) = values(rec), heldout.labels(rec)
         y, weight = torch.sigmoid(label / heldout.SCALE), weight.double() * (kind == 0)   # quiet positions alone, as in step.shares()
+        if decided:
+            weight = torch.where((torch.minimum(v.abs(), label.abs()) >= decided[0]) & (v * label > 0), weight * decided[1], weight)
         if many is None:
             many, sizes = torch.zeros(8 * KNOTS * PARTS, dtype=torch.float64, device=v.device), torch.zeros(8 * KNOTS, dtype=torch.float64, device=v.device)
         at = (v / STEP + (KNOTS - 1) / 2).clamp(0, KNOTS - 1.001)
@@ -35,23 +38,27 @@ def count(values, batches):
     return many.view(8, KNOTS, PARTS), sizes.view(8, KNOTS)
 
 
-def centre(many, power):
-    """The score that a loss of this power asks for where the scores in many [..., PARTS] are mixed"""
+def pull(off, power, uneven):
+    """What an error does to a value, see POWER and UNEVEN in tail.h"""
+    return off.sign() * off.abs() ** (power - 1) * torch.where(off > 0, 1 + uneven, 1.0)
+
+
+def centre(many, power, uneven=0.0):
+    """The score that such a loss asks for where the scores in many [..., PARTS] are mixed"""
     y = (torch.arange(PARTS, dtype=torch.float64, device=many.device) + 0.5) / PARTS
     low, high = torch.zeros_like(many[..., 0]), torch.ones_like(many[..., 0])
     for _ in range(40):
         mid = (low + high) / 2
-        off = mid[..., None] - y
-        much = (many * off.sign() * off.abs() ** (power - 1)).sum(-1) > 0
+        much = (many * pull(mid[..., None] - y, power, uneven)).sum(-1) > 0
         low, high = torch.where(much, low, mid), torch.where(much, mid, high)
     return (low + high) / 2
 
 
-def read(counted, power):
+def read(counted, power, uneven=0.0):
     many, sizes = counted
     dev = many.device
     plain = ((torch.arange(KNOTS, dtype=torch.float64, device=dev) - (KNOTS - 1) / 2) * STEP / heldout.SCALE).expand(8, KNOTS)
-    knots, x = torch.logit(centre(many, power), 1e-4), torch.arange(KNOTS, device=dev)
+    knots, x = torch.logit(centre(many, power, uneven), 1e-4), torch.arange(KNOTS, device=dev)
     for b in range(7, -1, -1):
         good = (sizes[b] >= ENOUGH).nonzero()[:, 0]
         if len(good) < 8 and b < 7:
@@ -66,18 +73,18 @@ def read(counted, power):
     knots = torch.cat((first[:, None], first[:, None] + rise.cumsum(1)), 1)
     y = (torch.arange(PARTS, dtype=torch.float64, device=dev) + 0.5) / PARTS
 
-    def size(at, power):   # the mean square of the gradient that a value gets
+    def size(at, power, uneven=0.0):   # the mean square of the gradient that a value gets
         s = torch.sigmoid(at)
         slope = torch.gradient(at, dim=1)[0] / STEP * s * (1 - s)
-        return float((many * (power * (s[..., None] - y).abs() ** (power - 1) * slope[..., None]).square()).sum())
+        return float((many * (power * pull(s[..., None] - y, power, uneven) * slope[..., None]).square()).sum())
 
-    return dict(power=power, knots=knots.tolist(), pull=(size(plain, 3) / size(knots, power)) ** 0.5)
+    return dict(power=power, uneven=uneven, knots=knots.tolist(), pull=(size(plain, 3) / size(knots, power, uneven)) ** 0.5)
 
 
 def text(kept):
     """What the loss makes of some values, as the centipawns for which the logistic function has the same score"""
     at = (-800, -400, -200, -100, -50, 0, 50, 100, 200, 400, 800)
-    lines = [f"the loss of the power {kept['power']} reads values by curves, its pull is taken times {kept['pull']:.4f}. Centipawns  " + " ".join(f"{v:>5}" for v in at)]
+    lines = [f"the loss of the power {kept['power']}, uneven by {kept['uneven']}, reads values by curves, its pull is taken times {kept['pull']:.4f}. Centipawns  " + " ".join(f"{v:>5}" for v in at)]
     for b, row in enumerate(kept["knots"]):
         lines.append(f"    {4 * b + 1:2} to {4 * b + 4:2} men are read as " + " " * 57 + " ".join(f"{400 * row[int(v / STEP) + KNOTS // 2]:5.0f}" for v in at))
     return "\n".join(lines)
@@ -99,7 +106,8 @@ if __name__ == "__main__":   # a check that needs no card
     line = (torch.arange(KNOTS, dtype=torch.float64) - 32) * 50
     p = torch.sigmoid(line / 400)
     odds = (p / (1 - p)).sqrt()
-    for power, want in ((2, p * high + (1 - p) * low), (3, (low + odds * high) / (1 + odds))):
-        off = 400 * (torch.tensor(read(counted, power)["knots"], dtype=torch.float64) - torch.logit(want))[:, 20:45].abs().max()
-        print(f"the power {power}: the curves are the true ones between -600 and 600 to {float(off):.1f} centipawns")
+    half = p / (p + (1 - p) / 2)   # too high weighs a half, so a win pulls twice as hard as a loss
+    for power, uneven, want in ((2, 0.0, p * high + (1 - p) * low), (3, 0.0, (low + odds * high) / (1 + odds)), (2, -0.5, half * high + (1 - half) * low)):
+        off = 400 * (torch.tensor(read(counted, power, uneven)["knots"], dtype=torch.float64) - torch.logit(want))[:, 20:45].abs().max()
+        print(f"the power {power}, uneven {uneven}: the curves are the true ones between -600 and 600 to {float(off):.1f} centipawns")
         assert off < 30

@@ -287,7 +287,7 @@ class Job:
                     rings.take_in()
                     rec = rings.batch()
                     yield rec, rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each
-            self.curve = curve.read(curve.count(S.values, some()), run.get("power", 3))
+            self.curve = curve.read(curve.count(S.values, some(), run.get("decided")), run.get("power", 3), run.get("uneven", 0.0))
             S.tail.bend(self.curve["knots"])
         if self.curve:
             say(curve.text(self.curve))

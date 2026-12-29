@@ -1,5 +1,5 @@
-# more of them on the first card, and the control
-S25
-X30
-S30
-S15
+# the sixteen runs of the night go on, on the first card
+T12
+T13
+T14
+T15

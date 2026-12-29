@@ -1,0 +1,9 @@
+# what the fourth card's older row takes before its long run: the rest of the sixteen, two of three
+T10
+T11
+T16
+T18
+T20
+T22
+T24
+T25

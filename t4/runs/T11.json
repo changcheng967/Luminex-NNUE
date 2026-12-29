@@ -1,0 +1,47 @@
+{
+  "like": "X0",
+  "name": "T11",
+  "what": "One of sixteen runs that ask six questions of a loss whose curves keep the values' spread, see curve.py. On in this one: three times the weight on positions from inside a search, weights by the number of men, by how often a search asks and what an error costs, twice the rate",
+  "curve": true,
+  "men": [
+    0.2,
+    1.0,
+    1.1,
+    1.3,
+    1.6,
+    1.95,
+    1.55,
+    0.25
+  ],
+  "lr": 0.00088,
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.1,
+      "weight": 0.06,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.045,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}
