@@ -39,7 +39,8 @@ positions right where the number of men switches the readout learns in the neigh
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
 18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
-{"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "at": STEP} a certain one, which store.forget() has to be told to keep."""
+{"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "from": STEP} too, but no earlier one, and {"run": NAME, "at": STEP} a certain one, which store.forget() has to
+be told to keep."""
 import argparse
 import glob
 import json
@@ -120,7 +121,7 @@ def before(run):
     if "at" in run["start"]:
         return other["name"], run["start"]["at"] if run["start"]["at"] in there else 0
     step = max(there, default=0)
-    return other["name"], step if step >= other["steps"] or run["start"].get("now") else 0
+    return other["name"], step if step >= run["start"].get("from", 0 if run["start"].get("now") else other["steps"]) else 0
 
 
 def ready(run):
