@@ -1,0 +1,16 @@
+{
+  "like": "Z8",
+  "name": "Z10",
+  "what": "Z8, 200,000 steps from nothing in V8's shape at 8.8e-4, with the lanes in bytes from the first step on: 40 steps to 1.0, the board's sums in a window that ends at 2.0 and the relation table's in one that ends at 2.4. A trained network that is put into bytes has to give up its old range first (B12), this one never had it",
+  "worst": 1000,
+  "bytes": {
+    "one": 40,
+    "tops": [
+      2.0,
+      2.4
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 1
+  }
+}
