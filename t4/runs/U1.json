@@ -6,7 +6,7 @@
     "still-luxpack"
   ],
   "needs": {
-    "still-luxpack": 20
+    "still-luxpack": 8
   },
   "sources": {
     "games": {
