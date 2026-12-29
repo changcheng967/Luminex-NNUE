@@ -1,2 +1,1 @@
-# what the fourth card's older row works through, see ci/lane4.sh: the full run at twice the rate. The shapes X0 to X29, F9 and C8 stood here and are over. New rows read card4.txt
-W7
+# what the fourth card's older row worked through. All of it is over, new rows read card4.txt
