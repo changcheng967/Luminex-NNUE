@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # card.sh K: one job of card K, started by cardK.sh, since the script of a row takes no arguments. The runs in t4/runs/cardK.txt one after the other as long as the job has time for another one, then
-# Leela scores positions: the sharp ones that our own searches have met, with what they are worth without the capture, a fourth of them each. The lists are read as this branch has them at that moment.
+# Leela scores positions one quiet move off our own games, a fourth of them each. The lists are read as this branch has them at that moment.
 # Cards 3 and 4 end with the month's extra minutes
 set -uo pipefail
 k=$1
@@ -13,4 +13,4 @@ while [ $code = 0 ] && [ "$(minutes)" -lt 140 ]; do bash t4/ci/newest.sh t4-v9 t
 [ $code = 3 ] || [ "$(minutes)" -lt 150 ] || exit 0   # else a run has failed early, or none is left, and the card scores in the meantime
 [ "$k" != 2 ] || python t4/relux.py || echo "relux.py has failed, the scoring goes on"   # what still stands in binpacks alone becomes luxpack first, once
 export STAYS=1
-exec bash t4/ci/score.sh still $((k - 1)) 4
+exec bash t4/ci/score.sh step $((k - 1)) 4

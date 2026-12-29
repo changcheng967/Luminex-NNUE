@@ -1,0 +1,7 @@
+{
+  "like": "Z19",
+  "name": "Z24",
+  "what": "Z19 on batches of half the size and twice the steps, so on as many positions. If a run learns by the sum of its rate, this one learns twice as much from them",
+  "positions": 65536,
+  "steps": 400000
+}

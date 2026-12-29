@@ -1,0 +1,15 @@
+{
+  "like": "Z19",
+  "name": "Z22",
+  "what": "Z19 with both windows raised by 0.4: the board's sums from -1.14 to 1.70, the relation table's from -1.04 to 1.80. If a lane learns better because it cannot sink far below 0, where it hears no gradient, this one learns better still",
+  "bytes": {
+    "one": 90,
+    "tops": [
+      1.7,
+      1.8
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 1
+  }
+}
