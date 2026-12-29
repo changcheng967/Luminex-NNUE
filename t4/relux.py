@@ -18,7 +18,8 @@ import score, store
 HERE = os.path.dirname(os.path.abspath(__file__))
 FULL = 100_000_000   # bytes of a joined file
 KINDS = {   # package: the folder of the dataset, the tests that its games come from, the bytes of a part, and what luxpack take calls its rows
-    "step": ("own-steps", score.ROOTS, 3 * score.UNIT, 2), "tree": ("own-searches", score.ROOTS, score.UNIT, 3), "own": ("own-games", score.TESTS, score.PART, 0)}
+    "step": ("own-steps", score.ROOTS, 3 * score.UNIT, 2), "tree": ("own-searches", score.ROOTS, score.UNIT, 3), "own": ("own-games", score.TESTS, score.PART, 0),
+    "own-held": ("held-out", score.HELD, score.PART, 0), "tree-held": ("held-out", score.HELD, score.UNIT, 3), "off-held": ("held-out", {}, 1, 2)}   # no run trains on these, and they stay files of their own
 LEFT_OUT = "won, drawn and lost, her shares for the moves and the number of the game: they were not kept when these rows were scored"
 
 
@@ -60,6 +61,10 @@ def told(name, number, parts):
     if name == "step":
         text["best moves"] = "the best answer in each position, found by Luminex in a search of 500 nodes"
         text["flags"] = "the lower one is that of this answer, since Leela's own move was not kept"
+    if name == "off-held":
+        text["rows"]["2"], text["source"], text["part"] = "quiet, behind one quiet move made by chance off a game of Leela's", "0, the games are not named", "the only one"
+    if name.endswith("-held"):
+        text["held out"] = "no network of ours trains on these positions"
     return json.dumps(text)
 
 
@@ -71,7 +76,7 @@ def turn(name, number, lux, test):
         store.get(name, number, "rows.binpack", old)
         with open(text, "w", encoding="utf-8") as f:
             f.write(told(name, number, -(-tests[match] // size) if match in tests else 0))
-        for call in ([lux, "take", old, new, text, str(kind), str(match)], [lux, "binpack", new, back]):
+        for call in ([lux, "take", old, new, text, str(kind), str(match if match in tests else 0)], [lux, "binpack", new, back]):
             r = subprocess.run(call, capture_output=True, text=True)
             if r.returncode:
                 raise RuntimeError(f"{name} {number}: {r.stderr[-300:]}")
@@ -162,7 +167,7 @@ def main():
         with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
             ends = list(pool.map(one, todo))
         print(f"[relux] {ends.count('done')} done, {ends.count('wrong')} wrong, {ends.count('no time')} without time", flush=True)
-        for name in KINDS:
+        for name in ("step", "tree", "own"):
             if time.time() < until:
                 join(name, lux, until, a.test)
     print("[relux] OVER", flush=True)
