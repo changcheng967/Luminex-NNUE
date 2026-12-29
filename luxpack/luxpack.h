@@ -1674,6 +1674,7 @@ private:
     const u8* col[COLUMNS] = {};   // where each column lies, in its room or in the body
     std::string own;               // a body that came out of a File
     friend class File;
+    friend class Writer;
     u32 size[COLUMNS] = {};
     bool steps = false;
     const u8 *starts[BANDS + 1] = {}, *band[BANDS] = {};   // where the bands of LINE begin, and how far each is read
@@ -1706,17 +1707,12 @@ public:
 
     void add(const Pack& k, int effort = 19, double worth = 1)
     {
-        for (size_t f0 = 0, node = 0, row = 0, level = 0; f0 < k.families.size();) {
-            const std::string body = make_block(k, f0, node, row, level, effort, worth);
-            u32 v[4];
-            std::memcpy(v, body.data(), 16);
-            index.append(reinterpret_cast<const char*>(&at), 8);
-            index.append(reinterpret_cast<const char*>(v + 2), 8);
-            ++blocks;
-            rows += v[2];
-            put("LUXB", body);
-        }
+        for (size_t f0 = 0, node = 0, row = 0, level = 0; f0 < k.families.size();)
+            keep(make_block(k, f0, node, row, level, effort, worth));
     }
+
+    // A block of another file as it stands there, once File::load() has looked at its sum
+    void copy(const Block& b) { keep(b.own); }
 
     // The file is whole once this has returned
     void close()
@@ -1733,6 +1729,16 @@ public:
     u32 blocks = 0;
 
 private:
+    void keep(const std::string& body)
+    {
+        u32 v[4];
+        std::memcpy(v, body.data(), 16);
+        index.append(reinterpret_cast<const char*>(&at), 8);
+        index.append(reinterpret_cast<const char*>(v + 2), 8);
+        ++blocks;
+        rows += v[2];
+        put("LUXB", body);
+    }
     static std::string summed(const std::string& s)
     {
         const u32 sum = crc32(s.data(), s.size());

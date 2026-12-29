@@ -1,9 +1,8 @@
-"""The scorer's loop without a card: dice say what Leela's network would say, and a small test of ours is cut into units. Every unit has to give both files with the same rows, and a job that has no time for
-another unit has to say so. changed: the same with positions changed by chance, a unit for each kind of change.
+"""The scorer's loop without a card: dice say what Leela's network would say, and a small test of ours is cut into units. Every unit has to give a luxpack file with all of its rows, and a job that has no time
+for another unit has to say so. changed: the same with positions changed by chance, a unit for each kind of change.
 
     python t4/score_test.py [late | changed]"""
 import os
-import struct
 import sys
 import time
 import types
@@ -51,32 +50,29 @@ import score   # noqa: E402
 
 
 class File(score.File):
-    many = 0
+    made = []
 
     def __init__(self):
         super().__init__()
-        File.many += 1
+        File.made.append(self)
 
 
 score.File = File
 score.Own.__init__.__defaults__ = tuple(1 << 20 if x is score.PART else x for x in score.Own.__init__.__defaults__)   # four units
 if late:   # a clock on which each unit takes a hundred minutes
-    score.time = types.SimpleNamespace(time=lambda: time.time() + 6000 * max(0, File.many - 1), gmtime=time.gmtime, strftime=time.strftime)
+    score.time = types.SimpleNamespace(time=lambda: time.time() + 6000 * max(0, len(File.made) - 1), gmtime=time.gmtime, strftime=time.strftime)
 score.UNIT = 1 << 18   # five units of positions changed by chance
 sys.argv = ["score.py", "--changed", "--held", "--minutes", "60"] if changed else ["score.py", "test", "--own", "--held", "--minutes", "60"]
 try:
     code = score.main()
 except SystemExit as e:
     code = e.code
-units = sorted((step, name) for name, step in kept if not name.endswith("-luxpack"))
-for step, name in units:
-    data, at, rows = kept[name, step], 0, 0
-    while at < len(data):
-        size = struct.unpack_from("<I", data, at + 4)[0]
-        rows, at = rows + size // 34, at + 8 + size
+units, given = sorted((step, name.removesuffix("-luxpack")) for name, step in kept), [f.rows for f in File.made if f.rows]
+assert all(name.endswith("-luxpack") for name, _ in kept), sorted(kept)
+for (step, name), rows in zip(units, given):   # the units come in their order
     file = kept[f"{name}-luxpack", step]
     lux = sum(plain.columns(body)[0] for k, body, _ in plain.chunks(file) if k == "LUXB")
-    print(f"  {'ok' if rows == lux > 0 else 'WRONG'}: unit {step} of {name}, {rows:,} rows as a binpack, {lux:,} in luxpack, {len(file) / max(1, lux):.2f} bytes each")
+    print(f"  {'ok' if rows == lux > 0 else 'WRONG'}: unit {step} of {name}, {rows:,} rows were scored, {lux:,} are in the file, {len(file) / max(1, lux):.2f} bytes each")
     assert rows == lux > 0
 assert code == (4 if late else 0) and len(units) == (1 if late else 5 if changed else 4), (code, units)
 assert not changed or [name for _, name in units] == list(score.CHANGES), units

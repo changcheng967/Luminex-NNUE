@@ -5,6 +5,10 @@
 //   luxpack pack FILE OUT [FORM]    the same rows once more, as `packed` (the smallest, for disks and networks), `light` (the moves left as they are, quickest to read from memory for its size) or `plain`
 //   luxpack binpack FILE OUT        its rows as a binpack, 34 bytes each: position, her best move and her value in the centipawns that Leela's public binpacks have,
 //                                   660.6 q / (1 - 0.9751875 q^10). Where a search has looked for the best move it is that one, with the ply 9999. The rest has no place there
+//   luxpack take FILE OUT TEXT KIND SOURCE   the single positions of a binpack, each a family of its own. TEXT is a file with what the new one says of itself, KIND the number that it gives to such rows
+//                                   (0: 2 for a row that our own games gave with a quiet move made, else 1), SOURCE where they come from. The move of a row with the ply 9999 is one that a
+//                                   search has found and stays. Any other is the teacher's own, and without her shares only whether it takes something is kept
+//   luxpack join OUT TEXT FILE...   the blocks of several files in one, as they stand
 //
 // Build: g++ -O3 -march=native -std=c++20 tool.cpp -o luxpack -lzstd
 #include "luxpack.h"
@@ -148,10 +152,122 @@ static int binpack(File& f, const char* path)
     return 0;
 }
 
+static std::string read_all(const char* path)
+{
+    std::FILE* const f = std::fopen(path, "rb");
+    if (!f)
+        throw std::runtime_error(std::string("cannot read ") + path);
+    std::string s;
+    char part[1 << 16];
+    for (size_t n; (n = std::fread(part, 1, sizeof part, f)) > 0;)
+        s.append(part, n);
+    std::fclose(f);
+    return s;
+}
+
+// The step on the half circle whose value a binpack writes as c centipawns
+static int step_of(int c)
+{
+    static const std::vector<u16> steps = [] {
+        std::vector<u16> t(32768);
+        double q = 0;
+        for (int i = 0; i < 32768; ++i) {
+            for (double hi = 1; hi - q > 1e-9;) {   // the value grows with the centipawns, so the search begins where the last one ended
+                const double mid = (q + hi) / 2;
+                (660.6 * mid / (1 - 0.9751875 * std::pow(mid, 10)) < i ? q : hi) = mid;
+            }
+            t[size_t(i)] = u16(value_step(q));
+        }
+        return t;
+    }();
+    return c < 0 ? HALF_TURN - steps[size_t(std::min(-c, 32767))] : steps[size_t(c)];
+}
+
+static int take(const char* in, const char* path, const char* text, int kind, i64 source)
+{
+    const std::string data = read_all(in);
+    Writer w(path, read_all(text));
+    Pack k;
+    for (size_t at = 0; at < data.size();) {
+        u32 n;
+        if (at + 8 > data.size() || data.compare(at, 4, "BINP") || (std::memcpy(&n, data.data() + at + 4, 4), at + 8 + n > data.size()) || n % 34)
+            throw std::runtime_error("not a binpack of single positions");
+        for (const u8 *row = reinterpret_cast<const u8*>(data.data()) + at + 8, *const end = row + n; row < end; row += 34) {
+            const auto two = [&](int i) { return unsigned(row[i] << 8 | row[i + 1]); };
+            if (two(32))
+                throw std::runtime_error("a game and not a single position");
+            Family a;
+            Position& p = a.root;
+            for (int i = 0; i < 8; ++i)
+                p.all = p.all << 8 | row[i];
+            int i = 0;
+            for (u64 m = p.all; m; m &= m - 1, ++i) {
+                const u64 bit = m & -m;
+                const unsigned code = row[8 + i / 2] >> 4 * (i & 1) & 15, man = code < 12 ? code : code == 12 ? unsigned(first(m) > 31) : code == 15 ? 2 * KING + 1 : 2 * ROOK + code - 13;
+                for (int j = 0; j < 3; ++j)
+                    p.planes[j] |= man >> (j + 1) & 1 ? bit : 0;
+                p.planes[3] |= man & 1 ? bit : 0;
+                p.step |= code != 12 ? 0 : man ? bit << 8 : bit >> 8;
+                p.still |= code == 13 || code == 14 ? bit : 0;
+                p.black |= code == 15;
+            }
+            p.clock = int(std::min(two(30), 255u));
+            const unsigned move = two(24), type = move >> 14, from = move >> 8 & 63, to = move >> 2 & 63, score = two(26), ply = two(28) & 0x3FFF;
+            Said s;
+            s.won = u16(step_of(score & 1 ? -int(score + 1) / 2 : int(score / 2)));
+            s.flags = u8(move && (type == 1 || type == 3 || (type == 0 && (p.all >> to & 1))));
+            if (ply == 9999 && move) {
+                const unsigned want = type == 1 ? PROMOTE + KNIGHT + (move & 3) : type == 2 ? unsigned(CASTLE) : type == 3 ? unsigned(PASSANT) : unsigned(PLAIN);
+                int j = 0;
+                Legal(turned(p)).each([&](Move m) {
+                    const Way x = way_of(m, p.black);
+                    if (x.from == from && x.to == to && x.kind == want)
+                        s.found = u8(j);
+                    ++j;
+                });
+                if (s.found == 255)
+                    throw std::runtime_error("a move that is not legal: " + fen_of(turned(p)));
+            }
+            a.row = true;
+            a.kept = u8(kind ? kind : ply >= 8100 && (ply - 8100 & 32) ? 2 : 1);
+            a.source = source;
+            k.families.push_back(a);
+            k.said.push_back(s);
+            if (k.families.size() == MOST_ROWS)
+                w.add(std::exchange(k, {}));
+        }
+        at += 8 + size_t(n);
+    }
+    w.add(k);
+    w.close();
+    std::printf("%" PRIu64 " rows, %.3f bytes each\n", w.rows, double(w.at) / double(w.rows));
+    return 0;
+}
+
+static int join(const char* path, const char* text, char** in, int n)
+{
+    Writer w(path, read_all(text));
+    Block b;
+    for (int i = 0; i < n; ++i) {
+        File f(in[i]);
+        for (size_t j = 0; j < f.blocks.size(); ++j) {
+            f.load(j, b, 0);
+            w.copy(b);
+        }
+    }
+    w.close();
+    std::printf("%d files, %u blocks, %" PRIu64 " rows, %.3f bytes each\n", n, w.blocks, w.rows, double(w.at) / double(w.rows));
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     const std::string what = argc > 2 ? argv[1] : "";
     try {
+        if (what == "take" && argc == 7)
+            return take(argv[2], argv[3], argv[4], std::atoi(argv[5]), std::atoll(argv[6]));
+        if (what == "join" && argc > 4)
+            return join(argv[2], argv[3], argv + 4, argc - 4);
         if (what == "info" || what == "rows" || ((what == "binpack" || what == "pack") && argc > 3)) {
             File f(argv[2]);
             return what == "info" ? info(f) : what == "rows" ? rows(f, argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 10) : what == "pack" ? pack(f, argv[3], argc > 4 ? argv[4] : "packed") : binpack(f, argv[3]);
@@ -160,6 +276,6 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "%s\n", e.what());
         return 1;
     }
-    std::fprintf(stderr, "luxpack info FILE | rows FILE [N] | pack FILE OUT [packed|light|plain] | binpack FILE OUT\n");
+    std::fprintf(stderr, "luxpack info FILE | rows FILE [N] | pack FILE OUT [packed|light|plain] | binpack FILE OUT | take FILE OUT TEXT KIND SOURCE | join OUT TEXT FILE...\n");
     return 2;
 }

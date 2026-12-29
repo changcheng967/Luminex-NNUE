@@ -25,10 +25,10 @@ most was one quiet move by chance, which takes one man out of that order. --chan
 (king), another man does (man), the other side is to move (pass), or two or three quiet moves by chance have been made in a row (walk). Each part of a test's games gives one of these five, in turn.
 --parts N stops at the first N parts, a fifth of them for each, about 250,000 rows a part.
 
-The store gets files of rows as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9998, Leela's value as the score and the move that she likes most.
-Rows out of our own games and searches have 8100 and their kinds as the ply, see own.cpp. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of the package NAME.
-The same rows go into a file of our own format, the package NAME-luxpack. There they stand beside the games that they come from, with all that Leela says of them: won, drawn and lost and her liking for every legal
-move, see luxpack/README.md.
+Rows off her games go into the store as xushawn's t80-randmove has them: a binpack in which each row stands alone, 34 bytes with the ply 9998, Leela's value as the score and the move that she likes most.
+Rows out of our own games and searches go into a file of our own format, the package NAME-luxpack. There they stand beside the games that they come from, with all that Leela says of them: won, drawn and
+lost and her liking for every legal move, see luxpack/README.md. A row whose best move takes a man is no quiet position, the feeder leaves it out. Every file is a version of its package. Until December
+28, 2026 the same rows went into a binpack as well, with 8100 and their kinds as the ply, see own.cpp. relux.py turns what is left of those into luxpack.
 A job on Leela's games writes one about every forty minutes, one on our own a file for each unit. It begins no unit that it could not end in time, since the next job would have to begin that one
 anew. Then its exit code is 4, and the next job may follow at once."""
 import argparse
@@ -191,7 +191,7 @@ class Own:
         self.name, self.chances, self.place = name, chances, threading.local()
         self.every = [(1000 * t + k, t, k, n) for t, size in tests.items() for n in (-(-size // part),) for k in range(n)][:most]
         mine = self.every[card[0]::card[1]]
-        done = {x: {s for s, _ in store.steps(x)} for x in {self.package(u[0]) for u in mine}}
+        done = {x: {s for y in (x, x + "-luxpack") for s, _ in store.steps(y)} for x in {self.package(u[0]) for u in mine}}   # units of before December 29 are binpacks too
         self.units = [u for u in mine if u[0] not in done[self.package(u[0])]]
         self.seed, self.ready, self.over = seed, queue.Queue(8), False
         print(f"[score] {len(self.units)} units of {len(mine)} are left", flush=True)
@@ -418,13 +418,13 @@ def main():
     def save(out, number, tale, whole):
         """A unit's two files, while the card goes on with the next one"""
         name = source.package(number)
-        store.put(name, number, "rows.binpack", out.path)
         path, parts = os.path.join(out.folder, "rows.luxpack"), next(u[3] for u in source.units if u[0] == number)
         written = library().own_write(tale, path.encode(), told(name, number, parts).encode(), *source.kinds) if out.rows and whole else 0
         if written == out.rows > 0:
             print(f"[score] {written:,} rows in {os.path.getsize(path) / written:.2f} bytes each, {os.path.getsize(out.path) / written:.2f} as a binpack", flush=True)
             store.put(f"{name}-luxpack", number, "rows.luxpack", path)
-        else:   # the binpack is what the runs of today read
+        elif out.rows:   # better in a binpack than not at all
+            store.put(name, number, "rows.binpack", out.path)
             print(f"[score] no luxpack file: {written:,} of {out.rows:,} rows, {library().feed_error().decode()[:200]}", flush=True)
         library().own_close(tale)
         shutil.rmtree(out.folder)
