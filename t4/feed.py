@@ -98,7 +98,7 @@ OLDER = {   # Leela's games of older years. Their labels were made without the r
 STORED = {"off": "random", "step": "random", "own": "extra", "tree": "extra",   # packages in the project's own store that score.py makes, and the source that they join
           "gone": "extra", "king": "extra", "man": "extra", "pass": "extra", "walk": "extra",   # our own games' positions changed by chance
           "step-luxpack": "random", "own-luxpack": "extra", "tree-luxpack": "extra", "gone-luxpack": "extra", "king-luxpack": "extra", "man-luxpack": "extra", "pass-luxpack": "extra",
-          "walk-luxpack": "extra",                                               # the same rows in our own format
+          "walk-luxpack": "extra", "still-luxpack": "extra",                     # the same rows in our own format
           "away50": "games", "away100": "games"}                               # the games of seven months with other values, made by twins.py
 DATASET, FOLDERS = "changcheng967/luminex-training-data", {"own-steps": "random"}   # our public dataset, and the source that a folder's luxpack files join. Those alone that a notebook has written,
                                                                                     # NUMBER-PASS.luxpack: the others are the store's

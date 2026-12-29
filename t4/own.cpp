@@ -705,36 +705,50 @@ i64 own_write(void* h, const char* path, const char* text, int kept, int beside)
 
 int own_kinds(const char* fen) { return kinds_of(read_fen(fen)); }
 
-// Which of the n rows' legal moves take nothing and are no promotion, a byte for each place of their lists
-void own_quiet(const u8* row, const std::int16_t* move, i64 n, u8* out)
+// Rows as lines for an engine, each a FEN, "moves" and its quiet moves, those that take nothing and promote no pawn. Gives the bytes written
+i64 own_calm(const u8* row, const std::int16_t* move, i64 n, char* out, i64 room)
 {
-    for (i64 i = 0; i < n; ++i, row += 34) {
+    i64 k = 0;
+    for (; n > 0; --n, row += 34, move += MOST) {
         const Board b = board_at(row);
         const u64 pawns = b.all & ~(b.planes[0] | b.planes[1] | b.planes[2]);
-        for (int j = 0; j < MOST; ++j, ++move, ++out) {
-            const int kind = *move >> 12, to = *move >> 6 & 63;
-            *out = *move >= 0 && (kind == CASTLING || (!kind && !(b.all >> to & 1) && !(pawns >> (*move & 63) & 1 && (to < 8 || to > 55))));
+        std::string s = fen_of(b) + " moves";
+        for (int j = 0; j < MOST && move[j] >= 0; ++j) {
+            const int kind = move[j] >> 12, from = move[j] & 63;
+            int to = move[j] >> 6 & 63;
+            if (kind == CASTLING)
+                to = to > from ? from + 2 : from - 2;
+            else if (kind || b.all >> to & 1 || (pawns >> from & 1 && (to < 8 || to > 55)))
+                continue;
+            s += {' ', char('a' + (from & 7)), char('1' + (from >> 3)), char('a' + (to & 7)), char('1' + (to >> 3))};
         }
+        s += '\n';
+        if (k + i64(s.size()) > room)
+            break;
+        std::memcpy(out + k, s.data(), s.size());
+        k += i64(s.size());
     }
+    return k;
 }
 
-// The rows behind such moves. take: places in each row's list, `each` of them, -1 for none. known: 9 where the row behind the move was written, else what that is worth for the side that moved there, 1 for a
-// mate and 0 for a stalemate, -9 for no move
-void own_behind(const u8* row, const std::int16_t* move, const std::int16_t* take, i64 n, int each, u8* behind, float* known)
+// The rows behind one of each row's moves. take: its place in the row's list, or -1. known: 9 where there is such a row, 1 behind a mate, 0 behind a stalemate, -9 without a move. In all but the first case
+// the row itself is given
+void own_behind(const u8* row, const std::int16_t* move, const std::int16_t* take, i64 n, u8* behind, float* known)
 {
     std::int16_t reply[MOST], bound[1];
-    std::fill_n(known, n * each, -9.0f);
-    for (i64 i = 0; i < n; ++i, row += 34, move += MOST, take += each, behind += 34 * each, known += each) {
+    for (; n > 0; --n, row += 34, move += MOST, ++take, behind += 34, ++known) {
+        std::memcpy(behind, row, 34);
+        *known = -9;
+        if (*take < 0)
+            continue;
         const Board b = board_at(row);
         legal_moves(b, [&](const Game& h, int how) {
-            for (int j = 0; j < each; ++j) {
-                if (take[j] < 0 || move[take[j]] != std::int16_t(code_of(h) | how << 12))
-                    continue;
-                const Board c = after(b, h);
-                Rows out{behind + 34 * j, reply, bound, 0, 1};
-                c.white ? write<true>(out, game_of(c), unsigned(c.clock), 0) : write<false>(out, game_of(c), unsigned(c.clock), 0);
-                known[j] = out.n ? 9.0f : hit(c.all, c.planes[0], c.planes[1], c.planes[2], c.planes[3], c.white) ? 1.0f : 0.0f;
-            }
+            if (move[*take] != std::int16_t(code_of(h) | how << 12))
+                return;
+            const Board c = after(b, h);
+            Rows out{behind, reply, bound, 0, 1};
+            c.white ? write<true>(out, game_of(c), unsigned(c.clock), 0) : write<false>(out, game_of(c), unsigned(c.clock), 0);
+            *known = out.n ? 9.0f : hit(c.all, c.planes[0], c.planes[1], c.planes[2], c.planes[3], c.white) ? 1.0f : 0.0f;
         });
     }
 }

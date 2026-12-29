@@ -22,8 +22,8 @@ FROM OUR OWN SEARCHES. A network is asked about positions that no game would rea
 searches. Here our own engine, built from its public source, searches positions of our own games with main's network and names one of so many positions that it asks the network about.
 
 WITHOUT THE CAPTURE. Two of five positions that a search asks the network about are sharp: the side to move can win something by one capture. What such a position is worth is of no use there, since the search
-tries the captures itself. What it wants to know is what the mover has if it lets them be: the value of the best quiet move. So --still takes these positions, asks Leela which quiet moves she likes most, STILL of
-them, and what each of them is worth. The best one becomes the row's best move and its value the row's. This is ours, and until December 29, 2026 no network of ours had learned anything of such positions.
+tries the captures itself. What it wants to know is what the mover has if it lets them be: the value of the best quiet move. So --still takes these positions, our engine finds that move in a short search,
+and Leela says what the position behind it is worth. This is ours, and until December 29, 2026 no network of ours had learned anything of such positions.
 
 CHANGED BY CHANCE. In games everything hangs together: where a king stands, which pawns are left and who is ahead go with each other, so a network can not tell what each of them is worth. What helped it
 most was one quiet move by chance, which takes one man out of that order. --changed goes further, see own_changed() in own.cpp: a man is gone, or one of each side (package gone), a king stands elsewhere
@@ -88,7 +88,7 @@ ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864
 ENGINE = "ceb780818c0dbd6f743febb787271299c357b672"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
 NETWORK = ("https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024w_05q_i8.nnue", "1f6a05a464265c967d8a522885c7633e4d60310f8077c14f819caca64d7a7e42")   # main's
 NODES, EACH, PLAYERS = 60_000, 200, 3                 # a search's nodes, how many positions stand behind one that it names, engines at once
-ANSWER = 500                                          # nodes to find the best answer to a move made by chance
+ANSWER = 500                                          # nodes to find the best answer to a move made by chance, or the best quiet move
 ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
 
 _LIB = None
@@ -107,7 +107,7 @@ def library():
         lib.own_roots.restype, lib.own_roots.argtypes = n, [p, p, u, ctypes.c_int, p, n]
         lib.own_met.restype, lib.own_met.argtypes = n, [p, p, u, p, p, p, n, p]
         lib.own_sharp.restype, lib.own_sharp.argtypes = None, [p]
-        lib.own_quiet.restype, lib.own_quiet.argtypes, lib.own_behind.restype, lib.own_behind.argtypes = None, [p, p, n, p], None, [p, p, p, n, ctypes.c_int, p, p]
+        lib.own_calm.restype, lib.own_calm.argtypes, lib.own_behind.restype, lib.own_behind.argtypes = n, [p, p, n, p, n], None, [p, p, p, n, p, p]
         lib.own_changed.restype, lib.own_changed.argtypes = n, [p, p, u, ctypes.c_int, ctypes.c_int, p, p, p, n, p]
         lib.own_lines.restype, lib.own_lines.argtypes = n, [p, n, p, n]
         lib.feed_pull.restype, lib.feed_pull.argtypes = n, [ctypes.c_char_p, u, u, p, n, p]
@@ -304,21 +304,25 @@ class Player:
                 return met, line
         raise RuntimeError("the engine has ended")
 
-    def met(self, fen):
-        return self.ask(f"setoption name TreeRows value {EACH}\nposition fen {fen}\ngo nodes {NODES}", "bestmove")[0]
+    def met(self, fen, nodes, each):
+        return self.ask(f"setoption name TreeRows value {each}\nposition fen {fen}\ngo nodes {nodes}", "bestmove")[0]
 
-    def answer(self, fen):
-        return self.ask(f"position fen {fen}\ngo nodes {ANSWER}", "bestmove")[1].split()[1]
+    def answer(self, fen, among=""):
+        """Its best move, or the best one of some"""
+        return self.ask(f"position fen {fen}\ngo nodes {ANSWER}" + (f" searchmoves {among}" if among else ""), "bestmove")[1].split()[1]
 
 
 class Tree(Own):
     """Rows of positions that our own searches have met"""
 
-    kinds = 3, 3
+    kinds, nodes, each = (3, 3), NODES, EACH
+
+    def answered(self, pool, rows, moves):
+        return np.full(len(rows), -1, np.int16)
 
     def work(self):
         self.program = engine()
-        with ThreadPoolExecutor(PLAYERS) as pool:
+        with ThreadPoolExecutor(PLAYERS) as pool, ThreadPoolExecutor(PLAYERS) as quick:
             for number, test, k, parts in self.units:
                 h, about, roots, t0 = self.open(number, (*ROOT, 0, 0, 0, 1)), np.zeros(3, np.int64), [], time.time()
                 for text in pgns(test, k, parts):
@@ -326,15 +330,15 @@ class Tree(Own):
                     size = library().own_roots(h, text, len(text), SKIP, room, len(text))
                     roots += room.raw[:size].decode().splitlines()
                 wait, given = [], 0
-                for i, met in enumerate(pool.map(lambda fen: self.player().met(fen), roots), 1):
+                for i, met in enumerate(pool.map(lambda fen: self.player().met(fen, self.nodes, self.each), roots), 1):
                     wait += [f"root {roots[i - 1]}\n", *met]
                     if len(wait) > 20000 or i == len(roots):
                         text = "".join(wait).encode()
                         rows, moves, before = np.empty((len(wait), 34), np.uint8), np.empty((len(wait), library().off_most()), np.int16), np.empty(len(wait), np.int16)
                         n = library().own_met(h, text, len(text), rows.ctypes.data, moves.ctypes.data, before.ctypes.data, len(wait), about.ctypes.data)
-                        self.ready.put((rows[:n], moves[:n], before[:n], np.full(n, -1, np.int16), h))
+                        self.ready.put((rows[:n], moves[:n], before[:n], self.answered(quick, rows[:n], moves[:n]), h))
                         wait, given = [], given + n
-                print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of them calm and new, {about[2]:,} came another way than was said, {time.time() - t0:.0f} s", flush=True)
+                print(f"[score] test {test}, part {k + 1} of {parts}: {len(roots):,} searches met {about[0]:,} positions, {about[1]} unreadable, {given:,} of the wanted kind and new, {about[2]:,} came another way than was said, {time.time() - t0:.0f} s", flush=True)
                 self.ready.put((number, h))
         self.ready.put(None)
 
@@ -351,36 +355,31 @@ class Sharp(Tree):
 
 
 class Still(Sharp):
-    """The same with the value of their best quiet move"""
+    """The same with their best quiet move, which our engine finds in a short search"""
 
-    kinds = 6, 6
+    kinds, nodes, each = (6, 6), 20_000, 60
+
+    def answered(self, pool, rows, moves):
+        room = ctypes.create_string_buffer((100 + 5 * moves.shape[1]) * len(rows))
+        size = library().own_calm(rows.ctypes.data, moves.ctypes.data, len(rows), room, len(room))
+        return places(moves, list(pool.map(self.quiet, room.raw[:size].decode().splitlines())))
+
+    def quiet(self, line):
+        fen, _, calm = line.partition(" moves ")
+        return self.player().answer(fen, calm) if " " in calm else calm or "0000"
 
 
-STILL = 4   # quiet moves of a sharp position that are asked for
-
-
-def without_captures(judge, rows, moves):
-    """For sharp positions: won less lost and drawn after the best of STILL quiet moves, for the side that makes it, and the move's place. Positions without a quiet move keep their own value and move. rows and moves
-    in the processor's memory, the answers on the card"""
+def without_captures(judge, rows, moves, found):
+    """For sharp positions: won less lost and drawn after the quiet move that our engine has found, for the side that makes it, the move's place and no shares. One without a quiet move keeps its own value
+    and the first move of its list, which takes something, so that the feeder leaves it out"""
     import torch
-    n, lib = len(rows), library()
-    calm = np.empty(moves.shape, np.uint8)
-    lib.own_quiet(rows.ctypes.data, moves.ctypes.data, n, calm.ctypes.data)
-    r, m, first = torch.from_numpy(rows).cuda(), torch.from_numpy(moves).cuda(), torch.empty((n, STILL), dtype=torch.int16, device="cuda")
-    q, d, best = judge(r, m, among=torch.from_numpy(calm).cuda().bool(), first=first)
-    take, behind, known = first.cpu().numpy(), np.empty((n * STILL, 34), np.uint8), np.empty(n * STILL, np.float32)
-    lib.own_behind(rows.ctypes.data, moves.ctypes.data, take.ctypes.data, n, STILL, behind.ctypes.data, known.ctypes.data)
+    behind, known = np.empty((len(rows), 34), np.uint8), np.empty(len(rows), np.float32)
+    library().own_behind(rows.ctypes.data, moves.ctypes.data, found.ctypes.data, len(rows), behind.ctypes.data, known.ctypes.data)
+    q, d, _ = judge(torch.from_numpy(behind).cuda())
     known = torch.from_numpy(known).cuda()
-    there = known > 5
-    say, drawn = known.clone(), torch.zeros_like(known)
-    a, b, _ = judge(torch.from_numpy(behind).cuda()[there])
-    say[there], drawn[there] = -a.float(), b.float()
-    drawn[known == 0] = 1.0   # a stalemate
-    top = say.view(n, STILL).max(1)
-    some = top.values > -5
-    pick = top.indices[:, None]
-    return (torch.where(some, top.values, q.float()), torch.where(some, drawn.view(n, STILL).gather(1, pick)[:, 0], d.float()),
-            torch.where(some, first.long().gather(1, pick)[:, 0], best))
+    over = known.abs() < 5
+    return (torch.where(over, known, torch.where(known > 0, -q.float(), q.float())), torch.where(over, (known == 0).float(), d.float()),
+            torch.from_numpy(found).cuda().long().clamp(min=0), torch.zeros(moves.shape, dtype=torch.uint8, device="cuda"))
 
 
 def finished(rows, moves, q, best, answer):
@@ -412,7 +411,7 @@ def told(name, number, parts):
                  "3": "quiet, one of so many that a search of Luminex asked its network about",
                  **({"4": "quiet, a position of the game after a change by chance: " + CHANGES[name]} if name in CHANGES else {}),
                  **({"5": "sharp, one of so many that a search of Luminex asked its network about: no check, and something to win by one capture or promotion"} if name.startswith("sharp") else {}),
-                 **({"6": f"the same kind of sharp position, but its value, best move and shares are those of its best quiet move: the best of the {STILL} that the teacher likes most, each valued by one more look"}
+                 **({"6": f"the same kind of sharp position with what it is worth without the capture: found and best are the quiet move that Luminex liked most in a search of {ANSWER} nodes, the value is the teacher's of the position behind it, for the side that makes the move. No shares"}
                     if name.startswith("still") else {})},
         "source": "the number of a test of ours, its games are at https://bench.luminexchess.com/api/pgns/NUMBER/. number: the game's place in this part of them, for rows of kind 3 that of the position",
         "package": name, "part": f"{number % 1000 + 1} of {parts} of test {number // 1000}", "made": time.strftime("%Y-%m-%d", time.gmtime())})
@@ -499,9 +498,7 @@ def main():
             wait = [(rows[n:], moves[n:], before[n:], answer[n:], tale)]
             r, m, a1 = (torch.from_numpy(x[:n]).pin_memory().cuda(non_blocking=True) for x in (rows, moves, answer))
             levels = torch.empty(m.shape, dtype=torch.uint8, device="cuda") if tale else None
-            q, d, best = judge(r, m, levels)
-            if a.still:
-                q, d, best = without_captures(judge, rows[:n], moves[:n])
+            q, d, best, levels = without_captures(judge, rows[:n], moves[:n], answer[:n]) if a.still else (*judge(r, m, levels), levels)
             if tale:
                 q1, d1, b1, l1 = q.float().cpu().numpy(), d.float().cpu().numpy(), best.short().cpu().numpy(), levels.cpu().numpy()
                 library().own_said(tale, rows.ctypes.data, moves.ctypes.data, n, q1.ctypes.data, d1.ctypes.data, b1.ctypes.data, l1.ctypes.data, answer.ctypes.data)
