@@ -89,8 +89,9 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #ifndef BYTES
 #define BYTES 0
 #endif
-// What the second layer reads then is a lane times itself, shifted down by three bits, by four from 33 steps on and by five from 46 on, halves upward: from 0 to LEVELS, at most 128
-#define LEVELS ((float)(BYTES * BYTES) / (BYTES > 45 ? 32.f : BYTES > 32 ? 16.f : 8.f))
+// What the second layer reads then is a lane times itself, shifted down by three bits, from 33 steps on by four, from 46 on by five, from 64 on by six and from 91 on by seven, halves upward: from 0
+// to LEVELS, at most 127 (128 with 32 steps)
+#define LEVELS ((float)(BYTES * BYTES) / (BYTES > 90 ? 128.f : BYTES > 63 ? 64.f : BYTES > 45 ? 32.f : BYTES > 32 ? 16.f : 8.f))
 #define MOST_BYTE (int)(127LL * (1 << 27) / (BYTES ? BYTES : 1))   // the largest weight that a byte holds, in steps of 2^-27
 #define KING_ROW(b) (640 + ((31 - ((b) & 31)) >> 2) * 8 + 4 + ((31 - ((b) & 31)) & 3))   // the view's own king stands on this one square of its block, in every view
 DEV int imin(int a, int b) { return a < b ? a : b; }

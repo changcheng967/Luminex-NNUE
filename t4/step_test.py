@@ -138,7 +138,7 @@ def timed(S, batch, name):
 
 
 compare(S, net)
-for one, tops in ((64, (2, 2)), (40, (1.5, 2.5))):
+for one, tops in ((90, (1.3, 1.4)), (63, (95 / 63, 104 / 63)), (40, (1.5, 2.5))):
     T = Step(net, N, bytes=dict(one=one, tops=tops, margin=0.25, push=4, over=1000))
     T.windows = lambda last=False, T=T: tuple((top * (1 if last else 1.5) - 0.5 / one, 256 / one * (1 if last else 1.5)) for top in tops)   # half as wide again, so that some come round and most do not
     T.choose(rec)

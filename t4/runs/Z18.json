@@ -1,0 +1,15 @@
+{
+  "like": "Z10",
+  "name": "Z18",
+  "what": "Z10, 200,000 steps from nothing with lanes in bytes, at 80 steps to 1.0: the board's sums in a window from -1.85 to 1.35, the relation table's in one from -1.75 to 1.45. Z14 (63 steps, 4.06 wide) led Z10 (40 steps, 6.4 wide) by 3 to 4 percent after 10,000 steps. Finer still, and less room still",
+  "bytes": {
+    "one": 80,
+    "tops": [
+      1.35,
+      1.45
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 1
+  }
+}

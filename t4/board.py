@@ -52,7 +52,7 @@ GATES = {None: 0, "pairs": 1, "pawns": 1, "fours": 2}   # a network's `gates`, w
 
 def levels(one):
     """How many steps the second layer's inputs have when the engine keeps its lanes in bytes with so many steps to 1.0, LEVELS in board.h"""
-    return one * one / (32 if one > 45 else 16 if one > 32 else 8)
+    return one * one / (128 if one > 90 else 64 if one > 63 else 32 if one > 45 else 16 if one > 32 else 8)
 
 
 def shut(dev):
