@@ -1,9 +1,1 @@
-# what the first card's older row takes before its long run: the rest of the sixteen
-T12
-T13
-T14
-T15
-T17
-T19
-T21
-T23
+# short runs that the first card's older row takes before anything else, see ci/score.sh. T12 to T23 stood here and are over

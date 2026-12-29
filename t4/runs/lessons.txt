@@ -1,2 +1,1 @@
-# what the first card's older row works through, see ci/lane1.sh: the full run at four times the rate. The runs L10 to L27, C6, C7, X9 and Y11 stood here and are over. New rows read card1.txt
-W6
+# what the first card's older row works through, see ci/lane1.sh. W6, the full run at four times the rate, ended here on December 29: cooled down it lost 4.8 Elo (Q16). New rows read card1.txt

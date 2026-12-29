@@ -1,3 +1,1 @@
-# card 2, see ci/card.sh: the full run's state at twice the rate cooled, and its fit. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
-V18
-Q18
+# card 2, see ci/card.sh. V18 and Q18 stood here and are over
