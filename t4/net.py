@@ -195,6 +195,8 @@ def in_file(net, name):
             return whole(t, one, 2 ** 31 - 1, torch.int32, False)
         if t.dtype == torch.int32:   # the trainer's own weights, as its forward pass reads them, the board's by way of steps of 1/2048
             t = ((t + 32768 >> 16) * one + 1024 >> 11 if name == "board" else t.long() * one + (1 << 26) >> 27).float() / one
+        elif not t.is_floating_point():   # out of a file with lanes of 16 bits
+            t = t.float() / per_one
         return whole(t, one, 127, torch.int8, False)
     times = per_one if t.is_floating_point() else 1 if t.dtype == kind else STEPS.get((name, t.dtype))
     if times is None:
