@@ -1,0 +1,58 @@
+{
+  "like": "V4",
+  "name": "V30",
+  "what": "W8 cooled down: 800,000 steps on one cosine from 4.4e-4 on V9's mix of positions (L27's)",
+  "start": {
+    "run": "W8"
+  },
+  "worst": 1000,
+  "bytes": {
+    "one": 40,
+    "tops": [
+      2.0,
+      2.4
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 1
+  },
+  "more": [
+    "tree"
+  ],
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0319,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0131,
+      "weight": 0.005,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.045,
+      "weight": 0.015,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

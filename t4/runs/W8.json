@@ -1,0 +1,21 @@
+{
+  "like": "W3",
+  "name": "W8",
+  "what": "V9's long run, the second part: from Z12's end, the network that has grown up with its lanes in bytes, at a constant rate of 8.8e-4 on Leela's games of all years, as W3 was for V8 at half that rate. A copy is cooled down whenever its worth is asked",
+  "steps": 4000000,
+  "lr": 0.00088,
+  "start": {
+    "run": "Z12"
+  },
+  "worst": 1000,
+  "bytes": {
+    "one": 40,
+    "tops": [
+      2.0,
+      2.4
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 1
+  }
+}
