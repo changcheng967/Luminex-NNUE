@@ -1,0 +1,35 @@
+{
+  "like": "S20",
+  "name": "S21",
+  "what": "S20 with 2.3 times the weight on positions from inside a search and behind a random move. Their errors are so many times as large as those in Leela's games, and the square makes less of that than the cube, so with X0's weights they pull less than they did there",
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.07,
+      "weight": 0.046,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.035,
+      "weight": 0.023,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.06,
+      "weight": 0.0345,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.06,
+      "weight": 0.0345,
+      "ring": 10000000,
+      "draws": 4
+    }
+  }
+}

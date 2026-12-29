@@ -4,6 +4,7 @@ import os
 
 import torch
 
+import curve
 from cuda import Module
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,9 +40,18 @@ class Tail:
         for name, x in (("FLOOR", floor), ("UNEVEN", uneven), ("HELD", held), ("POWER", power)):
             if x and (name, x) != ("POWER", 3):
                 defines[name] = f"{float(x)}f"
-        self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), defines, "tail.h")
-        self.k = self.mod.kernel("tail", 4 * B * (2 * TAUGHT + FEW + 32 * FEW + (L3 + L2 + 1 if engine else 0)), "shared")
+        self.defines = defines
+        self.build()
         self.zeros(inputs)
+
+    def build(self, **more):
+        self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), {**self.defines, **more}, "tail.h")
+        self.k = self.mod.kernel("tail", 4 * B * (2 * TAUGHT + FEW + 32 * FEW + (L3 + L2 + 1 if self.engine else 0)), "shared")
+
+    def bend(self, knots):
+        """From now on the loss reads a value by these curves in place of the logistic function, see curve.py. knots [8][KNOTS]"""
+        rows = ", ".join("{" + ", ".join(f"{x:.7f}f" for x in row) + "}" for row in knots)
+        self.build(CURVE_AT="{" + rows + "}", KNOTS=len(knots[0]), CURVE_STEP=f"{curve.STEP}f")
 
     def zeros(self, inputs, sides=1, sums=1):   # smalls.py has forms with more of the last two
         z = lambda *s: torch.zeros(s, dtype=torch.float32, device=self.dev)   # noqa: E731

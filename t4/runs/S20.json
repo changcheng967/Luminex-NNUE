@@ -1,0 +1,7 @@
+{
+  "like": "X0",
+  "name": "S20",
+  "what": "X0, 50,000 steps from V5's end on its own mix, with the square of the error in place of the cube and values that keep their spread by curves, see curve.py",
+  "power": 2,
+  "curve": true
+}

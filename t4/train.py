@@ -38,7 +38,7 @@ alone, under BT4's labels ("bt4") or the values of Leela's own search ("search")
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
-18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: with another power the values keep the spread that the cube has given them, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "at": STEP} a certain one, which store.forget() has to be told to keep."""
 import argparse
 import glob
@@ -55,6 +55,7 @@ import traceback
 import numpy as np
 import torch
 
+import curve
 import heldout
 import net as files
 import store
@@ -68,9 +69,10 @@ from tail import QUICK
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
+BATCHES = 160   # from which the curves of a loss are read
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "calm", "needs")
+MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs")
 
 
 def usual(rec, value, quick):
@@ -177,7 +179,7 @@ class Job:
     def __init__(self, run, data, work, minutes):
         self.run, self.data, self.work, self.minutes, self.until = run, data, work, minutes, store.began() + 60 * run["minutes"]
         self.name, self.steps, self.recipe, self.shares = run["name"], run["steps"], recipe(run), shares(run)
-        self.saver = self.trouble = self.feed = self.rings = self.first = self.last = self.dead = None
+        self.saver = self.trouble = self.feed = self.rings = self.first = self.last = self.dead = self.curve = None
         self.path = lambda name: os.path.join(work, name)
         os.makedirs(work, exist_ok=True)
         self.sets = heldout.load(data)
@@ -209,6 +211,8 @@ class Job:
         if run.get("loud"):
             S.base[0] = 0.0
         S.choose(self.sets["TREE"][:run["positions"]])
+        if self.curve:
+            S.tail.bend(self.curve["knots"])
         return S
 
     def newest_of(self, name, step):
@@ -239,7 +243,9 @@ class Job:
             if "lanes" in self.run:
                 self.S.close()
             os.remove(path)
-            self.first = kept["first"]
+            self.first, self.curve = kept["first"], kept.get("curve")
+            if self.curve:
+                self.S.tail.bend(self.curve["knots"])
             now = self.look()
             if any(abs(now[tag] / kept["last"][tag] - 1) > 1e-6 for tag in now):
                 raise Broken(f"the state does not show the losses it was saved with: {now} and {kept['last']}")
@@ -270,6 +276,17 @@ class Job:
         S, run, rings = self.S, self.run, self.rings
         rings.fill_up(run["fill"], say=say)
         each = self.weigh()
+        if run.get("curve") and not self.curve:   # a saved state has it
+            def some():
+                for _ in range(BATCHES):
+                    rings.take_in()
+                    rec = rings.batch()
+                    yield rec, rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each
+            self.curve = curve.read(curve.count(S.values, some()), run.get("power", 3))
+            S.tail.bend(self.curve["knots"])
+        if self.curve:
+            say(curve.text(self.curve))
+            each = each * self.curve["pull"]
         if self.minutes:
             self.until = time.time() + 60 * self.minutes
         say(f"the first step after {time.time() - START:.0f} s, the last one before {time.strftime('%H:%M:%S', time.gmtime(self.until))}. {rings.news()}")
@@ -350,7 +367,7 @@ class Job:
         if self.saver:
             self.saver.join()
         step, t = self.S.done, time.time()
-        kept = state(self.S, self.recipe, dict(first=self.first, last=self.last))
+        kept = state(self.S, self.recipe, dict(first=self.first, last=self.last, curve=self.curve))
         say(f"step {step:,} is off the card after {time.time() - t:.2f} s")
 
         def work():

@@ -1,6 +1,7 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
     python t4/step_test.py FOLDER        the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder"""
 import json
+import math
 import os
 import sys
 
@@ -179,6 +180,22 @@ T = Step(net, 1024, power=4).tail   # the fourth power of the error
 cut = wn * far * 4 / 3
 got, by_hand = T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn), S.tail.run(few.view(torch.int64), o.view_slot, S.board.zs, cut, kn)
 check("another power", near(got[0], by_hand[0]) < 1e-5 and near(got[2], by_hand[2] * 0.75) < 1e-5)
+
+for power in (2, 3):   # curves that are the logistic function change nothing, and others give the slope of the loss that they make
+    T = Step(net, 1024, power=power).tail
+    ask = lambda: T.run(few.view(torch.int64), o.view_slot, S.board.zs, wn, kn)   # noqa: E731
+    straight, by_hand = [[(k - 32) * 0.125 for k in range(65)]] * 8, ask()
+    T.bend(straight)
+    got = ask()
+    same = max(near(got[0], by_hand[0]), near(got[2], by_hand[2]))
+    T.bend([[x * (0.6 + 0.05 * b + 0.4 * abs(math.tanh(x))) + 0.02 * b for x in row] for b, row in enumerate(straight)])
+    got, bo, slope = ask(), T.bo.clone(), 0.0
+    for sign in (1, -1):
+        T.bo.copy_(bo + sign * 0.004)
+        slope = slope + sign * torch.zeros(8, dtype=torch.float64, device="cuda").index_add_(0, (few[:, 27].long() - 1) >> 2, ask()[2].double()) / 0.008
+    T.bo.copy_(bo)
+    off = near(got[4]["bo"], slope)
+    check(f"curves, power {power}", same < 1e-4 and off < 0.02 and near(got[0], by_hand[0]) > 0.02, f"straight ones {same:.1e} from none, bent ones have the slope of their own loss to {off:.1e}")
 
 P = files.read(files.fetch("/tmp/net"))   # a network without a family of rows is the one whose rows are nought
 P.rel[slice(*FAMILIES["pairs"])] = 0

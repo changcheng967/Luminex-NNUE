@@ -1,0 +1,5 @@
+# the first runs with the curves of curve.py, on the fourth card
+Q20
+Q25
+S20
+S21

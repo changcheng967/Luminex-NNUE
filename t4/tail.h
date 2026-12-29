@@ -64,6 +64,8 @@ typedef unsigned int u32;
 #ifndef POWER
 #define POWER 3.f
 #endif
+// The score that a value stands for: logistic(value / 400), or with CURVE_AT the curves of curve.py, one for each readout: logarithms of the odds at KNOTS values that lie CURVE_STEP centipawns apart,
+// with straight lines between them that go on beyond the ends
 // The loss of a quick look that gives a floor: a number that the label passes in all but FLOOR of the cases. Too much costs 1 - FLOOR for each point of expected score and too little FLOOR, whose
 // least sum lies at that quantile (Koenker and Bassett 1978). Within NEAR of the label the slope goes through nought in a line. 0: the cube of the error
 #ifndef FLOOR
@@ -86,6 +88,23 @@ DEV float squared(float c) {
     return STEPS127 ? rintf(a * 127.f) * (1.f / 127.f) : a;
 }
 DEV float logistic(float x) { return 1.f / (1.f + expf(-x)); }
+
+#ifdef CURVE_AT
+__constant__ float curve_at[BUCKETS][KNOTS] = CURVE_AT;
+#endif
+// up: how fast the score rises with the network's output, which counts in 300 centipawns
+DEV float score_of(float cp, int b, float& up) {
+#ifdef CURVE_AT
+    const float at = cp * (1.f / CURVE_STEP) + (KNOTS - 1) * 0.5f;
+    const int k = min(max((int)floorf(at), 0), KNOTS - 2);
+    const float low = curve_at[b][k], rise = curve_at[b][k + 1] - low, s = logistic(low + (at - k) * rise);
+    up = s * (1.f - s) * rise * (300.f / CURVE_STEP);
+#else
+    const float s = logistic(cp * (1.f / 400.f));
+    up = s * (1.f - s) * (300.f / 400.f);
+#endif
+    return s;
+}
 
 extern __shared__ float room[];   // ROOM floats: the numbers, the gradients of the units' ones [8][TAUGHT], and those of the single ones [FEW][8][32], a copy for each thread of a warp
 
@@ -127,14 +146,14 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         }
         if (ENGINE) y = fmaf(y, single[BUCKETS * S_UO], single[BUCKETS * S_BO]);
         float cp = 300.f * y, t = fminf(fmaxf((float)(short)(x[3] & 0xFFFFull), -clip), clip);
-        float ps = logistic(cp * (1.f / 400.f)), e = ps - logistic(t * (1.f / 400.f)), ae = fabsf(e);
+        float up, e = score_of(cp, b, up) - logistic(t * (1.f / 400.f)), ae = fabsf(e);
         float w = (DECIDED && fminf(fabsf(cp), fabsf(t)) >= DECIDED && cp * t > 0.f ? wn[p] * LESS : wn[p]) * (e > 0.f ? 1.f + UNEVEN : 1.f);
         if (fabsf(cp) < LEVEL) w *= EVEN + (1.f - EVEN) * (fabsf(cp) / fmaxf(LEVEL, 1.f));
         value[p] = cp;
         const float side = e > 0.f ? 1.f - FLOOR : FLOOR;
         const float far = HELD > 0.f ? fminf(ae, HELD) : ae, pull = POWER == 3.f ? 3.f * far * far : POWER * powf(far, POWER - 1.f);
         loss[p] = (FLOOR > 0.f ? side * (ae < NEAR ? ae * ae / (2.f * NEAR) : ae - NEAR / 2.f) : (POWER == 3.f ? far * far * far : powf(far, POWER)) + pull * (ae - far)) * w;
-        float dy = (FLOOR > 0.f ? side * fminf(fmaxf(e / NEAR, -1.f), 1.f) : e > 0.f ? pull : -pull) * ps * (1.f - ps) * (300.f / 400.f) * w;
+        float dy = (FLOOR > 0.f ? side * fminf(fmaxf(e / NEAR, -1.f), 1.f) : e > 0.f ? pull : -pull) * up * w;
         // the draw head: a logit from the lanes and from the size of the value, which it does not teach
         float size = fabsf(cp) * (1.f / 400.f), l = zo[8] + zt[8] + single[BUCKETS * S_DB] + single[BUCKETS * S_DP] * size, drawn = ((flags >> 4) & 3) == 1 ? 1.f : 0.f;
         float q = logistic(l), dl = (q - drawn) * kn[p];

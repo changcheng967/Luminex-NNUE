@@ -1,0 +1,7 @@
+{
+  "like": "Q4",
+  "name": "Q20",
+  "what": "The fit of V4's end once more with the square of the error in place of the cube, which reads every value by a curve so that the values keep their spread, see curve.py. Errors that were planted in our network cost a search by their square, so a network should learn to make that small. Q4 is the control",
+  "power": 2,
+  "curve": true
+}
