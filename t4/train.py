@@ -185,7 +185,12 @@ class Job:
         self.sets = heldout.load(data)
         if run.get("loud"):
             self.sets = {tag: heldout.loud(rec, run["loud"]) for tag, rec in self.sets.items()}
-        say("the held-out sets are here: " + ", ".join(f"{tag} {len(rec):,}" for tag, rec in self.sets.items()))
+        try:
+            self.ours = heldout.ours(work)
+        except Exception as e:   # a run does not hang on these
+            self.ours = {}
+            say(f"our own held-out positions are not here: {type(e).__name__} {e}")
+        say("the held-out sets are here: " + ", ".join(f"{tag} {len(rec):,}" for tag, rec in {**self.sets, **self.ours}.items()))
 
     # ---- the beginning
     def start_feeding(self, done):
@@ -332,6 +337,10 @@ class Job:
         self.sum.zero_()
         self.fed, self.told, self.told_at = fed, S.done, time.time()
 
+    def ruled(self):
+        """What heldout.ruler() says of the network on our own held-out positions"""
+        return "the logarithm of the mean square on our own held-out positions: " + (", ".join(f"{tag} {heldout.ruler(rec, self.S.values(rec)):.4f}" for tag, rec in self.ours.items()) or "not read")
+
     def look(self):
         """The held-out losses. They end the run when they are far worse than at its start"""
         if self.S.done > self.told:
@@ -350,6 +359,7 @@ class Job:
                       f"{float(-off[off < 0].mean()):.0f} in the others", flush=True)
             if self.run.get("gates") == "fours":
                 print(f"[{tag} step {self.S.done}] {self.S.opened(rec):.1%} of the gates are open", flush=True)
+        print(f"[RULER step {self.S.done}] {self.ruled()}", flush=True)
         if self.feed and self.S.done:
             print(self.feed, flush=True)
             say("the card: " + card())
@@ -414,6 +424,7 @@ class Job:
         lines = [f"{self.name}, {S.done:,} steps, sum {files.digest(path)}, weights clipped {clipped}", *(heldout.text(f"{tag} as trained", r) for tag, r in trained.items()),
                  *(heldout.text(f"{tag} the file", r) for tag, r in engine.items()),
                  "the largest distance between a trainer's value and the file's, in centipawns: " + ", ".join(f"{tag} {x:.3g}" for tag, x in apart.items())]
+        lines.append(self.ruled())
         ruler, shipped = heldout.load(self.data, sets=heldout.RULER)["OWN"], files.fetch(self.work)
         k = heldout.size(ruler, Reference(files.read(shipped)).values(ruler, "engine")) / heldout.size(ruler, E.values(ruler, "engine"))
         files.write(path, files.scale(files.read(path), k))

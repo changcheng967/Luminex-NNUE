@@ -12,6 +12,7 @@ the values themselves were computed there, see ref.py's rounding "bf16"."""
 import glob
 import hashlib
 import lzma
+import math
 import os
 import pathlib
 
@@ -21,6 +22,8 @@ import torch
 SETS = {"DISJOINT": ("jantail.000.lcr", 336261, "5acfc7d39cbabda89caaaa28da4b89c9d15e9b80143efa1d9251ade191ebf844"),
         "TREE": ("tree.000.lcr", 585979, "ea4d7eee7154399c8c721e377dcc52462cb0ad7c1eb4b7a2422df108882117ba")}
 RULER = {"OWN": ("own20k.lcr", 20000, "d9ae321d5151b59318cd862291b8e46b49f295d173ccd606a665855cd5a61fc4")}   # ends of our engine's own searches with Leela's values, for size() alone
+OURS = {"off": ("off-held", 1931957987501, 400000), "own": ("own-held", 1060000, 296005), "tree": ("tree-held", 1060000, 418834)}   # packages in the store, their version and rows, see ours()
+PHASES = (0.23, 0.54, 0.23)   # what a position with 26 men and more, with 13 to 25 and with fewer counts in our games, by how often a search asks for one and what an error costs there
 SCALE, CLIP = 400.0, 1500.0
 WORTH = (1, 3, 3, 5, 9, 0, -1, -3, -3, -5, -9, 0)   # pawns by a man's code, for White
 
@@ -46,6 +49,49 @@ def load(folder, device="cuda", sets=SETS):
         if len(raw) != 32 * many or got != sha256:
             raise ValueError(f"{name}: {len(raw):,} bytes with the sum {got}, not {32 * many:,} with {sha256}")
         out[tag] = torch.from_numpy(np.frombuffer(raw, np.uint8).reshape(-1, 32).copy()).to(device)
+    return out
+
+
+def singles(path):
+    """The records of a binpack that holds single positions, all of them marked as quiet"""
+    b, rows, at = np.fromfile(path, np.uint8), [], 0
+    while at < len(b):
+        n = int.from_bytes(b[at + 4:at + 8].tobytes(), "little")
+        rows.append(b[at + 8:at + 8 + n].reshape(-1, 34))
+        at += 8 + n
+    b = np.concatenate(rows)
+    out = np.zeros((len(b), 32), np.uint8)
+    out[:, :8] = b[:, 7::-1]
+    row, square = np.nonzero(np.unpackbits(out[:, :8], axis=1, bitorder="little"))
+    men = np.bincount(row, minlength=len(b))
+    k = np.arange(len(row)) - (np.cumsum(men) - men)[row]
+    c = np.stack((b[:, 8:24] & 15, b[:, 8:24] >> 4), 2).reshape(-1, 32)[row, k].astype(np.int64)
+    # twice the kind of man and one more for Black. 12 is a pawn that has just made a double step, 13 and 14 are rooks that may castle, 15 is Black's king when Black is to move
+    kind = np.select((c < 12, c == 12, c == 15), (c >> 1, 0, 5), 3)
+    black = np.select((c < 12, c == 12, c == 15), (c & 1, square > 31, 1), c == 14)
+    code = (kind + 6 * black).astype(np.uint8)
+    for half in (0, 1):
+        m = k % 2 == half
+        out[row[m], 8 + k[m] // 2] |= code[m] << 4 * half
+    out[:, 26], out[:, 27] = 1, men
+    out[row[c == 15], 26] = 0
+    score = b[:, 26].astype(np.int64) << 8 | b[:, 27]
+    out[:, 24:26] = np.where(score & 1, -((score + 1) >> 1), score >> 1).astype("<i2").view(np.uint8).reshape(-1, 2)
+    return out
+
+
+def ours(folder, device="cuda"):
+    """Our own held-out positions, each scored by Leela alone: one quiet move by chance off her games, the positions of a test of ours, and those that our searches asked for in its games. No network of
+    ours has trained on them"""
+    import store
+    out = {}
+    for tag, (package, version, many) in OURS.items():
+        path = store.get(package, version, "rows.binpack", os.path.join(folder, f"{package}.binpack"))
+        rec = singles(path)
+        os.remove(path)
+        if len(rec) != many:
+            raise ValueError(f"{package}: {len(rec):,} positions, not {many:,}")
+        out[tag] = torch.from_numpy(rec).to(device)
     return out
 
 
@@ -117,6 +163,26 @@ def measure(rec, p):
             side = torch.sign(e[m]).double()
             r[name] = float((p[m] * side).mean()), float((t[m] * side).mean())
     return r
+
+
+@torch.no_grad()
+def ruler(rec, p):
+    """What games pay for, as the logarithm of a mean square: of the distance in points of expected score where Leela is under 0.9, behind the best slope and offset of each phase, the phases weighed by
+    PHASES. On the positions out of our own searches it put all eleven steps between our networks since gen768s in the right order, and in December 2026 0.01 less was worth 6 Elo at 20,000 nodes. It compares
+    networks that learned from the same kinds of positions: one that has learned more from the kind that is read looks better than it plays"""
+    cp = rec[:, 24:26].contiguous().view(torch.int16).view(-1).double()
+    low, high = -torch.ones_like(cp), torch.ones_like(cp)
+    for _ in range(40):   # q of 660.6 q / (1 - 0.9751875 q^10)
+        q = (low + high) / 2
+        less = 660.6 * q / (1 - 0.9751875 * q ** 10) < cp
+        low, high = torch.where(less, q, low), torch.where(less, high, q)
+    phase, out = (rec[:, 27] < 26).int() + (rec[:, 27] < 13).int(), 0.0
+    for k, share in enumerate(PHASES):
+        m = (q.abs() < 0.9) & (phase == k)
+        v, want = p[m].double(), 50 * (1 + q[m])
+        off = min((100 * torch.sigmoid(v / s) - want for s in range(100, 900, 10)), key=lambda e: float(e.square().mean()))
+        out += share * math.log(float((off - off.mean()).square().mean()))
+    return out
 
 
 def size(rec, p):
