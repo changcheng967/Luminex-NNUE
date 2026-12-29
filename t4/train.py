@@ -31,7 +31,7 @@ small layers for experiments, `decided` a loss that cares less for decided posit
 less an even position weighs, `gates` a form of gates for the second layer's inputs, see board.h, `nest` which lanes give a quick
 look of their own, from and to, the share of its loss and perhaps a floor, see step.py. `drawn` lets the run begin from
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
-beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`, sharp positions with the worth of their best quiet move `sh`, whose values `lift` raises, see feed.py. `needs`: a list leaves the
+beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`, sharp positions with the worth of their best quiet move `sh`, whose values `lift` raises, and the positions behind these moves `sb`, see feed.py. `needs`: a list leaves the
 run out until each of these packages has so many files. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `loud`, for a finishing run: the small layers learn positions in which the side to move can win something at once,
 1 whatever Leela plays there, 2 where her move takes nothing, as in all other runs. The first layer's bias stands still as well, and the held-out sets give just such positions. `seam`: this share of the

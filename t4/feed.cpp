@@ -673,7 +673,7 @@ template <bool Every> static bool read_lux(Reader& R, const u8* p, u32 n)
             for (size_t i = 0; i < at.size(); ++i) {
                 const luxpack::Said& s = k.said[i];
                 const luxpack::Position& q = at[i];
-                const int score = label[s.won];
+                const int score = label[s.won], behind = -plain[s.won];   // what is lifted is the position before the move, not the one behind it
                 const luxpack::Move m = s.found == 255 ? luxpack::Move{} : luxpack::Legal(luxpack::turned(q)).pick(s.found);
                 const u64 to = s.found == 255 ? 0 : 1ull << (m.to ^ (q.black ? 56 : 0));
                 const bool takes = s.found == 255 ? s.flags & luxpack::LOUD : m.kind != luxpack::CASTLE && (to & q.all);   // a binpack has the found move in the row, too
@@ -684,7 +684,7 @@ template <bool Every> static bool read_lux(Reader& R, const u8* p, u32 n)
                 l.begin(q);
                 l.make({u8(m.from ^ (q.black ? 56 : 0)), u8(m.to ^ (q.black ? 56 : 0)), m.kind});
                 if (!wins_something(v4(l.p.planes), l.p.all, !l.p.black))
-                    put(v4(l.p.planes), l.p.all, l.p.black, -score, false, true);
+                    put(v4(l.p.planes), l.p.all, l.p.black, behind, false, true);
             }
         }
         R.raw += b.rows;
@@ -1106,7 +1106,7 @@ struct Outlet {   // one kind of record that the trainer asks for
     double net = 0, dec = 0;   // seconds that fill() waited for the connections and for the decoders
 };
 
-constexpr int SOURCES = 5, OUTLETS = 7;
+constexpr int SOURCES = 5, OUTLETS = 8;
 
 struct Settings {
     double window, start, rate, apart, split, loud, lift;
@@ -1185,7 +1185,7 @@ public:
             bytes += slots * ROOM;
         }
         window_open(folder, bytes);
-        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}, {4, 0}};
+        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}, {4, 0}, {4, 1}};
         for (int k = 0; k < OUTLETS; ++k) {
             outlet[k].source = &source[FROM[k][0]];
             outlet[k].side = FROM[k][1];
@@ -1539,7 +1539,7 @@ private:
                 if (got[j])
                     got[j]->n = got[j]->at = 0;
             }
-            R->answers = got[1] && &s == &source[2];
+            R->answers = got[1] && (&s == &source[2] || &s == &source[4]);
             const bool good = data && (lux ? read_lux<false>(*R, data, n) : read_chunk<false>(*R, data, data + n));
             const double u = now();
             lk.lock();
