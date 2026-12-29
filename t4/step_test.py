@@ -72,12 +72,16 @@ def compare(S, net, least=50, tag="", none=None):
         check(f"{tag}gradient of {k}", near(small[k], g[k2]) < 3e-3, f"{near(small[k], g[k2]):.1e}")
     w0, _ = S.tables()
     S.board.scales(gz, (few[:, 27].long() - 1) >> 2, first)
-    if S.bytes:   # a sum beyond the edge is pushed back and hears nothing else
+    of_rel = g["x"]   # what the relation rows learn from
+    if S.bytes:   # a sum beyond the edge is pushed back, and the lane's rows hear nothing else
         R.lanes(few)
-        way = (R.straight > S.board.edge).float() - (R.straight < -S.board.edge).float()
-        g["x"] = torch.where(way != 0, way * S.board.push * S.board.gain, g["x"])
-        got, want = S.beyond(few), (float(way.abs().sum() / (2 * n)), float((R.straight.abs() > S.board.limit).float().sum() / (2 * n)))
-        check(tag + "lanes beyond", abs(got[0] / want[0] - 1) < 1e-3 and 0 < got[1] <= want[1] * 1.001, f"{got[0]:.2f} and {want[0]:.2f} of a view, {got[1]:.2f} of them read the wrong way, {want[1]:.2f} came round")
+        s, r = R.straight
+        far, other = torch.where(r.abs() > s.abs(), r, s), r.abs() > s.abs()
+        push = torch.where(far.abs() > S.board.edge, far.sign() * S.board.push * S.board.gain, 0)
+        g["x"], of_rel = (torch.where(push != 0, push * mine, g["x"]) for mine in (~other, other))
+        got = S.beyond(few)
+        want = [float((m & (far.abs() > 2)).float().sum() / (2 * n)) for m in (~other, other)]
+        check(tag + "lanes beyond", all(abs(a / b - 1) < 1e-3 and b > 0.01 for a, b in zip(got, want)), f"{got[0]:.2f} and {got[1]:.2f} of a view, {want[0]:.2f} and {want[1]:.2f} by hand")
         S.forward(few, w)
     rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
     dw2, dbias = S.board.backward(o, S.lists.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99, first=first)
@@ -87,7 +91,7 @@ def compare(S, net, least=50, tag="", none=None):
     check(tag + "gradient of the bias", near(dbias, g["x"].sum(0)) < 3e-2, f"{near(dbias, g['x'].sum(0)):.1e}")
     low = lambda p: ((p & 0xFFFF) ^ 0x8000) - 0x8000   # noqa: E731
     gx = torch.stack((low(S.board.gx), (S.board.gx - low(S.board.gx)) >> 16), -1).flatten(2)[:, o.view_slot.long()].transpose(0, 1).reshape(2 * n, 256).float() * S.board.gain[S.board.shared]
-    check(tag + "the relation table's lanes", near(gx, g["x"][:, S.board.shared]) < 0.12, f"{near(gx, g['x'][:, S.board.shared]):.1e}, the rounding's own noise")
+    check(tag + "the relation table's lanes", near(gx, of_rel[:, S.board.shared]) < 0.12, f"{near(gx, of_rel[:, S.board.shared]):.1e}, the rounding's own noise")
     rows = R.rows(few)[0]
     G = torch.zeros((BLOCKS * ROWS + 1, LANES), device="cuda")
     for j in range(32):
@@ -130,7 +134,7 @@ def timed(S, batch, name):
 
 
 compare(S, net)
-T = Step(net, N, bytes=dict(edge=1.75, push=4, round=[4.0, 1000]))
+T = Step(net, N, bytes=dict(edge=2.25, push=4, round=[4.0, 1000]))   # pushes from 1.75 on
 T.choose(rec)
 compare(T, net, 20, "bytes, ")
 if sys.argv[2:] == ["bytes"]:

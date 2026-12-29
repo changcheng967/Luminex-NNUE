@@ -13,8 +13,8 @@ that smalls.py knows, for experiments: such a network has no file for the engine
 are uneven, which weighs a value that is too high more than one that is too low, level, which weighs even positions less, and held, which keeps large errors from pulling harder than others. A network with
 gates, as net.gated() makes one, and one with regions of the king's places, as net.joined() does, say so themselves. plain: the second layer reads a lane times itself in steps of 1/128, see PLAIN in board.h.
 
-bytes={"edge": 1.75, "push": 4, "round": [8, 20000]} is for an engine that keeps its lanes in bytes, see BYTES in board.h. A network that has never known it has one lane of fourteen beyond a byte's
-range. So its sums come round at 8 in the beginning, at 2 after so many steps, and in between the place moves by the same factor in every step."""
+bytes={"edge": 0.25, "push": 4, "round": [16, 20000]} is for an engine that keeps its lanes in bytes, see BYTES in board.h. A network that has never known it has one lane of fourteen beyond a byte's
+range. So its sums come round at 16 in the beginning, at 2 after so many steps, and in between the place moves by the same factor in every step. A sum is pushed back from so far inside that place on"""
 import math
 import os
 
@@ -75,7 +75,7 @@ class Step:
         self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind, self.open = 0, True, False, None
         if bytes:
-            self.board.edge, self.board.push = bytes["edge"], bytes["push"]
+            self.board.push = bytes["push"]
         self.load_net(net)
 
     # ---- weights
@@ -210,6 +210,7 @@ class Step:
         if self.bytes:
             first, over = self.bytes["round"]
             self.board.limit = max(2.0, first * (2.0 / first) ** (self.done / over))
+            self.board.edge = self.board.limit - self.bytes["edge"]
         with T("forward"):
             self.board.forward(o, L.lists)
         with T("tail"):
@@ -240,12 +241,14 @@ class Step:
         return torch.cat(out)
 
     def beyond(self, rec):
-        """With bytes: how many lanes of a view lie beyond the edge, and how many of these have come round and read the wrong way"""
-        x = rec[:self.N]
+        """With bytes: how many lanes of a view have a sum of board rows beyond a byte's own range, from -2 to 2, and how many one of relation rows"""
+        x, kept = rec[:self.N], self.bytes
+        self.bytes = {**kept, "edge": self.board.limit - 2.0}
         o = self.forward(x, torch.ones(x.shape[0], device=self.dev))[1]
+        self.bytes = kept
         c = self.board.roots()[o.view_slot.long()]
         many = lambda *marks: sum(int((c == k).sum()) for k in marks) / len(c)   # noqa: E731
-        return many(1, 2, 253, 254), many(2, 253)
+        return many(1, 2, 251, 252), many(3, 4, 253, 254)
 
     def opened(self, rec):
         """With a gate for three values: the share of the gates that are open for these records' views. So much of the second layer's work is left for the engine"""

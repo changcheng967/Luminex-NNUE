@@ -80,10 +80,12 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #ifndef JOINED
 #define JOINED 0
 #endif
-// With BYTES the engine keeps a lane in a byte, 64 steps to 1.0, so the sum of its rows comes round again beyond -2 and 2. forward() then reads the rows in such steps, lets every sum come round
-// at -limit and limit, and marks in the roots' bytes which ones lie beyond edge: 1 and 253 below, 2 and 254 above, the larger ones where the activation reads 1. backward() pushes these back by
-// push, in units of a lane over 1024, whatever the second layer wants. No sum gets lost, so rows can come and go in any order as long as the last one is inside. Activations that live with sums that
-// come round: Ni and others 2021 (WrapNet). Weights that never let a sum out: Colbert and others 2023 (A2Q)
+// With BYTES the engine keeps a lane in a byte, 64 steps to 1.0, so a sum of rows comes round again beyond -2 and 2. It has two sums for the lanes of the relation table, one of the board's rows
+// and the bias and one of that table's, and adds the two at the end, cut off at the byte's limits, which the activation never sees. forward() reads the rows in such steps, lets both sums come
+// round at -limit and limit, and marks in the roots' bytes a lane one of whose sums lies beyond edge: 1 to 4 where the activation reads less than a half and 251 to 254 elsewhere, each in the order
+// board's sum below, above, table's sum below, above. backward() pushes the rows of this sum back by push, in units of a lane over 1024, whatever the second layer wants. No sum gets lost, so rows
+// can come and go in any order as long as the last one is inside. Activations that live with sums that come round: Ni and others 2021 (WrapNet). Weights that never let a sum out: Colbert and
+// others 2023 (A2Q)
 #ifndef BYTES
 #define BYTES 0
 #endif
@@ -144,17 +146,21 @@ DEV u32 activate(u32 u, u32 v, const float* d, u32& hu, u32& hv) {   // two lane
 }
 
 // With BYTES. The same as activate() for sums that come round, with marks for those beyond edge
-DEV u32 turned(u32 u, u32 v, const float* d, float limit, float edge, u32 m0, u32 m1, u32& hu, u32& hv) {
+DEV float round_at(float s, float limit) { return s - 2.f * limit * floorf((s + limit) / (2.f * limit)); }
+DEV u32 turned(u32 u, u32 v, u32 ru, u32 rv, const float* d, float limit, float edge, u32 m0, u32 m1, u32& hu, u32& hv) {   // ru, rv: the relation table's sums
     const float s[4] = {__uint_as_float((u & 0xFFFFu) | 0x45C00000u) - 6160.f + d[0], __uint_as_float(joined(u, 0x45C0u, 16)) - 6160.f + d[1],
                         __uint_as_float((v & 0xFFFFu) | 0x45C00000u) - 6160.f + d[2], __uint_as_float(joined(v, 0x45C0u, 16)) - 6160.f + d[3]};
+    const float o[4] = {(float)low(ru) * (1.f / 2048.f), (float)high(ru) * (1.f / 2048.f), (float)low(rv) * (1.f / 2048.f), (float)high(rv) * (1.f / 2048.f)};
     float c[4];
     u32 all = 0u;
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-        c[j] = __saturatef(s[j] - 2.f * limit * floorf((s[j] + limit) / (2.f * limit)));
+        c[j] = __saturatef(round_at(s[j], limit) + round_at(o[j], limit));
         int k = (int)(c[j] * 255.f + 0.5f);
-        k = k == 1 ? 0 : k == 2 ? 3 : k == 253 || k == 254 ? 252 : k;   // these are marks
-        if (fabsf(s[j]) > edge && !((j < 2 ? m0 : m1) & 0x8000u)) k = (c[j] > 0.5f ? 253 : 1) + (s[j] > 0.f);
+        k = k < 3 ? 0 : k < 5 ? 5 : k > 250 && k < 255 ? 250 : k;   // what lies between is for marks
+        const bool other = fabsf(o[j]) > fabsf(s[j]);   // the sum that is farther out counts
+        const float far = other ? o[j] : s[j];
+        if (fabsf(far) > edge && !((j < 2 ? m0 : m1) & 0x8000u)) k = (c[j] > 0.5f ? 251 : 1) + (other ? 2 : 0) + (far > 0.f);
         all |= (u32)k << (8 * j);
     }
     hu = squares(c[0], c[1]);
@@ -282,10 +288,12 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                 if (j + 2 < n) { add_rows(a0, tile, o0.z); add_rows(a1, tile, o1.z); }
                 if (j + 3 < n) { add_rows(a0, tile, o0.w); add_rows(a1, tile, o1.w); }
             }
+            uint4 r0 = make_uint4(0u, 0u, 0u, 0u), r1 = r0;   // with BYTES the relation table's sums stay apart
             if (has_relations(t, s)) {
                 const int r = relation_tile(t), at = relation_quarter(t, s);
-                add4(a0, xr[((size_t)r * SLOTS + v0) * 4 + at]);
-                add4(a1, xr[((size_t)r * SLOTS + v1) * 4 + at]);
+                r0 = xr[((size_t)r * SLOTS + v0) * 4 + at];
+                r1 = xr[((size_t)r * SLOTS + v1) * 4 + at];
+                if (!BYTES) { add4(a0, r0); add4(a1, r1); }
             }
             float d[4][4];   // the dense rows' part: words 4s + j of view q, then of view q + 8
 #pragma unroll
@@ -322,10 +330,10 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                     h1[j] = parts(gate ? 0x10001000u : m1[j], of_lane(m1[j], lane | 3));
                 }
             } else if (BYTES) {
-                c.x = turned(a0.x, a1.x, d[0], limit, edge, m0, m1, h0[0], h1[0]);
-                c.y = turned(a0.y, a1.y, d[1], limit, edge, m0, m1, h0[1], h1[1]);
-                c.z = turned(a0.z, a1.z, d[2], limit, edge, m0, m1, h0[2], h1[2]);
-                c.w = turned(a0.w, a1.w, d[3], limit, edge, m0, m1, h0[3], h1[3]);
+                c.x = turned(a0.x, a1.x, r0.x, r1.x, d[0], limit, edge, m0, m1, h0[0], h1[0]);
+                c.y = turned(a0.y, a1.y, r0.y, r1.y, d[1], limit, edge, m0, m1, h0[1], h1[1]);
+                c.z = turned(a0.z, a1.z, r0.z, r1.z, d[2], limit, edge, m0, m1, h0[2], h1[2]);
+                c.w = turned(a0.w, a1.w, r0.w, r1.w, d[3], limit, edge, m0, m1, h0[3], h1[3]);
             } else {
                 c.x = activate(a0.x, a1.x, d[0], h0[0], h1[0]);
                 c.y = activate(a0.y, a1.y, d[1], h0[1], h1[1]);
@@ -484,7 +492,7 @@ DEV void put_w2(float* o, float* d, int q, int s) {   // one warp's share of a k
 // Two lanes (2w and 2w + 1) of two views on their way back. x: the four roots' bytes as forward() left them. f: the second layer's weights of these lanes, z0 and z1: the
 // gradient at its outputs 0 to 7 and 8, all as the tensor cores want them, so that f * z times a root is the gradient in the lane's units over 1024. t0 and t1: the
 // same gradient turned round for the second layer's own weights, whose sums are d. a and b: the two views' words. n0, n1: the same numbers as half floats, a lane's for both views.
-DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1, float push) {
+DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1, float push, bool shared, u32& ra, u32& rb) {
     const u32 y0 = (x & 0x00FF00FFu) | 0x64006400u, y1 = ((x >> 8) & 0x00FF00FFu) | 0x64006400u;   // 1024 + root, lane 2w of both views and lane 2w + 1
     const u32 k0 = add2(y0, 0xE400E400u), k1 = add2(y1, 0xE400E400u);
     const u32 s0 = mul2(k0, sub2_unit(0x64FF64FFu, y0)), s1 = mul2(k1, sub2_unit(0x64FF64FFu, y1));   // a lane at its limit, root 255, has no slope
@@ -495,14 +503,24 @@ DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float*
     r = r * 1664525u + 1013904223u;
     const float u0 = __uint_as_float(joined(r, 0xFC00u, 18)), u1 = __uint_as_float(((r >> 4) & 16383u) | 0x3F000000u);
     float g0 = 0.f, g1 = 0.f, g2 = 0.f, g3 = 0.f;
-    if (BYTES) {   // marked lanes get the push alone. Among the marks the even ones lie above the edge. folded: 1 and 254 become 1, 2 and 253 become 2
-        const u32 folded = x ^ ((x >> 7 & 0x01010101u) * 255u), marked = (folded + 0x7F7F7F7Fu) & ~(folded + 0x7D7D7D7Du) & 0x80808080u;
-        g0 = e0 * lower(s0); g1 = e1 * upper(s0); g2 = e2 * lower(s1); g3 = e3 * upper(s1);
-        if (marked) {
-            if (marked & 0x80u) g0 = x & 1u ? -push : push;
-            if (marked & 0x800000u) g1 = x >> 16 & 1u ? -push : push;
-            if (marked & 0x8000u) g2 = x >> 8 & 1u ? -push : push;
-            if (marked & 0x80000000u) g3 = x >> 24 & 1u ? -push : push;
+    if (BYTES) {   // a marked lane has the push alone, for the rows of one of its two sums. folded: 251 to 254 become 4 to 1. shared: a lane of the relation table, whose words are ra and rb
+        const u32 folded = x ^ ((x >> 7 & 0x01010101u) * 255u), marked = (folded + 0x7F7F7F7Fu) & ~(folded + 0x7B7B7B7Bu) & 0x80808080u;
+        float g[4] = {e0 * lower(s0), e2 * lower(s1), e1 * upper(s0), e3 * upper(s1)}, o[4] = {g[0], g[1], g[2], g[3]};   // in the order of the bytes
+        if (marked)
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                if (!(marked >> (8 * j) & 0x80u)) continue;
+                const u32 k = x >> (8 * j) & 255u, way = k + (k >> 7 ? 5u : 3u) & 3u;
+                const float p = way & 1u ? push : -push;
+                g[j] = way & 2u ? 0.f : p;
+                o[j] = way & 2u ? p : 0.f;
+            }
+        g0 = g[0]; g2 = g[1]; g1 = g[2]; g3 = g[3];
+        if (shared) {
+            const u32 q0 = __float_as_uint(add_down(add_unit(o[0], u0), 8192.f)), q1 = __float_as_uint(add_down(add_unit(o[2], u1), 8192.f));
+            const u32 q2 = __float_as_uint(add_down(add_unit(o[1], u0), 8192.f)), q3 = __float_as_uint(add_down(add_unit(o[3], u1), 8192.f));
+            ra = (q2 << 16) + q0 - 0x48000200u;
+            rb = (q3 << 16) + q1 - 0x48000200u;
         }
     }
     const u32 v0 = __float_as_uint(add_down(BYTES ? add_unit(g0, u0) : fma_unit(e0, lower(s0), u0), 8192.f)), v1 = __float_as_uint(add_down(BYTES ? add_unit(g1, u1) : fma_unit(e1, upper(s0), u1), 8192.f));
@@ -645,14 +663,14 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
             for (int h = 0; h < 2; ++h) {   // the thread's own views are h * 4 + s and the one 8 places behind it
                 const u32 x0 = c[h * 64], x1 = c[h * 64 + 8], z0 = z[h * 32], z1 = z[h * 32 + 4];
                 const u32 t0 = zt[h * 64] | (u32)zt[h * 64 + 128] << 16, t1 = zt[h * 64 + 8] | (u32)zt[h * 64 + 136] << 16;
-                u32 a0, a1, e0, e1, n0, n1, n2, n3;
+                u32 a0, a1, e0, e1, n0, n1, n2, n3, ra0 = 0u, ra1 = 0u, re0 = 0u, re1 = 0u;
                 if (GATED == 2) {
                     fours(q >= 4, x0, x1, f0, f1, z0, z1, t0, t1, d, r, a0, e0, n0, n1, a1, e1, n2, n3);
                 } else if (GATED) {
                     two_pairs(x0, x1, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, a1, e1, n2, n3);
                 } else {
-                    two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, push);
-                    two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1, n2, n3, push);
+                    two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, push, t < GT, ra0, re0);
+                    two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1, n2, n3, push, t < GT, ra1, re1);
                 }
                 const u32 m = __byte_perm(ms[h * 16], ms[h * 16 + 32], half);   // row 8k + q of both views in the bits k of the two halves
 #pragma unroll
@@ -666,11 +684,11 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
                 kings1 += a1 + e1;
                 if (GATED == 2 ? t < 4 * GT && q < 4 : GATED ? t < 2 * GT : t < GT) {
                     u32* w = gx + ((size_t)relation_tile(t) * SLOTS + (size_t)g * 16 + h * 4 + s) * 16 + q + (GATED ? relation_quarter(t, 0) * 4 : 0);
-                    w[0] = a0;
-                    w[128] = e0;
+                    w[0] = BYTES ? ra0 : a0;
+                    w[128] = BYTES ? re0 : e0;
                     if (!GATED) {
-                        w[8] = a1;
-                        w[136] = e1;
+                        w[8] = BYTES ? ra1 : a1;
+                        w[136] = BYTES ? re1 : e1;
                     }
                 }
                 first[2 * h] = s & 1 ? a1 : a0;

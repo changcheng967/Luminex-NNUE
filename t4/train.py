@@ -360,8 +360,8 @@ class Job:
             if self.run.get("gates") == "fours":
                 print(f"[{tag} step {self.S.done}] {self.S.opened(rec):.1%} of the gates are open", flush=True)
         if self.S.bytes:
-            print(f"[BYTES step {self.S.done}] sums come round at {self.S.board.limit:.2f}. Lanes of a view beyond {self.S.board.edge}, and those that came round: "
-                  + ", ".join("{} {:.3f} {:.4f}".format(tag, *self.S.beyond(rec)) for tag, rec in {**self.sets, **self.ours}.items()), flush=True)
+            print(f"[BYTES step {self.S.done}] sums come round at {self.S.board.limit:.2f}. Lanes of a view beyond a byte's range, by the board's rows and by the relation table's: "
+                  + ", ".join("{} {:.4f} {:.4f}".format(tag, *self.S.beyond(rec)) for tag, rec in {**self.sets, **self.ours}.items()), flush=True)
         print(f"[RULER step {self.S.done}] {self.ruled()}", flush=True)
         if self.feed and self.S.done:
             print(self.feed, flush=True)

@@ -121,7 +121,7 @@ def terms(p, draw, rec):
 class Reference:
     def __init__(self, net, device="cuda", rows=None, plain=False, limit=0):
         """rows: another reference's rows for the same vocabularies, which saves compiling their kernel again. plain: the second layer reads plain_steps(). limit: the tables are read in steps of 1/64, and a
-        lane's sum comes round at -limit and limit, see BYTES in board.h"""
+        lane's two sums, the board's and the relation table's, come round at -limit and limit, see BYTES in board.h"""
         def table(t, one):   # in fp32 with 1.0 at the top of the activation. Sums of whole steps are exact there. one: how many of the engine's steps that is
             t = t.to(device)
             if t.dtype == torch.int32:   # the trainer's weights, of which a forward pass reads the engine's steps
@@ -148,9 +148,13 @@ class Reference:
         x = bag(table, board, men) if rounding != "bf16" else bf16(bag(bf16(table), board, men))
         r = bag(self.rel, rel, cnt).clamp(*((-2047 / 128, 2047 / 128) if self.limit else (-511 / 128, 511 / 128)))
         x = x + self.bias
+        if self.limit:
+            both = torch.zeros_like(x)
+            both[:, self.shared] = r
+            self.straight = x, both
+            x, r = (y - 2 * self.limit * ((y + self.limit) / (2 * self.limit)).floor() for y in (x, r))
         x[:, self.shared] += r
-        self.straight = x
-        return x - 2 * self.limit * ((x + self.limit) / (2 * self.limit)).floor() if self.limit else x
+        return x
 
     def eight(self, name, P):
         """A layer's int8 weights in fp64 with the gradient of its float weights"""
