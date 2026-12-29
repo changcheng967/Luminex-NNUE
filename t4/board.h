@@ -85,7 +85,8 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 // round any more. forward() reads the rows in such steps, takes a window for each of the two sums as (its upper end, its width), and marks in the roots' bytes a lane one of whose sums lies less
 // than `margin` inside its window or outside: 1 to 4 where the activation reads less than a half and 251 to 254 elsewhere, each in the order board's sum below, above, table's sum below, above.
 // backward() pushes the rows of this sum back by push, in units of a lane over 1024, whatever the second layer wants. No sum gets lost, so rows can come and go in any order as long as the last one
-// is inside. Activations that live with sums that come round: Ni and others 2021 (WrapNet). Weights that never let a sum out: Colbert and others 2023 (A2Q)
+// is inside. A lane that is off hears nothing at all. With `leak` its root's byte is that number in place of 0, so on the way back it counts as a lane that is on by leak / 255, and forward it stays
+// off. Activations that live with sums that come round: Ni and others 2021 (WrapNet). Weights that never let a sum out: Colbert and others 2023 (A2Q)
 #ifndef BYTES
 #define BYTES 0
 #endif
@@ -153,7 +154,7 @@ DEV u32 activate(u32 u, u32 v, const float* d, u32& hu, u32& hv) {   // two lane
 struct Window { float top, wide, turn, half; };   // turn: 1 / wide, half: wide / 2
 DEV Window window(float top, float wide) { Window w = {top, wide, 1.f / wide, 0.5f * wide}; return w; }
 DEV float inside_of(float s, const Window& w) { return s - w.wide * (floorf((s - w.top) * w.turn) + 1.f); }
-DEV u32 turned(u32 u, u32 v, u32 ru, u32 rv, const float* d, const Window& w, const Window& wr, float margin, u32 m0, u32 m1, u32& hu, u32& hv) {   // ru, rv: the relation table's sums, wr their window
+DEV u32 turned(u32 u, u32 v, u32 ru, u32 rv, const float* d, const Window& w, const Window& wr, float margin, int leak, u32 m0, u32 m1, u32& hu, u32& hv) {   // ru, rv: the relation table's sums, wr their window
     const float one = BYTES ? 64.f / (float)(BYTES ? BYTES : 1) : 1.f;
     const float s[4] = {__uint_as_float((u & 0xFFFFu) | 0x45C00000u) - 6160.f + d[0], __uint_as_float(joined(u, 0x45C0u, 16)) - 6160.f + d[1],
                         __uint_as_float((v & 0xFFFFu) | 0x45C00000u) - 6160.f + d[2], __uint_as_float(joined(v, 0x45C0u, 16)) - 6160.f + d[3]};
@@ -165,7 +166,7 @@ DEV u32 turned(u32 u, u32 v, u32 ru, u32 rv, const float* d, const Window& w, co
         const float x = s[j] * one, y = o[j] * one;
         c[j] = __saturatef(inside_of(x, w) + inside_of(y, wr));
         int k = (int)(c[j] * 255.f + 0.5f);
-        k = k < 3 ? 0 : k < 5 ? 5 : k > 250 && k < 255 ? 250 : k;   // what lies between is for marks
+        k = k < 3 ? leak : k < 5 ? 5 : k > 250 && k < 255 ? 250 : k;   // what lies between is for marks
         const float dx = x - w.top + w.half, dy = y - wr.top + wr.half;                  // how far each sum lies from the middle of its window,
         const float ex = fabsf(dx) - w.half, ey = fabsf(dy) - wr.half;                   // and how far outside. The one that is farther out counts
         const bool other = ey > ex;
@@ -252,7 +253,7 @@ DEV void put_shares(float2* zs, const float (&z)[4][8], int first, int end, int 
 //   cc [32][SLOTS / 16][8][16] words out: the roots' bytes, a word holds two lanes of view q in its lower half and those of view q + 8 in the upper one,
 //   zs [SLOTS][16] out: a view's share of the second layer's sums, the steps of its numbers already taken out. early, with NEST: the part that its tiles have in it.
 extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* most,
-                                                              const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early, float top, float wide, float rel_top, float rel_wide, float margin) {
+                                                              const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early, float top, float wide, float rel_top, float rel_wide, float margin, int leak) {
     const Window win = window(top, wide), rel_win = window(rel_top, rel_wide);
     int unit = blockIdx.x;
     if (unit >= ustart[BLOCKS]) return;
@@ -340,10 +341,10 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                     h1[j] = parts(gate ? 0x10001000u : m1[j], of_lane(m1[j], lane | 3));
                 }
             } else if (BYTES) {
-                c.x = turned(a0.x, a1.x, r0.x, r1.x, d[0], win, rel_win, margin, m0, m1, h0[0], h1[0]);
-                c.y = turned(a0.y, a1.y, r0.y, r1.y, d[1], win, rel_win, margin, m0, m1, h0[1], h1[1]);
-                c.z = turned(a0.z, a1.z, r0.z, r1.z, d[2], win, rel_win, margin, m0, m1, h0[2], h1[2]);
-                c.w = turned(a0.w, a1.w, r0.w, r1.w, d[3], win, rel_win, margin, m0, m1, h0[3], h1[3]);
+                c.x = turned(a0.x, a1.x, r0.x, r1.x, d[0], win, rel_win, margin, leak, m0, m1, h0[0], h1[0]);
+                c.y = turned(a0.y, a1.y, r0.y, r1.y, d[1], win, rel_win, margin, leak, m0, m1, h0[1], h1[1]);
+                c.z = turned(a0.z, a1.z, r0.z, r1.z, d[2], win, rel_win, margin, leak, m0, m1, h0[2], h1[2]);
+                c.w = turned(a0.w, a1.w, r0.w, r1.w, d[3], win, rel_win, margin, leak, m0, m1, h0[3], h1[3]);
             } else {
                 c.x = activate(a0.x, a1.x, d[0], h0[0], h1[0]);
                 c.y = activate(a0.y, a1.y, d[1], h0[1], h1[1]);

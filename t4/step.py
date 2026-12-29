@@ -15,7 +15,7 @@ gates, as net.gated() makes one, and one with regions of the king's places, as n
 
 bytes={"one": 64, "tops": [2, 2], "margin": 0.25, "push": 4, "over": 20000} is for an engine that keeps its lanes in bytes with so many steps to 1.0, see BYTES in board.h. tops: the upper ends
 of the windows of the board's sums and of the relation table's. A network that has never known them has many a sum outside. So the windows reach from -16 to 16 in the beginning, get to their places
-after so many steps, and in between each end moves by the same factor in every step. A run with engine=True has them at their places from the start and pushes nothing"""
+after so many steps, and in between each end moves by the same factor in every step. leak: a lane that is off counts on the way back as one that is on by so many 255ths, fewer as the rate falls. A run with engine=True has them at their places from the start and pushes nothing"""
 import copy
 import math
 import os
@@ -217,6 +217,9 @@ class Step:
             self.relation.sums(o, L.uses, L.counts, self.board.xr)
         if self.bytes:
             self.board.windows = self.windows(self.at_last)
+            if self.bytes.get("leak") and not self.engine:
+                leak = round(self.bytes["leak"] * (1 + math.cos(math.pi * self.done / self.steps)) / 2)
+                self.board.leak = leak if leak > 4 else 0   # smaller ones are marks
         with T("forward"):
             self.board.forward(o, L.lists)
         with T("tail"):

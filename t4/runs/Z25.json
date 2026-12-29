@@ -1,0 +1,16 @@
+{
+  "like": "Z19",
+  "name": "Z25",
+  "what": "Z19 with a leak: a lane that is off hears a sixteenth of what one at its limit would hear, less and less as the rate falls. Today it hears nothing until its sum nears the end of the window",
+  "bytes": {
+    "one": 90,
+    "tops": [
+      1.3,
+      1.3888888888888888
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 1,
+    "leak": 16
+  }
+}
