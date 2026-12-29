@@ -144,7 +144,7 @@ DEV u32 activate(u32 u, u32 v, const float* d, u32& hu, u32& hv) {   // two lane
 }
 
 // With BYTES. The same as activate() for sums that come round, with marks for those beyond edge
-DEV u32 turned(u32 u, u32 v, const float* d, float limit, float edge, u32& hu, u32& hv) {
+DEV u32 turned(u32 u, u32 v, const float* d, float limit, float edge, u32 m0, u32 m1, u32& hu, u32& hv) {
     const float s[4] = {__uint_as_float((u & 0xFFFFu) | 0x45C00000u) - 6160.f + d[0], __uint_as_float(joined(u, 0x45C0u, 16)) - 6160.f + d[1],
                         __uint_as_float((v & 0xFFFFu) | 0x45C00000u) - 6160.f + d[2], __uint_as_float(joined(v, 0x45C0u, 16)) - 6160.f + d[3]};
     float c[4];
@@ -154,7 +154,7 @@ DEV u32 turned(u32 u, u32 v, const float* d, float limit, float edge, u32& hu, u
         c[j] = __saturatef(s[j] - 2.f * limit * floorf((s[j] + limit) / (2.f * limit)));
         int k = (int)(c[j] * 255.f + 0.5f);
         k = k == 1 ? 0 : k == 2 ? 3 : k == 253 || k == 254 ? 252 : k;   // these are marks
-        if (fabsf(s[j]) > edge) k = (c[j] > 0.5f ? 253 : 1) + (s[j] > 0.f);
+        if (fabsf(s[j]) > edge && !((j < 2 ? m0 : m1) & 0x8000u)) k = (c[j] > 0.5f ? 253 : 1) + (s[j] > 0.f);
         all |= (u32)k << (8 * j);
     }
     hu = squares(c[0], c[1]);
@@ -322,10 +322,10 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                     h1[j] = parts(gate ? 0x10001000u : m1[j], of_lane(m1[j], lane | 3));
                 }
             } else if (BYTES) {
-                c.x = turned(a0.x, a1.x, d[0], limit, edge, h0[0], h1[0]);
-                c.y = turned(a0.y, a1.y, d[1], limit, edge, h0[1], h1[1]);
-                c.z = turned(a0.z, a1.z, d[2], limit, edge, h0[2], h1[2]);
-                c.w = turned(a0.w, a1.w, d[3], limit, edge, h0[3], h1[3]);
+                c.x = turned(a0.x, a1.x, d[0], limit, edge, m0, m1, h0[0], h1[0]);
+                c.y = turned(a0.y, a1.y, d[1], limit, edge, m0, m1, h0[1], h1[1]);
+                c.z = turned(a0.z, a1.z, d[2], limit, edge, m0, m1, h0[2], h1[2]);
+                c.w = turned(a0.w, a1.w, d[3], limit, edge, m0, m1, h0[3], h1[3]);
             } else {
                 c.x = activate(a0.x, a1.x, d[0], h0[0], h1[0]);
                 c.y = activate(a0.y, a1.y, d[1], h0[1], h1[1]);
@@ -387,7 +387,8 @@ DEV void split(int wa, int wb, u32& hi, u32& lo) {   // two weights into the sum
 
 // What the kernels need beside the lists. Half of the rows have no view in a batch, and backward() leaves those alone, although their momentum would still move them: used [96][24], zero
 // before, gets a bit for each row that a batch uses. The view's own king is in no list, so a block that has views gets its row here.
-// And the dense rows leave the lists, in place: dplace [96][768] is a row's number among its block's dense ones plus 1, or 0. mask [SLOTS][4]: dense row 8k + 2s + h is bit k + 16h of word s.
+// And the dense rows leave the lists, in place: dplace [96][768] is a row's number among its block's dense ones plus 1, or 0. mask [SLOTS][4]: dense row 8k + 2s + h is bit k + 16h of word s,
+// and with BYTES bit 15 of every word says that nobody has the slot.
 // most, zero before: how many rows the longest list of a group still has. slot_view: -1 for a slot without a view, whose list is an old one.
 extern "C" __global__ __launch_bounds__(1024) void sort_out(const int* bg, const int* slot_view, const u8* dplace, u16* lists, u32* mask, u32* used, int* most) {
     __shared__ u32 bits[BLOCKS * 24];
@@ -411,7 +412,8 @@ extern "C" __global__ __launch_bounds__(1024) void sort_out(const int* bg, const
             }
         }
         for (int i = n; i < j; ++i) l[i] = 0;
-        ((uint4*)mask)[v] = make_uint4(m[0], m[1], m[2], m[3]);
+        const u32 nobody = BYTES && slot_view[v] < 0 ? 0x8000u : 0u;   // nothing pushes the lanes of a slot without a view
+        ((uint4*)mask)[v] = make_uint4(m[0] | nobody, m[1] | nobody, m[2] | nobody, m[3] | nobody);
         if (slot_view[v] >= 0) atomicMax(most + (v >> 4), n);
     }
     __syncthreads();
