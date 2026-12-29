@@ -15,7 +15,7 @@ A step reads 131,072 positions. It takes 35 milliseconds, so the card works thro
 | `board.h`, `board.py` | the table of pieces and squares by the place of the own king, the first layer and the second |
 | `pairs.h`, `pairs.py` | the table of attacks, pawn shapes, balance and passed pawns |
 | `tail.h`, `tail.py`, `smalls.py` | the small layers and the loss, other forms of them for experiments |
-| `curve.py` | how a loss of another power than the cube reads the values, so that they keep their spread |
+| `curve.py` | how a loss reads the values so that they keep their spread under another power or another mix |
 | `step.py` | one whole training step |
 | `ref.py` | the same step in plain PyTorch, slow and simple. Every kernel is compared with it |
 | `heldout.py`, `kinds.py` | how far a network is from Leela on positions that it never trained on |

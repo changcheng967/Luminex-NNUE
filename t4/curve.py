@@ -1,20 +1,20 @@
-"""The curve by which a loss of another power than the cube reads a network's values.
+"""The curve by which a loss reads a network's values, so that a run with another loss or another mix of positions leaves the values their spread.
 
-Where a network cannot see through a position it says what its loss asks for: of positions that are won three times in ten and lost else the cube makes 0.40, the square 0.30. So another power gives the
-values another spread, and the margins of our search are made for the cube's. Two networks of December 2026 lost 29 Elo (the square) and 10 (the fourth power) that way. This curve keeps the spread. The loss
-does not read a value v as logistic(v / 400) any more but as the score that positions with this value have under the new power, for each readout by itself. At the start such a loss asks for no other
-spread, so what it teaches is which position is the better one.
+Where a network cannot see through a position it says what its loss asks for: of positions that are won three times in ten and lost else the cube makes 0.40, the square 0.30. So another power of the
+error gives the values another spread, and so does another mix, while the margins of our search are made for the one that they have. Two networks of December 2026 lost 29 Elo (the square) and 10 (the
+fourth power) that way. With a curve the loss does not read a value v as logistic(v / 400) but as the score that the start network's positions with this value have under the run's own loss and mix, for
+each readout by itself. Such a loss asks the start for no other spread, and what it teaches is which position is the better one.
 
     kept = read(count(S.values, batches), 2)        batches gives (rec, weight), kept has the knots for tail.Tail.bend() and `pull`, by which the weights are multiplied
 
-The knots are logarithms of the odds. Positions to which a network gives one value have one centre under the cube, x, and one under the new power, y, and the curve leads from every x to its y. So what the
-cube would put at x the new loss puts there too, whether or not the network has come to rest. For the power 3 this is the logistic function itself. `pull` brings the gradient to the size that the cube's has, since Adam's epsilon is made for that."""
+The knots are logarithms of the odds. For a network that has come to rest under the cube on the same mix the curve of the power 3 is the logistic function itself. `pull` brings the gradient to the size that
+it has under the cube without a curve, since Adam's epsilon is made for that."""
 import torch
 
 import heldout
 
 STEP, KNOTS, PARTS = 50.0, 65, 1024   # centipawns between two knots, their number (the middle one is nought), and the parts in which scores are counted
-ENOUGH = 3000                         # so many positions make a knot good. Beyond the last good one a curve goes on as it went before
+ENOUGH = 2000                         # so many positions make a knot good. Beyond the last good one a curve goes on as it went before, and a readout with too few good ones takes its neighbour's
 LEAST = 0.2                           # of the logistic function's slope, that a curve always has
 
 
@@ -47,27 +47,19 @@ def centre(many, power):
     return (low + high) / 2
 
 
-def through(at, x, y):
-    """Straight lines through the points (x, y), x rising, read at the places `at`. The outer four lines give the way beyond the ends"""
-    k = torch.searchsorted(x, at).clamp(1, len(x) - 1)
-    inside = y[k - 1] + (at - x[k - 1]) * (y[k] - y[k - 1]) / (x[k] - x[k - 1])
-    before, after = (y[0] + (at - x[0]) * (y[4] - y[0]) / (x[4] - x[0])), (y[-1] + (at - x[-1]) * (y[-1] - y[-5]) / (x[-1] - x[-5]))
-    return torch.where(at < x[0], before, torch.where(at > x[-1], after, inside))
-
-
 def read(counted, power):
     many, sizes = counted
     dev = many.device
     plain = ((torch.arange(KNOTS, dtype=torch.float64, device=dev) - (KNOTS - 1) / 2) * STEP / heldout.SCALE).expand(8, KNOTS)
-    cube, new = (torch.logit(centre(many, p), 1e-4) for p in (3, power))
-    knots = plain.clone()
-    for b in range(8):
-        good = sizes[b] >= ENOUGH
-        if int(good.sum()) < 8:
-            raise ValueError(f"the readout {b} has only {int(good.sum())} knots with {ENOUGH} positions and more")
-        x = cube[b, good]
-        x = torch.cummax(x, 0)[0] + 1e-6 * torch.arange(len(x), device=dev)   # the ends are noisy
-        knots[b] = through(plain[b], x, new[b, good])
+    knots, x = torch.logit(centre(many, power), 1e-4), torch.arange(KNOTS, device=dev)
+    for b in range(7, -1, -1):
+        good = (sizes[b] >= ENOUGH).nonzero()[:, 0]
+        if len(good) < 8 and b < 7:
+            knots[b] = knots[b + 1]
+            continue
+        a, z = int(good[0]), int(good[-1])
+        before, after = knots[b, a] + (x - a) * (knots[b, a + 4] - knots[b, a]) / 4, knots[b, z] + (x - z) * (knots[b, z] - knots[b, z - 4]) / 4
+        knots[b] = torch.where(x < a, before, torch.where(x > z, after, knots[b]))
     rise = (knots[:, 1:] - knots[:, :-1]).clamp(min=LEAST * STEP / heldout.SCALE)   # a curve that fell would turn the loss round
     middle = KNOTS // 2
     first = knots[:, middle] - rise[:, :middle].sum(1)
@@ -100,14 +92,14 @@ if __name__ == "__main__":   # a check that needs no card
     won = (torch.rand(n, generator=g) < torch.sigmoid(v / 400)).float()   # decided positions that the network knows by their odds alone, and the cube would make sqrt(odds) of them
     label = torch.where(won > 0, 1500, -1500).short()
     rec[:, 24:26] = label[:, None].contiguous().view(torch.uint8).view(-1, 2)
-    kept = read(count(lambda x: v, [(rec, torch.ones(n))]), 2)
+    counted = count(lambda x: v, [(rec, torch.ones(n))])
+    kept = read(counted, 2)
     print(text(kept))
     low, high = (1 / (1 + 2.718281828 ** (s * 3.75)) for s in (1, -1))
-    p = torch.sigmoid(torch.linspace(-3, 3, 41, dtype=torch.float64))
-    square, odds = p * high + (1 - p) * low, (p / (1 - p)).sqrt()
-    cube, line = (low + odds * high) / (1 + odds), (torch.arange(KNOTS, dtype=torch.float64) - 32) * 50
-    off = max(float((400 * through(torch.logit(cube), line / 400, torch.tensor(row, dtype=torch.float64)) - 400 * torch.logit(square)).abs().max()) for row in kept["knots"])
-    print(f"what the cube puts at {400 * float(torch.logit(cube[0])):.0f} to {400 * float(torch.logit(cube[-1])):.0f} centipawns is read as what the square makes of it, to {off:.1f} centipawns")
-    same = torch.tensor(read(count(lambda x: v, [(rec, torch.ones(n))]), 3)["knots"]) * 400
-    print(f"the cube's own curve is the logistic function to {float((same - line).abs().max()):.2g} centipawns")
-    assert off < 40 and (same - line).abs().max() < 1   # the ends of the first are beyond the last good knots
+    line = (torch.arange(KNOTS, dtype=torch.float64) - 32) * 50
+    p = torch.sigmoid(line / 400)
+    odds = (p / (1 - p)).sqrt()
+    for power, want in ((2, p * high + (1 - p) * low), (3, (low + odds * high) / (1 + odds))):
+        off = 400 * (torch.tensor(read(counted, power)["knots"], dtype=torch.float64) - torch.logit(want))[:, 20:45].abs().max()
+        print(f"the power {power}: the curves are the true ones between -600 and 600 to {float(off):.1f} centipawns")
+        assert off < 30
