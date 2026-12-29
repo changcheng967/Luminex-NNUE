@@ -9,6 +9,7 @@ minutes() { echo $((($(date +%s) - $(date -d "$CI_JOB_STARTED_AT" +%s)) / 60)); 
 code=0
 while [ $code = 0 ] && [ "$(minutes)" -lt 140 ]; do bash t4/ci/newest.sh t4-v9 t4/ci/train.sh "card$k"; code=$?; done
 [ $code = 3 ] || [ "$(minutes)" -lt 150 ] || exit 0   # else a run has failed early, or none is left, and the card scores in the meantime
+[ "$k" != 2 ] || python t4/relux.py || echo "relux.py has failed, the scoring goes on"   # what still stands in binpacks alone becomes luxpack first, once
 export STAYS=1
 case $k in 1) set -- step 0 2 ;; 2) set -- tree 1 2 ;; 3) set -- step 1 2 ;; *) set -- tree 0 2 ;; esac
 exec bash t4/ci/score.sh "$@"

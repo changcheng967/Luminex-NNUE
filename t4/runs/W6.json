@@ -6,5 +6,6 @@
   "seed": 546,
   "start": {
     "run": "W5"
-  }
+  },
+  "save_minutes": 85
 }
