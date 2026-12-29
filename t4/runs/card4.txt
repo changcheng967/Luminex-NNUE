@@ -1,3 +1,4 @@
-# card 4, see ci/card.sh. W7, the full run at twice the rate, stood here until December 29: cooled down it was level with V4 (Q18), so more steps on the same shape win nothing
+# card 4, see ci/card.sh. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
 B10
 B14
+Z11

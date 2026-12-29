@@ -1,0 +1,16 @@
+{
+  "like": "V4",
+  "name": "B22",
+  "what": "V4, the 800,000 steps that cool the full run's end down, with the lanes in bytes: 45 steps to 1.0, the board's sums in a window from -3.89 to 1.80 and the relation table's in one from -3.56 to 2.13. The windows reach from -16 to 16 in the beginning and get to their places at step 200,000. V4 is the control: what this one ends above it is the price of the smaller lanes once a network had the time to get used to them",
+  "worst": 1000,
+  "bytes": {
+    "one": 45,
+    "tops": [
+      1.8,
+      2.1333333333333333
+    ],
+    "margin": 0.25,
+    "push": 4,
+    "over": 200000
+  }
+}
