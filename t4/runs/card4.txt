@@ -1,4 +1,4 @@
 # card 4, see ci/card.sh. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
-Z20
+Z21
 Q32
 W8

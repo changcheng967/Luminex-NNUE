@@ -5,7 +5,7 @@
   "steps": 4000000,
   "lr": 0.00088,
   "start": {
-    "run": "Z20"
+    "run": "Z21"
   },
   "bytes": {
     "one": 90,
@@ -20,10 +20,8 @@
   "worst": 1000,
   "more": [
     "step-luxpack",
-    "tree-luxpack",
-    "still-luxpack"
+    "tree-luxpack"
   ],
-  "lift": 0.09,
   "sources": {
     "games": {
       "ring": 100000000,
@@ -56,12 +54,6 @@
     "ex": {
       "rows": 0.045,
       "weight": 0.015,
-      "ring": 10000000,
-      "draws": 4
-    },
-    "sh": {
-      "rows": 0.06,
-      "weight": 0.03,
       "ring": 10000000,
       "draws": 4
     }

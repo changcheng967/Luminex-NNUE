@@ -1,9 +1,9 @@
 {
   "like": "Q4",
   "name": "Q32",
-  "what": "Z20's fit to the engine's whole numbers with lanes in bytes, on its own mix",
+  "what": "Z21's fit to the engine's whole numbers with lanes in bytes, on its own mix",
   "start": {
-    "run": "Z20"
+    "run": "Z21"
   },
   "worst": 1000,
   "bytes": {
@@ -18,10 +18,8 @@
   },
   "more": [
     "step-luxpack",
-    "tree-luxpack",
-    "still-luxpack"
+    "tree-luxpack"
   ],
-  "lift": 0.09,
   "sources": {
     "games": {
       "ring": 100000000,
@@ -54,12 +52,6 @@
     "ex": {
       "rows": 0.045,
       "weight": 0.015,
-      "ring": 10000000,
-      "draws": 4
-    },
-    "sh": {
-      "rows": 0.06,
-      "weight": 0.03,
       "ring": 10000000,
       "draws": 4
     }
