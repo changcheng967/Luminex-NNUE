@@ -149,8 +149,9 @@ DEV u32 activate(u32 u, u32 v, const float* d, u32& hu, u32& hv) {   // two lane
 }
 
 // With BYTES. The same as activate() for sums that come round, with marks for those beyond edge
-struct Window { float top, wide; };
-DEV float inside_of(float s, const Window& w) { return s - w.wide * (floorf((s - w.top) / w.wide) + 1.f); }
+struct Window { float top, wide, turn, half; };   // turn: 1 / wide, half: wide / 2
+DEV Window window(float top, float wide) { Window w = {top, wide, 1.f / wide, 0.5f * wide}; return w; }
+DEV float inside_of(float s, const Window& w) { return s - w.wide * (floorf((s - w.top) * w.turn) + 1.f); }
 DEV u32 turned(u32 u, u32 v, u32 ru, u32 rv, const float* d, const Window& w, const Window& wr, float margin, u32 m0, u32 m1, u32& hu, u32& hv) {   // ru, rv: the relation table's sums, wr their window
     const float one = BYTES ? 64.f / (float)(BYTES ? BYTES : 1) : 1.f;
     const float s[4] = {__uint_as_float((u & 0xFFFFu) | 0x45C00000u) - 6160.f + d[0], __uint_as_float(joined(u, 0x45C0u, 16)) - 6160.f + d[1],
@@ -164,10 +165,10 @@ DEV u32 turned(u32 u, u32 v, u32 ru, u32 rv, const float* d, const Window& w, co
         c[j] = __saturatef(inside_of(x, w) + inside_of(y, wr));
         int k = (int)(c[j] * 255.f + 0.5f);
         k = k < 3 ? 0 : k < 5 ? 5 : k > 250 && k < 255 ? 250 : k;   // what lies between is for marks
-        const float x1 = x - w.top, x0 = w.top - w.wide - x, y1 = y - wr.top, y0 = wr.top - wr.wide - y;   // how far out each sum lies above and below
-        const bool other = fmaxf(y1, y0) > fmaxf(x1, x0);   // the sum that is farther out counts
-        const float above = other ? y1 : x1, below = other ? y0 : x0;
-        if (fmaxf(above, below) > -margin && !((j < 2 ? m0 : m1) & 0x8000u)) k = (c[j] > 0.5f ? 251 : 1) + (other ? 2 : 0) + (above > below);
+        const float dx = x - w.top + w.half, dy = y - wr.top + wr.half;                  // how far each sum lies from the middle of its window,
+        const float ex = fabsf(dx) - w.half, ey = fabsf(dy) - wr.half;                   // and how far outside. The one that is farther out counts
+        const bool other = ey > ex;
+        if (fmaxf(ex, ey) > -margin && !((j < 2 ? m0 : m1) & 0x8000u)) k = (c[j] > 0.5f ? 251 : 1) + (other ? 2 : 0) + ((other ? dy : dx) > 0.f);
         all |= (u32)k << (8 * j);
     }
     hu = squares(c[0], c[1]);
@@ -251,7 +252,7 @@ DEV void put_shares(float2* zs, const float (&z)[4][8], int first, int end, int 
 //   zs [SLOTS][16] out: a view's share of the second layer's sums, the steps of its numbers already taken out. early, with NEST: the part that its tiles have in it.
 extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* most,
                                                               const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early, float top, float wide, float rel_top, float rel_wide, float margin) {
-    const Window win = {top, wide}, rel_win = {rel_top, rel_wide};
+    const Window win = window(top, wide), rel_win = window(rel_top, rel_wide);
     int unit = blockIdx.x;
     if (unit >= ustart[BLOCKS]) return;
     int b = block_of(ustart, unit), king = JOINED ? 0 : KING_ROW(b) * 4;
