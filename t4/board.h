@@ -86,9 +86,13 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 // than `margin` inside its window or outside: 1 to 4 where the activation reads less than a half and 251 to 254 elsewhere, each in the order board's sum below, above, table's sum below, above.
 // backward() pushes the rows of this sum back by push, in units of a lane over 1024, whatever the second layer wants. No sum gets lost, so rows can come and go in any order as long as the last one
 // is inside. A lane that is off hears nothing at all. With `leak` its root's byte is that number in place of 0, so on the way back it counts as a lane that is on by leak / 255, and forward it stays
-// off. Activations that live with sums that come round: Ni and others 2021 (WrapNet). Weights that never let a sum out: Colbert and others 2023 (A2Q)
+// off. With INWARD a lane at one of its limits hears those wishes of the second layer that lead back inside, and no others: one that is off counts as on by rise / 255 for a wish upward, one at its
+// upper limit by fall / 255 for a wish downward. Activations that live with sums that come round: Ni and others 2021 (WrapNet). Weights that never let a sum out: Colbert and others 2023 (A2Q)
 #ifndef BYTES
 #define BYTES 0
+#endif
+#ifndef INWARD
+#define INWARD 0
 #endif
 // What the second layer reads then is a lane times itself, shifted down by three bits, from 33 steps on by four, from 46 on by five, from 64 on by six and from 91 on by seven, halves upward: from 0
 // to LEVELS, at most 127 (128 with 32 steps)
@@ -503,7 +507,7 @@ DEV void put_w2(float* o, float* d, int q, int s) {   // one warp's share of a k
 // Two lanes (2w and 2w + 1) of two views on their way back. x: the four roots' bytes as forward() left them. f: the second layer's weights of these lanes, z0 and z1: the
 // gradient at its outputs 0 to 7 and 8, all as the tensor cores want them, so that f * z times a root is the gradient in the lane's units over 1024. t0 and t1: the
 // same gradient turned round for the second layer's own weights, whose sums are d. a and b: the two views' words. n0, n1: the same numbers as half floats, a lane's for both views.
-DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1, float push, bool shared, u32& ra, u32& rb) {
+DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1, float push, float rise, float fall, bool shared, u32& ra, u32& rb) {
     const u32 y0 = (x & 0x00FF00FFu) | 0x64006400u, y1 = ((x >> 8) & 0x00FF00FFu) | 0x64006400u;   // 1024 + root, lane 2w of both views and lane 2w + 1
     const u32 k0 = add2(y0, 0xE400E400u), k1 = add2(y1, 0xE400E400u);
     const u32 s0 = mul2(k0, sub2_unit(0x64FF64FFu, y0)), s1 = mul2(k1, sub2_unit(0x64FF64FFu, y1));   // a lane at its limit, root 255, has no slope
@@ -516,7 +520,16 @@ DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float*
     float g0 = 0.f, g1 = 0.f, g2 = 0.f, g3 = 0.f;
     if (BYTES) {   // a marked lane has the push alone, for the rows of one of its two sums. folded: 251 to 254 become 4 to 1. shared: a lane of the relation table, whose words are ra and rb
         const u32 folded = x ^ ((x >> 7 & 0x01010101u) * 255u), marked = (folded + 0x7F7F7F7Fu) & ~(folded + 0x7B7B7B7Bu) & 0x80808080u;
-        float g[4] = {e0 * lower(s0), e2 * lower(s1), e1 * upper(s0), e3 * upper(s1)}, o[4] = {g[0], g[1], g[2], g[3]};   // in the order of the bytes
+        float g[4] = {e0 * lower(s0), e2 * lower(s1), e1 * upper(s0), e3 * upper(s1)};   // in the order of the bytes
+        if (INWARD) {
+            const float e[4] = {e0, e2, e1, e3};
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const u32 k = x >> (8 * j) & 255u;
+                g[j] = k == 0u ? fminf(e[j], 0.f) * rise : k == 255u ? fmaxf(e[j], 0.f) * fall : g[j];   // a gradient above 0 takes a lane down
+            }
+        }
+        float o[4] = {g[0], g[1], g[2], g[3]};
         if (marked)
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
@@ -619,7 +632,7 @@ DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's
 // A warp takes a group, eight views at a time. A thread has four lanes of two of them, so a warp has two sets of 16 lanes and every product has lanes for its rows and views for its columns.
 extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* most, const int* gkind,
                                                                const uint4* lists, const int* dense, const int* sets, const u32* mask, const u32* cc, const u32* gzh, const uint4* w2b, const float* gain, u32* gx,
-                                                               float* dw2, int* dbias, const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed, float push) {
+                                                               float* dw2, int* dbias, const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed, float push, float rise, float fall) {
     const int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31, king = JOINED ? 1 : KING_ROW(b);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3;
     for (int i = tid; i < (int)(sizeof(Room) / 16); i += BW * 32) ((uint4*)room)[i] = make_uint4(0u, 0u, 0u, 0u);
@@ -680,8 +693,8 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
                 } else if (GATED) {
                     two_pairs(x0, x1, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, a1, e1, n2, n3);
                 } else {
-                    two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, push, t < GT, ra0, re0);
-                    two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1, n2, n3, push, t < GT, ra1, re1);
+                    two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, push, rise, fall, t < GT, ra0, re0);
+                    two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1, n2, n3, push, rise, fall, t < GT, ra1, re1);
                 }
                 const u32 m = __byte_perm(ms[h * 16], ms[h * 16 + 32], half);   // row 8k + q of both views in the bits k of the two halves
 #pragma unroll
