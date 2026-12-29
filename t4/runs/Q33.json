@@ -1,0 +1,53 @@
+{
+  "like": "Q4",
+  "name": "Q33",
+  "what": "Q4's fit of V4 with 3 percent of the weight on sharp positions out of our own searches, each with the value of its best quiet move. The tables stand still, so nothing is learned by heart, and the small layers alone show what the lesson is worth",
+  "more": [
+    "step",
+    "tree",
+    "still-luxpack"
+  ],
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0567,
+      "weight": 0.0178,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0234,
+      "weight": 0.0089,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.011,
+      "weight": 0.0033,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "sh": {
+      "rows": 0.06,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    }
+  },
+  "lift": 0.09
+}

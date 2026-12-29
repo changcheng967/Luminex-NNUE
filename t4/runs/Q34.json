@@ -1,0 +1,53 @@
+{
+  "like": "Q4",
+  "name": "Q34",
+  "what": "Q33 with 10 percent of the weight on such positions",
+  "more": [
+    "step",
+    "tree",
+    "still-luxpack"
+  ],
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0567,
+      "weight": 0.0178,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0234,
+      "weight": 0.0089,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.045,
+      "weight": 0.0225,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.011,
+      "weight": 0.0033,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "sh": {
+      "rows": 0.15,
+      "weight": 0.1,
+      "ring": 10000000,
+      "draws": 4
+    }
+  },
+  "lift": 0.09
+}
