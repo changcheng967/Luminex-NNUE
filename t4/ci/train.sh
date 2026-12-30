@@ -8,5 +8,8 @@ file=t4/runs/$run.json
 [ -f "$file" ] || file=t4/runs/$run.txt
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -o Acquire::Retries=3 install -y -qq g++ libcurl4-openssl-dev libzstd-dev ca-certificates > /dev/null || exit 1   # for the feeder
+# a check that waits goes first here too, see card.sh, or it would have to wait for the next job
+rm -rf /tmp/between
+if python t4/look.py /tmp/between; then (cd /tmp/between/* && timeout 60m bash t4/ci/look.sh) || echo "the look has failed, the card goes on"; fi
 python t4/train.py "$file" --data "$CI_PROJECT_DIR" "$@"
 case $? in 0) ;; 3) exit 3 ;; *) exit 1 ;; esac

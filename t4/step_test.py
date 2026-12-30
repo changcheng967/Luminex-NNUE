@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import heldout   # noqa: E402
 import net as files   # noqa: E402
 import sample   # noqa: E402
-from board import BLOCKS, LANES, ROWS, shut   # noqa: E402
+from board import BLOCKS, LANES, ROWS, Board, shut   # noqa: E402
 from ref import Reference   # noqa: E402
 from rows import FAMILIES   # noqa: E402
 from smalls import FORMS   # noqa: E402

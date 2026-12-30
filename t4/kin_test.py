@@ -72,6 +72,7 @@ for net, form, kind in ((net, None, True), (net, usual, True), (net, None, "all"
     kept = {k: v.clone() for k, v in P.kin.items()}
     order = torch.randperm(P.rows, device=dev)
     P.arrange(order)   # another order of the rows changes nothing
+    L.arrange(P.place)
     check(tag + "another order", all(torch.equal(kept[k], P.kin[k]) for k in kept) and torch.equal(P.eight, (P.round(), P.eight)[1]))
 
     for who, one in (("with parts", S), ("without", U)):
