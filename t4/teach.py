@@ -10,7 +10,8 @@ errs there as well, and at rest its own errors pull it nowhere: over all positio
 that at the teacher's still points where Leela's labels alone do, the loss and what each kind of position counts in it stay as they are, and the noise that both share is gone. The nearer the student comes the less
 is left. `slopes` takes off so much of the teacher's slope, times `part`, which goes with the rate of a run that cools, so the end is Leela's alone: what the student knows and the teacher does not would
 pull the wrong way for good. The gradients shrink with their noise, and epsilon with them.
-Several finished networks take turns, a step each. What one of them has by chance alone the others have not, so the student hears their mean, which four of ours have 2 percent nearer to Leela than each.
+Several finished networks take turns, a step each. What one of them has by chance alone the others have not, so the student hears their mean, which four of ours have 2 percent nearer to Leela than each, and
+4 percent with a fifth one that had grown from nothing on its own, although that one stands 3.4 percent behind them. `turns`: which of them speaks when, one that is in there twice counts twice.
 `labels` is the older way: the labels themselves lie so much of the way from Leela's score to the teacher's. It takes out less noise and changes what each kind of position counts.
 
 Known: a number of the same kind whose mean is nought, taken off to calm an estimate (control variates), for gradients with an older state of the same network (Johnson and Zhang 2013), and that a teacher's
@@ -34,8 +35,8 @@ def label_of(words):   # centipawns out of a record's last word
 
 
 class Teacher:
-    def __init__(self, nets, share, student, same=False, way="labels", forms=None, kept=False):
-        self.steps, self.turn = [], 0
+    def __init__(self, nets, share, student, same=False, way="labels", forms=None, kept=False, turns=None):
+        self.steps, self.turn, self.turns = [], 0, turns or range(len(nets))
         for net, form in zip(nets, forms or [{}] * len(nets)):
             step = Step(net, student.N, dev=student.dev, engine=True, **form)
             for k in ("lo", "mo", "ve", "mx", "big"):   # what only a step of its own would need
@@ -68,7 +69,7 @@ class Teacher:
 
     def __call__(self, rec, weight, part=1.0):
         laid = self.student.lay_out(rec) if self.same else None
-        said, words, share = self.steps[self.turn % len(self.steps)].forward(rec, self.ones, laid)[2][1], rec.view(torch.int64).view(-1, 4), self.share * (1 if self.stays else part)
+        said, words, share = self.steps[self.turns[self.turn % len(self.turns)]].forward(rec, self.ones, laid)[2][1], rec.view(torch.int64).view(-1, 4), self.share * (1 if self.stays else part)
         self.turn += 1
         goal = scores(label_of(words))
         if self.way == "labels":

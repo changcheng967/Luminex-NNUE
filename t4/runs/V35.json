@@ -1,20 +1,10 @@
 {
   "like": "V33",
   "name": "V35",
-  "what": "The second cooling of V9's hot run, V33's recipe in 600,000 steps from W16's newest state from step 50,000 on, with four finished networks of ours that take turns as teachers beside Leela: the slope that a position's loss has at their values is taken off, all of it at the beginning and none at the end, see teach.py",
-  "start": {
-    "run": "W16",
-    "from": 50000
-  },
-  "teacher": [
-    [
-      "Q4",
-      "V7",
-      "V16",
-      "V18"
-    ],
-    1.0,
-    "slopes"
-  ],
+  "what": "V40 with six finished networks of ours that take turns as teachers beside Leela, in 600,000 steps, which take as long: the slope that a position's loss has at their values is taken off, all of it at the beginning and none at the end, see teach.py. Four have the shape of the network on main, two grew from nothing with lanes in bytes and speak twice as often. By the look of December 30 what the four say together lies 2.0 percent nearer to Leela than each, and 4.0 with one of the other two",
+  "touch": true,
+  "start": {"run": "W16", "from": 50000},
+  "needs": {"V33-net": 1},
+  "teacher": [["Q4", "V33", "V7", "Z21", "V16", "V33", "V18", "Z21"], 1.0, "slopes"],
   "steps": 600000
 }
