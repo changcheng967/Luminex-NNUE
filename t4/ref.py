@@ -147,13 +147,13 @@ class Reference:
         for name, (q, s) in N.tail8(net).items():
             self.whole[name], self.scales[name] = q.to(device).float(), s.to(device)
             self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(127 if name != "W2" else self.levels if self.bytes else 128 if plain else 127))).to(device)
-        self.plain, self.rows = plain, rows or Rows(net.pawn, net.baln, device, getattr(net, "regions", None))
+        self.plain, self.rows = plain, rows or Rows(net.pawn, net.baln, device, getattr(net, "regions", None), getattr(net, "counts", False))
         self.gates = getattr(net, "gates", None)
         self.shared = relation_lanes(self.gates, device)
 
     def lanes(self, rec, rounding="float"):
         board, rel, cnt, _ = self.rows(rec)
-        men, table = rec[:, 27].repeat(2), self.board
+        men, table = (board >= 0).sum(1), self.board
         x = bag(table, board, men) if rounding != "bf16" else bf16(bag(bf16(table), board, men))
         r = bag(self.rel, rel, cnt)
         r = r if self.bytes else r.clamp(-511 / 128, 511 / 128)

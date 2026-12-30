@@ -2,7 +2,7 @@
 //
 // A view is the board as one side sees it. Ranks are counted from that side's own back rank, and files are mirrored where its king stands on files
 // a to d, so that a view's own king is always on files e to h. Every row is named by squares of the view and by own and other side.
-// The board table has 96 blocks of 768 rows: a view uses one row for each man on the board (view_key gives the block, view_planes the rest).
+// The board table has 96 blocks of 768 rows: a view uses one row for each man on the board (view_key gives the block, view_planes the rest), and with COUNTS rows for the men that are gone (left_row).
 // The relation table has 121,724 rows: attacks between men and pairs of pawns (attack_rows), then the pawn shapes, the balance of material and
 // the passed pawns (own_rows). A view uses 26 or 27 of them on average. More pawn shapes in the vocabulary are more rows.
 //
@@ -162,6 +162,14 @@ HD void view_planes(const Board& b, int black, u64* out) {
         out[t] = mirrored ? mirror(x) : x;
     }
 }
+
+// COUNTS: how many men of a kind (0 to 4, pawn to queen) a side has left, where it has fewer than at the start of a game, is a row of the block too, one for each kind and number. They stand where
+// no pawn ever stands, in the plane of the view's own pawns for its own men and in that of the other side's for the others. Square 0 stays free, since row 0 says that a list is over
+#ifndef COUNTS
+#define COUNTS 0
+#endif
+HD int left_row(int kind, int left) { const int k = kind ? 6 + 2 * kind + left : left; return k < 7 ? k + 1 : k + 49; }   // pawns 0 to 7, knights, bishops and rooks 0 or 1, no queen
+HD int all_of(int kind) { return kind == 0 ? 8 : kind == 4 ? 1 : 2; }
 
 // ---- lines and attacks. A slider's squares on a line come from hyperbola quintessence, known from the Chess Programming Wiki.
 
@@ -333,8 +341,9 @@ HD void own_rows(const Board& r, const u64* shapes, const u64* balances, List& w
 }
 
 #ifdef __CUDACC__
-// n records to the rows of their views, White's view of record i at place i and Black's at n + i: board [2n, 32] the rows of the board table with -1 after
-// the last man, rel [2n, cap] those of the relation table, of which the first cnt [2n] count (more than cap: the list is cut), key [2n] view_key's.
+#define PLACES_A_VIEW (COUNTS ? 42 : 32)
+// n records to the rows of their views, White's view of record i at place i and Black's at n + i: board [2n, PLACES_A_VIEW] the rows of the board table with -1 after
+// the last one, rel [2n, cap] those of the relation table, of which the first cnt [2n] count (more than cap: the list is cut), key [2n] view_key's.
 extern "C" __global__ void position_rows(const u64* rec, const u64* shapes, const u64* balances, const int* attacks, int* board, int* rel, int* cnt, int* key, int n, int cap) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -348,12 +357,14 @@ extern "C" __global__ void position_rows(const u64* rec, const u64* shapes, cons
     cnt[n + i] = black.n;
     for (int p = 0; p < 2; ++p) {
         int v = p * n + i, k = view_key(b, men, white_to_move, p, (men - 1) >> 2), m = 0;
-        int* out = board + (u64)v * 32;
+        int* out = board + (u64)v * PLACES_A_VIEW;
         u64 planes[12];
         view_planes(b, p, planes);
         for (int t = 0; t < 12; ++t)
             for (u64 x = planes[t]; x; x &= x - 1) out[m++] = (k >> 4) * 768 + t * 64 + first64(x);
-        for (; m < 32; ++m) out[m] = -1;
+        for (int t = 0; COUNTS && t < 10; ++t)
+            if (count64(planes[t]) < all_of(t >> 1)) out[m++] = (k >> 4) * 768 + (t & 1) * 64 + left_row(t >> 1, count64(planes[t]));
+        for (; m < PLACES_A_VIEW; ++m) out[m] = -1;
         key[v] = k;
     }
 }

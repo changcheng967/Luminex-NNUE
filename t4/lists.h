@@ -29,6 +29,9 @@ typedef unsigned char u8;
 #define DOUBLE_FILES 0    // 1: the book has windows of two files, see rows.h
 #endif
 #define FROM_BOOK (DOUBLE_FILES ? 14 : 7)   // a view's rows that come out of the book
+#ifndef COUNTS
+#define COUNTS 0          // 1: rows for the men that are gone stand in the board's lists, see rows.h
+#endif
 #define PAIRS (87 - FROM_BOOK)              // pairs of men that are told, about 60 are the most seen. With the rows from the book and nine zeros they fill a list of 96
 
 // The bits of a man's word: his row of the board table in White's view (0 to 9) and in Black's (16 to 25), his square (26 to 31) and what he does
@@ -60,7 +63,7 @@ struct __align__(16) Work {   // a warp's
     u32 man[66];           // by square + 1, 0 where nobody stands
     u32 knight[4], unused[2];
     uint2 pair[PAIRS + 5];
-    u8 square[64];         // of the men in their order, the second half is never used
+    u8 square[64];         // of the men in their order. The second half has the rows for the men that are gone, as White's view has them
 };
 static_assert(sizeof(Tables) == 3328 && sizeof(Work) % 16 == 0, "lists.py lays the tables out so, and the workspace is cleared in pieces of 16 bytes");
 
@@ -124,6 +127,8 @@ DEV u32 two_files(u32 lo, u32 hi, int shift, bool turned) {   // the pawns of tw
     return turned ? ((x & 0x555u) << 1) | ((x >> 1) & 0x555u) : x;
 }
 
+DEV int left_row(int kind, int left) { const int k = kind ? 6 + 2 * kind + left : left; return k < 7 ? k + 1 : k + 49; }   // as in rows.h
+
 DEV u32 mirrored(u32 x) { return ((x & 0x9249u) << 2) | ((x >> 2) & 0x9249u) | (x & 0x12492u); }   // the first and third of those files change places
 
 DEV u32 file_kind(u32 own, u32 other, int f) {   // what the pawns do on one of them, as file_kind() in rows.h
@@ -133,7 +138,7 @@ DEV u32 file_kind(u32 own, u32 other, int f) {   // what the pawns do on one of 
 
 // rec: records of 32 bytes. view_slot [2n]: the slots of White's views, then of Black's. small: Tables, then rays [8][64]. codes, moves and book: see lists.py.
 // lists [slots][32]: the rows of a view's men in the board table as places in a tile (64 bytes a row) without its own king, first those with an even number or first those
-// with an odd one by the slot, so that neighbouring slots differ in it, then zeros.
+// with an odd one by the slot, so that neighbouring slots differ in it, then with COUNTS those for the men that are gone, then zeros. Each of these has a free place, since its man has none.
 // uses [slots][96]: its rows of the relation table in four parts. First those with a place below HOT as places in a tile, ordered by parity as in lists, then those with a
 // place below MID and those with one below 65536, by their place, then the others by their place less 65536. Zeros fill up the first three to a multiple of four.
 // counts [slots]: where the four parts end, a byte each.
@@ -179,6 +184,19 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
         // ---- the board table's rows
         const u32 even = those(on && !(s & 1)), odd = those(on && (s & 1)), alike = s & 1 ? odd : even;
         const int rank = bits(alike & before), evens = bits(even);
+        u32 gone = 0u;   // the lanes that have such a row: 0 to 4 for White's pawns, knights, bishops, rooks and queens, 5 to 9 for Black's
+        if (COUNTS) {
+            int still = 8;
+#pragma unroll
+            for (int k = 0; k < 10; ++k) {
+                const u32 x = those(code == (u32)(k + k / 5));
+                if (lane == k) still = bits(x);
+            }
+            const int kind = lane % 5;
+            gone = those(lane < 10 && still < (kind == 0 ? 8 : kind == 4 ? 1 : 2));
+            if (gone & me) W.square[32 + bits(gone & before)] = (u8)(left_row(kind, still) + (lane < 5 ? 0 : 64));
+            together();
+        }
 #pragma unroll
         for (int v = 0; v < 2; ++v) {
             const u32 king = v ? black_king : white_king;
@@ -188,6 +206,8 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             u32 row = v ? (own >> 10) & 0xFFC0u : own << 6;
             if (king & me) { j = men - 1; row = JOINED ? row : 0; }
             if (!on) { j = lane; row = 0; }
+            const int e = j - (men - 1 + JOINED);   // which of these rows this place has
+            if (COUNTS && (!on || (king & me)) && e >= 0 && e < bits(gone)) row = (W.square[32 + e] ^ (v ? 64u : 0u)) << 6;
             lists[(u64)slot[v] * 32 + j] = (u16)row;
         }
 

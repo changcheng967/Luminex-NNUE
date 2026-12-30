@@ -1,11 +1,14 @@
 """lists.h against rows.h, which was compared with plain Python before, on all positions of the two held-out sets and on made up boards. Then its time, stage by stage.
-    python t4/lists_test.py FOLDER [two]        the folder with the two held-out sets. two: the vocabulary has shapes of pawns on two files as well, whose rows are held against plain Python first"""
+    python t4/lists_test.py FOLDER [two | counts]        the folder with the two held-out sets. two: the vocabulary has shapes of pawns on two files as well. counts: the board's lists have rows for the
+                                                         men that are gone. Those rows are held against plain Python first"""
 import collections
 import os
 import subprocess
 import sys
 
+import numpy as np
 import torch
+import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import heldout   # noqa: E402
@@ -57,13 +60,13 @@ def order(rec, key):
     return Order((key * 4 + ((rec[:, 27].int() - 1) & 3).repeat(2)).to(torch.int16), S)
 
 
-net, sets, two = files.read(files.fetch("/tmp/net")), heldout.load(sys.argv[1]), sys.argv[2:] == ["two"]
+net, sets, two, counts = files.read(files.fetch("/tmp/net")), heldout.load(sys.argv[1]), sys.argv[2:] == ["two"], sys.argv[2:] == ["counts"]
 if two:
     from shapes import Shapes, keys
     shapes = Shapes()
     shapes.add(sets["TREE"])
     net = files.with_shapes(net, keys(shapes.best(9344)).cpu())
-rows = Rows(net.pawn, net.baln)
+rows = Rows(net.pawn, net.baln, counts=counts)
 NREL = rows.many
 S = slots_for(N)
 L = Lists(rows, S)
@@ -87,8 +90,8 @@ def compare(rec, place):
 
     l = L.lists[at].long() & 0xFFFF
     want = torch.where((board < 0) | (board % 768 >> 6 == 2 * KING), 0, board % 768)   # the view's own king is in no list
-    turn = torch.where(l == 0, 2, ((l >> 6) ^ rule) & 1)   # the first parity, the other one, then zeros
-    off_board = (torch.sort(l >> 6, 1).values != torch.sort(want, 1).values).any(1) | ((l & 63) != 0).any(1) | (turn[:, 1:] < turn[:, :-1]).any(1)
+    turn = torch.where(l == 0, 3, torch.where((l < 128 << 6) & (((l >> 6 & 63) < 8) | ((l >> 6 & 63) >= 56)), 2, ((l >> 6) ^ rule) & 1))   # the first parity, the other one, the men that are gone, then zeros
+    off_board = (torch.sort(F.pad(l >> 6, (0, want.shape[1] - l.shape[1])), 1).values != torch.sort(want, 1).values).any(1) | ((l & 63) != 0).any(1) | (turn[:, 1:] < turn[:, :-1]).any(1)
 
     u, ends = L.uses[at].long() & 0xFFFF, torch.stack([L.counts[at].long() >> 8 * k & 255 for k in range(4)], 1)
     part = (j >= ends.unsqueeze(2)).sum(1)   # 0 to 3, and 4 behind the last one
@@ -132,6 +135,19 @@ if two:
         wrong += sum(want != sorted(rel[v, :cnt[v]].tolist()) for v, want in zip((i, len(some) + i), plain_relations(record, *words, rows.attack_table)))
     told = (rel >= first[3]) & (rel < first[4]) & (torch.arange(rel.shape[1]).numpy() < cnt[:, None])
     check("the rows by their definitions", wrong == 0 and told.sum() > 5 * len(rel), f"{wrong} of {len(rel):,} views differ, {told.sum() / len(rel):.2f} of 7 windows of two files have a row")
+if counts:
+    raw = torch.cat((sets["TREE"][:2000], sets["DISJOINT"][:2000]))
+    board, raw, wrong = rows(raw)[0].cpu().numpy(), raw.cpu().numpy(), 0
+    codes = np.where(np.arange(32) < raw[:, 27:28], np.stack((raw[:, 8:24] & 15, raw[:, 8:24] >> 4), 2).reshape(-1, 32), 99)
+    places = [(1, 2, 3, 4, 5, 6, 7, 56), (57, 58), (59, 60), (61, 62), (63,)]   # of pawns, knights, bishops, rooks and queens by how many are left
+    for v, got in enumerate(board):
+        view, i = divmod(v, len(raw))
+        left = [[int((codes[i] == 6 * side + kind).sum()) for kind in range(5)] for side in (view, 1 - view)]
+        want = sorted(64 * s + places[k][n] for s in (0, 1) for k, n in enumerate(left[s]) if n < len(places[k]))
+        got = got[got >= 0] % 768
+        mine = got[(got < 128) & ((got % 64 < 8) | (got % 64 >= 56))]
+        wrong += sorted(mine.tolist()) != want or len(got) != raw[i, 27] + len(want)
+    check("the rows for the men that are gone", wrong == 0, f"{wrong} of {len(board):,} views differ from a plain count, {(board >= 0).sum() / len(board) - raw[:, 27].mean():.2f} such rows a view")
 _, rel, cnt, _ = rows(sets["DISJOINT"][:N])
 on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
 place = by_use(torch.bincount(rel[on], minlength=NREL))

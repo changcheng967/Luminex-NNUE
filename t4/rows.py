@@ -2,7 +2,7 @@
 
     rows = Rows(net.pawn, net.baln)          the vocabularies of a network as net.read() gives them
     board, rel, cnt, key = rows(rec)         rec uint8 [n, 32] on the card. Views stand as White's of all records, then Black's of all records
-        board  int32 [2n, 32]                rows of the board table, -1 after a view's last man
+        board  int32 [2n, 32]                rows of the board table, -1 after a view's last man. With counts [2n, 42], and the rows for the men that are gone stand behind the men's
         rel    int32 [2n, 96]                rows of the relation table, of which the first cnt [2n] count. Two passed pawns of a view may share a row, which then stands twice
         key    int32 [2n]                    block * 16 + (0 for the side to move's view, 8 for the other) + output bucket
 
@@ -114,12 +114,12 @@ def hash_table(keys, draws=48):
 
 
 class Rows:
-    def __init__(self, pawn, baln, device="cuda", regions=None):
-        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h"""
+    def __init__(self, pawn, baln, device="cuda", regions=None, counts=False):
+        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts: COUNTS there"""
         shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
         balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
         self.many = FIRST_SHAPE + len(pawn) + COARSE_SHAPES + len(baln) + 1 + 2 * PASSED_ONE_SIDE   # rows of the relation table
-        self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift, DOUBLE_FILES=int(int(pawn[-1]) >= TWO_FILES),
+        self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift, DOUBLE_FILES=int(int(pawn[-1]) >= TWO_FILES), COUNTS=int(counts),
                             BALANCE_KEYS=len(baln), BALANCE_MUL=f"{balance_mul:#x}ull", BALANCE_SHIFT=balance_shift)
         if regions:
             fact, table = regions
@@ -132,7 +132,7 @@ class Rows:
 
     def __call__(self, rec):
         n, dev = len(rec), rec.device
-        board, rel = torch.empty((2 * n, 32), dtype=torch.int32, device=dev), torch.empty((2 * n, CAP), dtype=torch.int32, device=dev)
+        board, rel = torch.empty((2 * n, 42 if self.defines["COUNTS"] else 32), dtype=torch.int32, device=dev), torch.empty((2 * n, CAP), dtype=torch.int32, device=dev)
         cnt, key = torch.empty(2 * n, dtype=torch.int32, device=dev), torch.empty(2 * n, dtype=torch.int32, device=dev)
         self.kernel(rec, self.shapes, self.balances, self.attacks, board, rel, cnt, key, n, CAP, grid=(n + 127) // 128, block=128)
         if n and int(cnt.max()) > CAP:

@@ -6,6 +6,7 @@
     net = scale(net, k)        a network whose every value is k times the given one's
     net = rounded(net)         the same network with its two tables as write() would write them
     net = with_shapes(net, k)  the same network with more pawn shapes in its vocabulary
+    net = with_counts(net)     the same network with rows for the men that are gone
 
 What the object holds after read(), all of it in the processor's memory:
     board   int16 [73728, 1024]      the board table by block, man (type, then own or other side) and square, in steps of 1/2048
@@ -106,9 +107,10 @@ def read(path):
         head = numbers("<4s11i")
         rows = head[7]
         net.bytes = head[8:11] if head[0] == b"LNY8" else None
-        if head not in (header(rows), header(rows, 3), header(rows, 2, net.bytes)):
+        if head[:11] not in (header(rows)[:11], header(rows, 2, net.bytes)[:11]) or head[11] not in (2, 3, 4):
             raise ValueError(f"{path} is no network of this shape: {head}")
-        if head[11] == 3:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
+        net.counts = head[11] == 4   # layout 4 is layout 3 for a network that has rows for the men that are gone
+        if head[11] > 2:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
             fact, classes = numbers("<2i")
             net.regions = [fact, list(numbers(f"<{96 * classes}B"))]
         net.board, net.bias, net.rel = block(np.int8 if net.bytes else np.int16, BOARD_ROWS, L1), block(np.int32, L1), block(np.int8, rows, LANES)
@@ -155,6 +157,14 @@ def with_shapes(net, keys):
         raise ValueError("new shapes have to stand behind the old ones, in ascending order")
     new, at = copy.copy(net), ATTACK_ROWS + len(net.pawn)
     new.pawn, new.rel = torch.cat((net.pawn, keys)), torch.cat((net.rel[:at], net.rel.new_zeros(len(keys), LANES), net.rel[at:]))
+    return new
+
+
+def with_counts(net):
+    """The network with rows for the men that are gone, see COUNTS in rows.h. They are nought, so it says what it said before"""
+    new = copy.copy(net)
+    new.counts, new.board = True, net.board.clone()
+    new.board.view(-1, 768, L1)[:, [64 * side + q for side in (0, 1) for q in (*range(1, 8), *range(56, 64))]] = 0
     return new
 
 
@@ -326,8 +336,9 @@ def readouts(net):
 def pieces(net, clipped=None):
     """All of the file's parts in their order as (name, bytes). clipped, a dict, gets the number of clipped weights of each table."""
     clipped, rows = {} if clipped is None else clipped, table_rows(net)
-    regions = getattr(net, "regions", None)
-    yield "header", struct.pack("<4s11i", *header(rows, 3 if regions else 2, getattr(net, "bytes", None))) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
+    counts = getattr(net, "counts", False)
+    regions = getattr(net, "regions", None) or ([0, list(range(96))] if counts else None)
+    yield "header", struct.pack("<4s11i", *header(rows, 4 if counts else 3 if regions else 2, getattr(net, "bytes", None))) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
     for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
         if tuple(getattr(net, name).shape) != shape:
             raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")

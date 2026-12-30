@@ -1,5 +1,6 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
-    python t4/step_test.py FOLDER [bytes]        the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone"""
+    python t4/step_test.py FOLDER [bytes | counts]        the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone. counts:
+                                                          rows for the men that are gone, and one block for all numbers of men, alone"""
 import json
 import math
 import os
@@ -98,7 +99,7 @@ def compare(S, net, least=50, tag="", none=None):
     check(tag + "the relation table's lanes", near(gx, of_rel[:, S.board.shared]) < 0.12, f"{near(gx, of_rel[:, S.board.shared]):.1e}, the rounding's own noise")
     rows = R.rows(few)[0]
     G = torch.zeros((BLOCKS * ROWS + 1, LANES), device="cuda")
-    for j in range(32):
+    for j in range(rows.shape[1]):
         G.index_add_(0, torch.where(rows[:, j] < 0, BLOCKS * ROWS, rows[:, j]).long(), g["x"])
     G = G[:-1]
     if none is not None:
@@ -110,7 +111,7 @@ def compare(S, net, least=50, tag="", none=None):
     mo = S.board.mo.view(BLOCKS, 32, ROWS, 16).transpose(1, 2).reshape(BLOCKS * ROWS, 512)
     mo = (torch.stack((mo & 0xFFFF, (mo >> 16) & 0xFFFF), -1).flatten(1) << 16).view(torch.float32)
     used = float((G != 0).float().mean())
-    check(tag + "the table's gradient", near(mo, m) < 0.08 and used > (0.1 if none is not None else 0.2), f"{near(mo, m):.1e}, the rounding's own noise. {used:.0%} of the weights have one")
+    check(tag + "the table's gradient", near(mo, m) < 0.08 and used > (0.1 if none is not None or getattr(net, "regions", None) else 0.2), f"{near(mo, m):.1e}, the rounding's own noise. {used:.0%} of the weights have one")
     big = torch.topk(G.abs().view(-1), 250000).indices
     moved, step = moved.view(-1)[big], step.view(-1)[big]
     check(tag + "the table's step", near(moved, step) < (0.06 if tag else 0.03), f"{near(moved, step):.1e} for the {len(big)} largest gradients")
@@ -137,11 +138,34 @@ def timed(S, batch, name):
     print(f"milliseconds on a training batch{name}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second", flush=True)
 
 
+def in_bytes(net, one, tops):   # windows half as wide again as the engine's, so that some sums come round and most do not
+    T = Step(net, N, bytes=dict(one=one, tops=tops, margin=0.25, push=4, over=1000))
+    T.windows = lambda last=False: tuple(((round(top * one) if last else top * one * 3 // 2) / one - 0.5 / one, 256 / one * (1 if last else 1.5)) for top in tops)
+    T.choose(rec)
+    return T
+
+
+if sys.argv[2:] == ["counts"]:
+    table, batch, usual = [0, [b for _ in range(3) for b in range(32)]], sample.batch(N), (90, (1.3, 125 / 90))
+    del S
+    T = in_bytes(net, *usual)
+    timed(T, batch, ", lanes in bytes")
+    for tag, start in (("men that are gone, ", files.with_counts(net)), ("one table, ", files.joined(net, table, rec)), ("one table and men that are gone, ", files.with_counts(files.joined(net, table, rec)))):
+        if getattr(start, "counts", False):   # so that these rows say something
+            some = start.board.view(-1, 768, LANES)[:, [64 * s + q for s in (0, 1) for q in (*range(1, 8), *range(56, 64))]]
+            draw = torch.randn(some.shape, generator=torch.Generator().manual_seed(8)) * 0.05 * (2048 if some.dtype == torch.int16 else 2 ** 27)
+            start.board.view(-1, 768, LANES)[:, [64 * s + q for s in (0, 1) for q in (*range(1, 8), *range(56, 64))]] = draw.to(some.dtype)
+        T = Step(start, N)
+        T.choose(rec)
+        compare(T, start, tag=tag)
+        T = in_bytes(start, *usual)
+        compare(T, start, 20, tag=tag + "bytes, ")
+        del T.windows
+        timed(T, batch, f", lanes in bytes, {tag[:-2]}")
+    raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 compare(S, net)
 for one, tops in ((90, (1.3, 125 / 90)), (63, (95 / 63, 104 / 63)), (40, (1.5, 2.5))):
-    T = Step(net, N, bytes=dict(one=one, tops=tops, margin=0.25, push=4, over=1000))
-    T.windows = lambda last=False, T=T: tuple(((round(top * one) if last else top * one * 3 // 2) / one - 0.5 / one, 256 / one * (1 if last else 1.5)) for top in tops)   # half as wide again, so that some come round and most do not
-    T.choose(rec)
+    T = in_bytes(net, one, tops)
     compare(T, net, 20, f"bytes of {one} steps, ")
 if sys.argv[2:] == ["bytes"]:
     batch = sample.batch(N)

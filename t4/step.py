@@ -61,10 +61,11 @@ class Step:
         Kusupati and others 2022"""
         self.N, self.dev, self.timer, self.engine, self.seam = positions, dev, Timer(), engine, seam
         self.timer.on, self.bytes, self.at_last = False, bytes, engine
-        joined = bool(getattr(net, "regions", None))
-        rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None)
+        joined, counts = bool(getattr(net, "regions", None)), bool(getattr(net, "counts", False))
+        rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts)
+        mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power, read=levels(bytes["one"]) if bytes else None)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None

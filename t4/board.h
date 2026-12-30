@@ -76,9 +76,15 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #define OUTS 9
 #define DENSE 64             // rows of a block that go over the tensor cores at most, eight at a time
 // With JOINED a block serves a region of the king's places, and his row stands in the lists. Then forward() takes the row of zeros for him, and the sum over all views, which the bias needs,
-// goes to the row of a pawn on b1, which nobody uses
+// goes to the row of the other side's pawn on a1, which nobody uses. MIXED: such a block serves all numbers of men, so it can have all eight readouts
 #ifndef JOINED
 #define JOINED 0
+#endif
+#ifndef MIXED
+#define MIXED 0
+#endif
+#ifndef COUNTS
+#define COUNTS 0   // 1: the rows of pawns on the first and last rank tell how many men are left, see rows.h
 #endif
 // With BYTES the engine keeps a lane in a byte, BYTES steps to 1.0, so a sum of rows has a window of 256 steps and comes round again beyond it. Where the window lies is free, since the engine takes
 // off what lies below 0 anyway. The lanes of the relation table have two sums, one of the board's rows and the bias and one of that table's, and the two are added at the end, where nothing comes
@@ -624,6 +630,9 @@ DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's
     atomicAdd((u32*)(sum + (y ^ 32u)), second);
 }
 
+// Where a kind's share of the second layer's gradient is added up: in shared memory, or with MIXED, whose sixteen kinds find no room there, at once in the card's
+#define W2_OF(kind) (MIXED ? dw2 + (size_t)((kind) * TILES + t) * (32 * OUTS) : room->w2 + (((kind) >> 3) * 4 + ((kind) & 7) - low_bucket) * (32 * OUTS))
+
 // One block of threads takes one tile of one table block (unit = block * 32 + tile): the views' gradients, their sums by row, and at the end the tile's step.
 //   lo, mo, ve, mx: the other parts of the table, laid out like hi. used: the rows to step, as mark_rows() has them, or all if lazy is 0. last: gets this step's number for them, done + 1.
 //   big [96 * 32][768 * 32]: 32-bit sums for blocks with more than WIN groups. order: the units, large ones first.
@@ -633,11 +642,11 @@ DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's
 extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* most, const int* gkind,
                                                                const uint4* lists, const int* dense, const int* sets, const u32* mask, const u32* cc, const u32* gzh, const uint4* w2b, const float* gain, u32* gx,
                                                                float* dw2, int* dbias, const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed, float push, float rise, float fall) {
-    const int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31, king = JOINED ? 1 : KING_ROW(b);
+    const int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31, king = JOINED ? 64 : KING_ROW(b);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3;
     for (int i = tid; i < (int)(sizeof(Room) / 16); i += BW * 32) ((uint4*)room)[i] = make_uint4(0u, 0u, 0u, 0u);
     __syncthreads();
-    const int g0 = bg[b], g1 = bg[b + 1], low_bucket = b < 32 ? 6 : b < 64 ? 3 : 0;   // the buckets that a phase can have: 6 and 7, 3 to 6, 0 to 2
+    const int g0 = bg[b], g1 = bg[b + 1], low_bucket = MIXED ? 0 : b < 32 ? 6 : b < 64 ? 3 : 0;   // the buckets that a phase can have: 6 and 7, 3 to 6, 0 to 2
     const u32 p = (u32)((s & 1) * 8 + q) * 4u;   // the word of a row that this thread adds to first. Neighbouring views begin with different halves
     char* const sum = (char*)room->sum;
     int* const bigt = big + (size_t)unit * (ROWS * 32);
@@ -672,7 +681,7 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
         for (int g = from + warp, to = imin(from + WIN, g1); g < to; g += BW) {
             const int k1 = gkind[g], words = (most[g] + 1) >> 1;
             if (k1 != kind) {
-                if (kind >= 0) put_w2(room->w2 + ((kind >> 3) * 4 + (kind & 7) - low_bucket) * (32 * OUTS), d, q, s);
+                if (kind >= 0) put_w2(W2_OF(kind), d, q, s);
                 kind = k1;
                 const uint4* f = w2b + ((size_t)(kind * TILES + t) * 32 + lane) * 2;
                 f0 = f[0];
@@ -751,9 +760,9 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
         }
         __syncthreads();
     }
-    if (kind >= 0) put_w2(room->w2 + ((kind >> 3) * 4 + (kind & 7) - low_bucket) * (32 * OUTS), d, q, s);
+    if (kind >= 0) put_w2(W2_OF(kind), d, q, s);
     __syncthreads();
-    for (int i = tid; i < 8 * 32 * OUTS; i += BW * 32) {
+    for (int i = tid; !MIXED && i < 8 * 32 * OUTS; i += BW * 32) {
         const float x = room->w2[i];
         const int k = i / (32 * OUTS);
         if (x != 0.f) atomicAdd(dw2 + (size_t)(((k >> 2) * 8 + (k & 3) + low_bucket) * TILES + t) * (32 * OUTS) + i - k * (32 * OUTS), x);
@@ -769,7 +778,7 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
     const size_t base = (size_t)unit * (TWORDS / 4);
     for (int i = tid; i < ROWS * 4; i += BW * 32) {   // eight weights
         const int row = i >> 2, square = row & 63;
-        if (row < 128 ? square < 8 || square >= 56 : !JOINED && row >> 6 == 10 && row != king) continue;   // no pawn ever stands there, and the view's own king has one square
+        if (row < 128 ? square == 0 || (!COUNTS && (square < 8 || square >= 56)) : !JOINED && row >> 6 == 10 && row != king) continue;   // no pawn ever stands there, and the view's own king has one square
         if (lazy && !(used[b * 24 + (row >> 5)] >> (row & 31) & 1u)) continue;
         if (SPLIT && (row < 128 ? (i & 3) < 2 : row < 640 && (i & 3) >= 2)) {   // these weights stay nought
             if (t == 0 && (i & 3) == 0) last[b * ROWS + row] = done + 1;
