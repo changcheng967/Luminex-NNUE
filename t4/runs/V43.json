@@ -1,7 +1,10 @@
 {
-  "like": "V40",
+  "like": "V44",
   "name": "V43",
-  "what": "The fourth cooling of V9's hot run, V40's recipe from W17's newest state from step 450,000 on",
+  "what": "The fourth cooling of V9's hot run, V44's recipe from W17's newest state from step 450,000 on",
   "seed": 547,
-  "start": {"run": "W17", "from": 450000}
+  "start": {
+    "run": "W17",
+    "from": 450000
+  }
 }

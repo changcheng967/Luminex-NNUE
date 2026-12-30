@@ -1,0 +1,21 @@
+{
+  "like": "V33",
+  "name": "V44",
+  "what": "The second long cooling of V9's hot run, V33's recipe from W16's newest state from step 50,000 on, with our rows for touching pawns in the place of the pairs, see X23, and with a quarter of the optimizer's epsilon, see X20: at 2e-7 the rare rows take a tenth of the rate, so what the hot run at 5e-8 has shaken they can not lay down again. Games' positions with 26 men and more are drawn 1.9 times as often and those with twelve and fewer 0.6 times, at the same count: by the calm rulers V33 stands 3.8, 2.0 and 1.1 percent behind V4 with 26 men and more, 13 to 25 and fewer. V40, which this one replaces, had the old epsilon and was stopped after 45,000 steps",
+  "touch": true,
+  "start": {
+    "run": "W16",
+    "from": 50000
+  },
+  "draw": [
+    0.6,
+    0.6,
+    0.6,
+    1,
+    1,
+    1,
+    1.9,
+    1.9
+  ],
+  "eps": 5e-08
+}
