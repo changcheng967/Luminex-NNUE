@@ -1,6 +1,6 @@
 """A finished network of ours beside Leela's labels, while a young one learns.
 
-    teacher = Teacher(net, 1.0, student, same, "slopes")   net as net.read() gives it, bytes and without: as step.py takes them, those of the finished network. same: both networks have the same rows
+    teacher = Teacher(nets, 1.0, student, same, "slopes")  nets as net.read() gives them, bytes and without: as step.py takes them, those of the finished networks. same: all networks have the same rows
     teacher.arrange(rec, many)                    after the student's choose(rec), which has given many
     laid, spared = teacher(rec, weight, part)     for the student's train(): the batch's lists, if both read the same ones, and what is taken off each position's slope
     teacher.follow()                              after some hundreds of steps: the student's epsilon goes with the size of its gradients
@@ -10,6 +10,7 @@ errs there as well, and at rest its own errors pull it nowhere: over all positio
 that at the teacher's still points where Leela's labels alone do, the loss and what each kind of position counts in it stay as they are, and the noise that both share is gone. The nearer the student comes the less
 is left. `slopes` takes off so much of the teacher's slope, times `part`, which goes with the rate of a run that cools, so the end is Leela's alone: what the student knows and the teacher does not would
 pull the wrong way for good. The gradients shrink with their noise, and epsilon with them.
+Several finished networks take turns, a step each. What one of them has by chance alone the others have not, so the student hears their mean, which four of ours have 2 percent nearer to Leela than each.
 `labels` is the older way: the labels themselves lie so much of the way from Leela's score to the teacher's. It takes out less noise and changes what each kind of position counts.
 
 Known: a number of the same kind whose mean is nought, taken off to calm an estimate (control variates), for gradients with an older state of the same network (Johnson and Zhang 2013), and that a teacher's
@@ -32,29 +33,42 @@ def label_of(words):   # centipawns out of a record's last word
 
 
 class Teacher:
-    def __init__(self, net, share, student, same=False, way="labels", bytes=None, without=()):
-        self.step, self.share, self.student, self.way = Step(net, student.N, dev=student.dev, engine=True, bytes=bytes, without=without), share, student, way
-        self.same, self.lists, self.ones, self.eps = same, self.step.lists, torch.ones(student.N, device=student.dev), student.eps
+    def __init__(self, nets, share, student, same=False, way="labels", bytes=None, without=()):
+        self.steps, self.turn = [], 0
+        for net in nets:
+            step = Step(net, student.N, dev=student.dev, engine=True, bytes=bytes, without=without)
+            for k in ("lo", "mo", "ve", "mx", "big"):   # what only a step of its own would need
+                setattr(step.board, k, None)
+            for k in ("cc", "zs", "xr", "mask", "most", "used") if self.steps else ():   # what each forward pass fills anew
+                setattr(step.board, k, getattr(self.steps[0].board, k))
+            self.steps.append(step)
+        self.share, self.student, self.way = share, student, way
+        self.same, self.lists, self.ones, self.eps = same, [step.lists for step in self.steps], torch.ones(student.N, device=student.dev), student.eps
         self.sums, self.kept = torch.zeros(2, dtype=torch.float64, device=student.dev), None
 
     def arrange(self, rec, many):
-        if not self.same:
-            self.step.choose(rec)
-            return
-        if self.step.lists is self.lists:   # the first time: do the student's lists say the same as its own?
-            own = self.step.forward(rec, self.ones)[2][1]
-        self.step.relation.arrange(many)
-        if self.step.lists is self.lists:
-            self.step.lists = self.student.lists
-            off = float((self.step.forward(rec, self.ones, self.student.lay_out(rec))[2][1] - own).abs().max())
-            print(f"[teacher] with the student's lists its values are {off} centipawns off at the most", flush=True)
-            if off > 0.01:   # then something is wrong with them, and the run goes on with its own
-                self.same, self.step.lists = False, self.lists
-                self.step.choose(rec)
+        first, off = self.same and self.steps[0].lists is self.lists[0], 0.0
+        for step in self.steps:
+            if not self.same:
+                step.choose(rec)
+                continue
+            own = step.forward(rec, self.ones)[2][1] if first else None   # the first time: do the student's lists say the same as its own?
+            step.relation.arrange(many)
+            if first:
+                step.lists = self.student.lists
+                off = max(off, float((step.forward(rec, self.ones, self.student.lay_out(rec))[2][1] - own).abs().max()))
+        if first:
+            print(f"[teacher] with the student's lists the values are {off} centipawns off at the most", flush=True)
+        if off > 0.01:   # then something is wrong with them, and the run goes on with their own
+            self.same = False
+            for step, lists in zip(self.steps, self.lists):
+                step.lists = lists
+                step.choose(rec)
 
     def __call__(self, rec, weight, part=1.0):
         laid = self.student.lay_out(rec) if self.same else None
-        said, words, share = self.step.forward(rec, self.ones, laid)[2][1], rec.view(torch.int64).view(-1, 4), self.share * part
+        said, words, share = self.steps[self.turn % len(self.steps)].forward(rec, self.ones, laid)[2][1], rec.view(torch.int64).view(-1, 4), self.share * part
+        self.turn += 1
         goal = scores(label_of(words))
         if self.way == "labels":
             score = torch.lerp(goal, scores(said.clamp(-CLIP, CLIP)), share)
