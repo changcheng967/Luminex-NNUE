@@ -11,6 +11,7 @@ if python t4/look.py /tmp/look; then (cd /tmp/look/* && timeout 60m bash t4/ci/l
 [ "$k" != 1 ] || bash t4/ci/benches.sh || echo "a bench has failed, the card goes on"   # card one alone, whose hot run has no end
 code=0
 while [ $code = 0 ] && [ "$(minutes)" -lt 140 ]; do bash t4/ci/newest.sh t4-v9 t4/ci/train.sh "card$k"; code=$?; done
+[ $code != 0 ] || exit 0   # no time for another run, the next job begins it
 [ $code = 3 ] || [ "$(minutes)" -lt 150 ] || exit 0   # else a run has failed early, or none is left, and the card scores in the meantime
 [ "$k" != 2 ] || python t4/relux.py || echo "relux.py has failed, the scoring goes on"   # what still stands in binpacks alone becomes luxpack first, once
 export STAYS=1
