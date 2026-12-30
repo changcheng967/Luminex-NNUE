@@ -184,10 +184,10 @@ def measure(rec, p):
 
 
 @torch.no_grad()
-def ruler(rec, p):
+def ruler(rec, p, each=None):
     """What games pay for, as the logarithm of a mean square: of the distance in points of expected score where Leela is under 0.9, behind the best slope and offset of each phase, the phases weighed by
     PHASES. On the positions out of our own searches it put all eleven steps between our networks since gen768s in the right order, and in December 2026 0.01 less was worth 6 Elo at 20,000 nodes. It compares
-    networks that learned from the same kinds of positions: one that has learned more from the kind that is read looks better than it plays"""
+    networks that learned from the same kinds of positions: one that has learned more from the kind that is read looks better than it plays. each: a list that gets the logarithm of each phase, 26 men and more, 13 to 25, fewer"""
     cp = rec[:, 24:26].contiguous().view(torch.int16).view(-1).double()
     low, high = -torch.ones_like(cp), torch.ones_like(cp)
     for _ in range(40):   # q of 660.6 q / (1 - 0.9751875 q^10)
@@ -199,7 +199,10 @@ def ruler(rec, p):
         m = (q.abs() < 0.9) & (phase == k)
         v, want = p[m].double(), 50 * (1 + q[m])
         off = min((100 * torch.sigmoid(v / s) - want for s in range(100, 900, 10)), key=lambda e: float(e.square().mean()))
-        out += share * math.log(float((off - off.mean()).square().mean()))
+        one = math.log(float((off - off.mean()).square().mean()))
+        out += share * one
+        if each is not None:
+            each.append(one)
     return out
 
 

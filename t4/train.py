@@ -401,7 +401,8 @@ class Job:
 
     def ruled(self):
         """What heldout.ruler() says of the network on our own held-out positions"""
-        self.rulers = {tag: heldout.ruler(rec, self.S.values(rec)) for tag, rec in self.ours.items()}
+        self.phases = {tag: [] for tag in self.ours}
+        self.rulers = {tag: heldout.ruler(rec, self.S.values(rec), self.phases[tag]) for tag, rec in self.ours.items()}
         return "the logarithm of the mean square on our own held-out positions: " + (", ".join(f"{tag} {x:.4f}" for tag, x in self.rulers.items()) or "not read")
 
     def look(self):
@@ -426,6 +427,7 @@ class Job:
             print(f"[BYTES step {self.S.done}] the windows end at " + " and ".join(f"{top - wide:.2f}, {top:.2f}" for top, wide in self.S.windows()) + ". Sums of a view outside the last ones, the board's and the relation table's: "
                   + ", ".join("{} {:.4f} {:.4f}".format(tag, *self.S.beyond(rec)) for tag, rec in {**self.sets, **self.ours}.items()), flush=True)
         print(f"[RULER step {self.S.done}] {self.ruled()}", flush=True)
+        print(f"[PHASES step {self.S.done}] with 26 men and more, 13 to 25, fewer: " + ", ".join(f"{tag} " + " ".join(f"{x:.4f}" for x in each) for tag, each in self.phases.items()), flush=True)
         if self.feed and self.S.done:
             print(self.feed, flush=True)
             say("the card: " + card())
