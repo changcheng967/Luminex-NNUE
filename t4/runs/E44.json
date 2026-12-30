@@ -1,11 +1,12 @@
 {
   "like": "V33",
   "name": "E44",
-  "what": "V33's end goes to school for 26 men and more: 300,000 steps from positions with so many men alone, which have a board table and readouts of their own. By the calm rulers it stands 3.8 percent behind V4 there, 2.0 with 13 to 25 men and 1.1 with fewer, and only 16 of 100 rows of the usual batch have so many. The relation table and all that the other numbers of men use stay as they are, the readout of 25 to 28 men too, which serves two of the tables",
+  "what": "V33's end goes to school for 26 men and more: 300,000 steps from positions with so many men alone, which have a board table and readouts of their own. By the calm rulers it stands 3.8 percent behind V4 there, 2.0 with 13 to 25 men and 1.1 with fewer, and only 16 of 100 rows of the usual batch have so many. Five times the rows carry 2.2 times the rate at the same heat and take it out five times as fast, so it begins at four times V33's rate. The relation table and all that the other numbers of men use stay as they are, the readout of 25 to 28 men too, which serves two of the tables",
   "start": {"run": "V33"},
   "school": [26, 32],
   "draw": [0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 4, 5],
   "steps": 300000,
+  "lr": 0.00176,
   "eps": 5e-08,
   "seed": 644,
   "sources": {"games": {"ring": 100000000, "draws": 1}, "sfm": {"rows": 0.045, "weight": 0.01, "ring": 20000000, "draws": 4}, "sfe": {"rows": 0.002, "weight": 0.005, "ring": 20000000, "draws": 4}, "rm": {"rows": 0.065, "weight": 0.03, "ring": 20000000, "draws": 4}, "rr": {"rows": 0.065, "weight": 0.03, "ring": 10000000, "draws": 4}, "ex": {"rows": 0.045, "weight": 0.015, "ring": 10000000, "draws": 4}}

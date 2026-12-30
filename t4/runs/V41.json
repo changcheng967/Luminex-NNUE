@@ -1,0 +1,7 @@
+{
+  "like": "V40",
+  "name": "V41",
+  "what": "The third cooling of V9's hot run, V40's recipe from W17's newest state from step 250,000 on, so with that many hot steps more behind it",
+  "seed": 545,
+  "start": {"run": "W17", "from": 250000}
+}

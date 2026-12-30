@@ -1,6 +1,6 @@
 {
   "like": "Q37",
   "name": "Q45",
-  "what": "V33 after its two schools as one network: the board rows and readouts of 13 to 25 men out of E42, those of 26 and more out of E44, those of fewer as V33 had them. Its fit to the engine's whole numbers with lanes in bytes, on V33's mix",
-  "start": {"run": "E42", "with": {"E44": 0, "V33": 2}}
+  "what": "V33 after its school as one network: the board rows and the last readout of 26 men and more out of E44, everything else as V33 had it. Its fit to the engine's whole numbers with lanes in bytes, on V33's mix",
+  "start": {"run": "V33", "with": {"E44": 0}}
 }
