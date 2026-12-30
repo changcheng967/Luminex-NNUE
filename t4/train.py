@@ -353,6 +353,11 @@ class Job:
                     self.teacher.arrange(rec, many)
                 chosen = S.done
             weight, laid, spared = rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each, None, None
+            if S.done == begun:   # how a batch is made up, by the bands of men that feed.py's table has
+                band = torch.bucketize(rec[:, 27].int().contiguous(), torch.tensor([6, 9, 13, 18, 22, 26, 30], device=S.dev), right=True)
+                rows, worth = torch.bincount(band, minlength=8), torch.bincount(band, weight, 8)
+                say("[men] of 100 rows and of the weight, under 6 men, 6 to 8, 9 to 12, 13 to 17, 18 to 21, 22 to 25, 26 to 29 and more: " + ", ".join(f"{a:.1f} {b:.1f}" for a, b in zip(
+                    (100 * rows / rows.sum()).tolist(), (100 * worth / worth.sum()).tolist())))
             if self.teacher:
                 with S.timer("teacher"):
                     laid, spared = self.teacher(rec, weight, S.factor())
