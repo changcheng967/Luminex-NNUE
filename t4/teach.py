@@ -33,7 +33,7 @@ def label_of(words):   # centipawns out of a record's last word
 
 
 class Teacher:
-    def __init__(self, nets, share, student, same=False, way="labels", bytes=None, without=()):
+    def __init__(self, nets, share, student, same=False, way="labels", bytes=None, without=(), kept=False):
         self.steps, self.turn = [], 0
         for net in nets:
             step = Step(net, student.N, dev=student.dev, engine=True, bytes=bytes, without=without)
@@ -42,7 +42,7 @@ class Teacher:
             for k in ("cc", "zs", "xr", "mask", "most", "used") if self.steps else ():   # what each forward pass fills anew
                 setattr(step.board, k, getattr(self.steps[0].board, k))
             self.steps.append(step)
-        self.share, self.student, self.way = share, student, way
+        self.share, self.student, self.way, self.stays = share, student, way, kept
         self.same, self.lists, self.ones, self.eps = same, [step.lists for step in self.steps], torch.ones(student.N, device=student.dev), student.eps
         self.sums, self.kept = torch.zeros(2, dtype=torch.float64, device=student.dev), None
 
@@ -67,7 +67,7 @@ class Teacher:
 
     def __call__(self, rec, weight, part=1.0):
         laid = self.student.lay_out(rec) if self.same else None
-        said, words, share = self.steps[self.turn % len(self.steps)].forward(rec, self.ones, laid)[2][1], rec.view(torch.int64).view(-1, 4), self.share * part
+        said, words, share = self.steps[self.turn % len(self.steps)].forward(rec, self.ones, laid)[2][1], rec.view(torch.int64).view(-1, 4), self.share * (1 if self.stays else part)
         self.turn += 1
         goal = scores(label_of(words))
         if self.way == "labels":

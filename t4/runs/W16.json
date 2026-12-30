@@ -1,9 +1,9 @@
 {
   "like": "W14",
   "name": "W16",
-  "what": "W14's hot run from its newest state on, with four finished networks of ours that take turns as teachers and four fifths of their slopes taken off each position's in place of mixed labels, see teach.py",
+  "what": "W14's hot run from its newest state on, with four finished networks of ours that take turns as teachers in place of one, see teach.py",
   "seed": 569,
-  "eps": 2e-07,
+  "eps": 5e-08,
   "teacher": [
     [
       "Q4",
@@ -11,8 +11,7 @@
       "V16",
       "V18"
     ],
-    0.8,
-    "slopes"
+    0.75
   ],
   "start": {
     "run": "W14",

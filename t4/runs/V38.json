@@ -1,0 +1,21 @@
+{
+  "like": "V4",
+  "name": "V38",
+  "what": "V4's end trained a little further on its own mix with four finished networks of one shape, itself among them, as teachers that take turns up to the end: labels three quarters of the way from Leela's score to theirs. What they say together lies 1.9 percent nearer to Leela than each alone, see teach.py. Games tell what that is worth",
+  "start": {
+    "run": "V4"
+  },
+  "steps": 100000,
+  "lr": 0.00022,
+  "eps": 5e-08,
+  "teacher": [
+    [
+      "V4",
+      "V7",
+      "V16",
+      "V18"
+    ],
+    0.75,
+    "kept"
+  ]
+}
