@@ -65,7 +65,7 @@ if two:
     from shapes import Shapes, keys
     shapes = Shapes()
     shapes.add(sets["TREE"])
-    net = files.with_shapes(net, keys(shapes.best(9344)).cpu())
+    old, net = net, files.with_shapes(net, keys(shapes.best(9344)).cpu())
 rows = Rows(net.pawn, net.baln, counts=counts)
 NREL = rows.many
 S = slots_for(N)
@@ -131,6 +131,12 @@ if two:
     some, wrong = torch.cat((sets["TREE"][:400], sets["DISJOINT"][:400])), 0
     _, rel, cnt, _ = (t.cpu().numpy() for t in rows(some))
     words = [{k: i for i, k in enumerate(v.tolist())} for v in (net.pawn, net.baln)]
+    from ref import Reference
+    known = torch.isin(shapes.windows(some), shapes.best(9344)).all(1).view(2, -1).all(0)
+    a, b = (Reference(x).values(some) for x in (old, files.with_shapes(old, net.pawn[threes:], rows.attack_table)))
+    off = (a - b).abs()
+    check("the pairs of pawns in the new rows", float((off[known] < 0.01).float().mean()) > 0.97 and float(known.float().mean()) > 0.5 and float(old.rel[ATTACKS:FIRST_SHAPE].abs().sum()) > 0,
+          f"{float((off[known] < 0.01).float().mean()):.1%} of the values are the same where all windows have a row, which holds for {float(known.float().mean()):.0%} of the positions, and {float(off[~known].mean()):.1f} centipawns away in the others")
     for i, record in enumerate(some.cpu().numpy()):
         wrong += sum(want != sorted(rel[v, :cnt[v]].tolist()) for v, want in zip((i, len(some) + i), plain_relations(record, *words, rows.attack_table)))
     told = (rel >= first[3]) & (rel < first[4]) & (torch.arange(rel.shape[1]).numpy() < cnt[:, None])

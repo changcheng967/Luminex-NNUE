@@ -151,12 +151,26 @@ def table_rows(net):
     return ATTACK_ROWS + len(net.pawn) + COARSE_SHAPES + len(net.baln) + 1 + PASSED_ROWS
 
 
-def with_shapes(net, keys):
-    """The network with more keys behind those of its pawn shapes, see two_files() in rows.h. Their rows are nought, so it says what it said before"""
+def with_shapes(net, keys, table=None):
+    """The network with more keys behind those of its pawn shapes, see two_files() in rows.h. Their rows are nought, so it says what it said before. table: rows.attack_table(), with which the new rows
+    take over what the rows for pairs of pawns in contact say. Each pair lies in one window of two files, so the network says the same without the pairs, but where a shape has no row"""
     if not int(keys[0]) > int(net.pawn[-1]) or not bool((keys[1:] > keys[:-1]).all()):
         raise ValueError("new shapes have to stand behind the old ones, in ascending order")
     new, at = copy.copy(net), ATTACK_ROWS + len(net.pawn)
     new.pawn, new.rel = torch.cat((net.pawn, keys)), torch.cat((net.rel[:at], net.rel.new_zeros(len(keys), LANES), net.rel[at:]))
+    if table is None:
+        return new
+    w, own, other, rel = (keys >> 36) - 8, keys >> 18 & 4095, keys & 4095, net.rel.double()
+    total, table = torch.zeros((len(keys), LANES), dtype=torch.float64), torch.from_numpy(table).long()
+    for rank in range(5):
+        for f in (0, 1):   # the lower pawn's file, the other one stands on the next rank and the other file
+            for low, high, a, b in ((own, own, 0, 0), (other, other, 1, 1), (own, other, 0, 1)):
+                there = (low >> 2 * rank + f & 1) & (high >> 2 * rank + 3 - f & 1)
+                total += there[:, None] * rel[table[a, 0, 8 * rank + 8 + w + f, b, 0, 8 * rank + 17 + w - f]]
+    most = {torch.int8: 127, torch.int32: 127 << 20}.get(net.rel.dtype, 127 / 128)
+    print(f"{float((total.abs() > most).double().mean()):.2e} of the new shapes' weights are cut off", flush=True)
+    new.rel[at:at + len(keys)] = total.clamp(-most, most).to(net.rel.dtype)
+    new.rel[ATTACK_ROWS - 1488:ATTACK_ROWS] = 0
     return new
 
 

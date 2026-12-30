@@ -38,7 +38,7 @@ alone, under BT4's labels ("bt4") or the values of Leela's own search ("search")
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
-18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "from": STEP} too, but no earlier one, and {"run": NAME, "at": STEP} a certain one, which store.forget() has to
 be told to keep."""
 import argparse
@@ -64,6 +64,7 @@ from feed import KINDS, SOURCES, Feed
 from feed import files as feed_files
 from ref import Reference
 from rings import Dry, Rings
+from rows import attack_table
 from state import held, load_state, network, read, save, state
 from step import Step
 from tail import QUICK
@@ -154,6 +155,12 @@ def recipe(run):
     return {**{k: run[k] for k in RECIPE}, **{k: run[k] for k in ("engine", *MAY) if run.get(k)}, "sources": {kind: list(s) for kind, s in shares(run).items()}}
 
 
+def shapes_of(run, folder):
+    """The pawn shapes that a run adds to the vocabulary"""
+    name = run["shapes"]
+    return torch.from_numpy(np.load(store.get(name, store.steps(name)[0][0], "keys.npy", os.path.join(folder, "keys.npy"))))
+
+
 def base(run, folder):
     """The network file that a run goes back to, with values of the size that they had in training. That of a run which begins at another one's end is the other one's"""
     first = run
@@ -161,8 +168,8 @@ def base(run, folder):
         run = read_run(file_of(run["start"]["run"]))
     s = run["start"]
     net = files.scale(files.read(files.fetch(folder, s["url"], s["sha256"])), 1 / s["over"])
-    if name := first.get("shapes"):
-        net = files.with_shapes(net, torch.from_numpy(np.load(store.get(name, store.steps(name)[0][0], "keys.npy", os.path.join(folder, "keys.npy")))))
+    if first.get("shapes"):
+        net = files.with_shapes(net, shapes_of(first, folder))
     if first.get("drawn"):
         return files.drawn(net, first.get("gates"), first["seed"], first["drawn"] == "alike")
     return files.gated(net, first["gates"], first["seed"]) if first.get("gates") else net
@@ -235,9 +242,12 @@ class Job:
 
     def begin(self, done, other=None):
         """The Step as the newest saved state left it, or with the start's weights. other: name and step of the run whose state is the start"""
-        self.net = base(self.run, self.work)
+        theirs = read_run(file_of(other[0])) if other and not done else self.run   # the run whose network it begins with
+        self.net = base({**self.run, "shapes": theirs.get("shapes")}, self.work)
         if other and not done:
             self.net = self.newest_of(*other)
+            if self.run.get("shapes") and not theirs.get("shapes"):   # the new rows say from the start what the pairs of pawns in them said
+                self.net = files.with_shapes(self.net, shapes_of(self.run, self.work), attack_table())
         if self.run.get("regions"):
             self.net.regions = self.run["regions"] if done else read_run(file_of(other[0])).get("regions") if other else None
             if self.net.regions != self.run["regions"]:
