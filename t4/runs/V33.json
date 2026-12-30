@@ -1,10 +1,10 @@
 {
   "like": "V4",
   "name": "V33",
-  "what": "V32's cooling for the hot run at twice the rate, from W10's newest state from step 580,000 on",
+  "what": "V32's cooling for the hot run at twice the rate, from W10's newest state from step 600,000 on",
   "start": {
     "run": "W10",
-    "from": 580000
+    "from": 600000
   },
   "bytes": {
     "one": 90,
