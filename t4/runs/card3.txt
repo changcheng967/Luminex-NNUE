@@ -1,8 +1,9 @@
 # card 3, see ci/card.sh. A run is over when the store holds NAME-net, so a name leaves this list before that package goes. The first one that can go on is taken at a job's beginning
+V37
+Q41
 V34
 Q38
 X13
 X14
 Z34
 Z35
-W10
