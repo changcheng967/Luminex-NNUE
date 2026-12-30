@@ -504,6 +504,7 @@ class Job:
 def compare(job):
     """After a short run: saves, loads into a second trainer, compares, writes the engine's file. Gives what failed"""
     bad, S, step, exact = [], job.S, job.S.done, job.run["engine"]
+    S.eps = job.run["eps"]   # a teacher has moved it, and the second trainer begins with the run file's
 
     def check(good, what):
         say(f"{'ok  ' if good else 'FAIL'}  {what}")
