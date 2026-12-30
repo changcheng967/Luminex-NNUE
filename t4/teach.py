@@ -1,6 +1,6 @@
 """A finished network of ours beside Leela's labels, while a young one learns.
 
-    teacher = Teacher(nets, 1.0, student, same, "slopes")  nets as net.read() gives them, bytes and without: as step.py takes them, those of the finished networks. same: all networks have the same rows
+    teacher = Teacher(nets, 1.0, student, same, "slopes")  nets as net.read() gives them, forms: what step.py has to know of each, its bytes and without. same: all networks have the same rows
     teacher.arrange(rec, many)                    after the student's choose(rec), which has given many
     laid, spared = teacher(rec, weight, part)     for the student's train(): the batch's lists, if both read the same ones, and what is taken off each position's slope
     teacher.follow()                              after some hundreds of steps: the student's epsilon goes with the size of its gradients
@@ -34,10 +34,10 @@ def label_of(words):   # centipawns out of a record's last word
 
 
 class Teacher:
-    def __init__(self, nets, share, student, same=False, way="labels", bytes=None, without=(), kept=False):
+    def __init__(self, nets, share, student, same=False, way="labels", forms=None, kept=False):
         self.steps, self.turn = [], 0
-        for net in nets:
-            step = Step(net, student.N, dev=student.dev, engine=True, bytes=bytes, without=without)
+        for net, form in zip(nets, forms or [{}] * len(nets)):
+            step = Step(net, student.N, dev=student.dev, engine=True, **form)
             for k in ("lo", "mo", "ve", "mx", "big"):   # what only a step of its own would need
                 setattr(step.board, k, None)
             for k in ("cc", "zs", "xr", "mask", "most", "used") if self.steps else ():   # what each forward pass fills anew

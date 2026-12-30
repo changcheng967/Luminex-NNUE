@@ -290,14 +290,15 @@ class Job:
             self.first = self.look()
         if self.run.get("teacher"):
             name, share, *more = self.run["teacher"]
-            names, nets = [name] if isinstance(name, str) else name, []
+            names, nets, forms, same = [name] if isinstance(name, str) else name, [], [], not self.run.get("seam")
             for name in names:
                 them, step = read_run(file_of(name)), store.steps(f"{name}-net")[0][0]
                 with open(store.get(f"{name}-net", step, "heldout.txt", self.path("teacher.txt")), encoding="utf-8") as f:
                     size = float(f.read().split("its values times ")[1].split()[0])   # that file's values have the shipped network's size, see finish()
                 nets.append(files.scale(files.read(store.get(f"{name}-net", step, f"{name}.nnue", self.path("teacher.nnue"))), 1 / size))
-            same = not self.run.get("seam") and all(self.run.get(k) == them.get(k) for k in ("without", "shapes", "regions", "counts", "touch"))
-            self.teacher = Teacher(nets, share, self.S, same, "slopes" if "slopes" in more else "labels", bytes=them.get("bytes"), without=them.get("without", ()), kept="kept" in more)
+                forms.append(dict(bytes=them.get("bytes"), without=them.get("without", ())))
+                same &= all(self.run.get(k) == them.get(k) for k in ("without", "shapes", "regions", "counts", "touch"))
+            self.teacher = Teacher(nets, share, self.S, same, "slopes" if "slopes" in more else "labels", forms, "kept" in more)
             for name, step in zip(names, self.teacher.steps):
                 say(f"{name} teaches with {share:.0%} of the way, itself at " + ", ".join(f"{tag} {heldout.measure(rec, step.values(rec))['loss']:.9f}" for tag, rec in self.sets.items()))
         say(f"{self.name} begins at step {done:,} of {self.steps:,}, the trainer is ready after {time.time() - START:.0f} s, {torch.cuda.memory_allocated() / 1e9:.1f} GB of the card are in use")
