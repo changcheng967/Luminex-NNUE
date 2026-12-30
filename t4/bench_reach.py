@@ -72,12 +72,14 @@ class Bench(T.Bench):
         super().__init__(ref, work, forms={}, near=NEAR)
         first, many = reach.firsts()
         self.first = torch.from_numpy(first).cuda()
+        lines, by_line = reach.by_lines(first)
+        self.lines = torch.from_numpy(lines).cuda()
         self.sets = Module(SOURCE + reach.CODE, defines=ref.rows.defines, name="reach.h").kernel("reach_rows")
         self.words, at = {}, many
         for part, keys in self.best.items():
             self.words[part] = T.Words(keys, at)
             at += len(keys)
-        self.size = {"nothing": 0, "attacks": ATTACKS, "reach": many, "reach and contents": at}
+        self.size = {"nothing": 0, "attacks": ATTACKS, "reach": many, "reach by lines": by_line, "reach and contents": at}
 
     def where(self, rec):   # [2n, 20]: the rows for where sliding men can go, -1 for none
         n = len(rec)
@@ -89,7 +91,7 @@ class Bench(T.Bench):
         """The rows of every arm, one row a view with -1 where there is none"""
         there, k, r = torch.arange(rel.shape[1], device="cuda") < cnt[:, None], self.keys(rec), self.where(rec)
         return {"attacks": torch.where(there & (rel < ATTACKS), rel, -1).long(), "reach": r,
-                "reach and contents": torch.cat([r] + [w(k[:, slice(*tuples.PARTS[part])]) for part, w in self.words.items()], 1)}
+                "reach by lines": torch.where(r[:, :, None] >= 0, self.lines[r.clamp(min=0)], -1).flatten(1), "reach and contents": torch.cat([r] + [w(k[:, slice(*tuples.PARTS[part])]) for part, w in self.words.items()], 1)}
 
     @torch.no_grad()
     def given(self, rec):

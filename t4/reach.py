@@ -1,7 +1,8 @@
 """Rows for where a bishop, a rook or a queen can go: one for the exact set of squares that it reaches along its two lines, up to the first man on each side, whoever that is. A queen has two, one for its
 straight lines and one for its diagonals. Knights, kings and pawns need none, since where they go hangs on their square alone, which the board's rows tell.
 
-How far each sliding piece goes in each direction has been told to a chess network as numbers by Matthew Lai (Giraffe, 2015). One row for a whole set is ours, as far as we know."""
+How far each sliding piece goes in each direction has been told to a chess network as numbers by Matthew Lai (Giraffe, 2015), and which squares each kind of piece reaches as a row for each of them by
+Martin Emiliano Lombardo (2024), whose loss fell by a tenth, at ten changed rows a move. One row for a man's whole set is ours, as far as we know."""
 import numpy as np
 
 STRAIGHT, DIAGONAL = ((1, 0), (-1, 0), (0, 1), (0, -1)), ((1, 1), (-1, 1), (1, -1), (-1, -1))   # files and ranks to go, as the kernel takes them
@@ -53,6 +54,22 @@ def firsts():
     size = [[int(np.prod([max(1, far(q, way)) for way in ways])) for q in range(64)] for ways in (STRAIGHT, DIAGONAL)]
     many = np.array([size[g // 4][q] for g in range(8) for q in range(64)])
     return (np.cumsum(many) - many).astype(np.int32), int(many.sum())
+
+
+def by_lines(first):
+    """What each row says line by line, for a form with a row for each line of a man in place of one for both: int64 [rows, 2] numbers from 0 on, and how many there are"""
+    groups, out, at = [(g, q) for g in range(8) for q in range(64)], [], 0
+    for g, q in groups:
+        ways = STRAIGHT if g < 4 else DIAGONAL
+        size = [max(1, far(q, way)) for way in ways]
+        lines = ((0, 1), (2, 3)) if g < 4 else ((0, 3), (1, 2))   # the two ways of each line
+        begins = at, at + size[lines[0][0]] * size[lines[0][1]]
+        at = begins[1] + size[lines[1][0]] * size[lines[1][1]]
+        if len(out) != first[g * 64 + q]:
+            raise ValueError("the rows are not in the order of their groups and squares")
+        for d in np.ndindex(*size):
+            out.append([b + d[i] * size[j] + d[j] for b, (i, j) in zip(begins, lines)])
+    return np.array(out), at
 
 
 def plain_rows(men, view, first):
