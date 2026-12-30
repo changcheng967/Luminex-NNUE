@@ -212,10 +212,11 @@ class Step:
         known = ((flag >> 3) & 1).float()
         return w / w.sum().clamp(min=1e-20), known * DRAW / known.sum().clamp(min=1.0)
 
-    def forward(self, rec, weight):
+    def forward(self, rec, weight, laid=None):
+        """laid: what lay_out() has given for this batch already, by this network or by one with the same `lists`"""
         T, L = self.timer, self.lists
         with T("lists"):
-            r, o = self.lay_out(rec)
+            r, o = laid or self.lay_out(rec)
             self.board.sort_out(o, L.lists)
         if self.behind:
             with T("rows that waited"):
@@ -310,10 +311,10 @@ class Step:
         f = 0.5 * (1.0 + math.cos(math.pi * min(1.0, self.done / max(1, self.steps))))
         return f * min(1.0, (self.done + 1) / self.warm) if self.warm else f
 
-    def train(self, rec, weight, seed=0):
+    def train(self, rec, weight, seed=0, laid=None):
         T, f, t = self.timer, self.factor(), self.done + 1
         rec = self.over_the_seams(rec) if self.seam else rec
-        r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight)
+        r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight, laid)
         n = rec.shape[0]
         rate, root, how = self.lr * f / (1.0 - self.betas[0] ** t), (1.0 - self.betas[1] ** t) ** -0.5, (*self.betas, self.eps)
         first = gz + self.first[0] if self.quick else None   # the lanes of the quick look learn from both answers

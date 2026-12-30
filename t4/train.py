@@ -288,7 +288,8 @@ class Job:
             name, share = self.run["teacher"]
             them, step = read_run(file_of(name)), store.steps(f"{name}-net")[0][0]
             net = files.read(store.get(f"{name}-net", step, f"{name}.nnue", self.path("teacher.nnue")))
-            self.teacher = Teacher(net, share, self.run["positions"], bytes=them.get("bytes"), without=them.get("without", ()))
+            same = not self.run.get("seam") and all(self.run.get(k) == them.get(k) for k in ("without", "shapes", "regions", "counts"))
+            self.teacher = Teacher(net, share, self.S, same, bytes=them.get("bytes"), without=them.get("without", ()))
             say(f"{name} teaches with {share:.0%} of the way, itself at " + ", ".join(f"{tag} {heldout.measure(rec, self.teacher.step.values(rec))['loss']:.9f}" for tag, rec in self.sets.items()))
         say(f"{self.name} begins at step {done:,} of {self.steps:,}, the trainer is ready after {time.time() - START:.0f} s, {torch.cuda.memory_allocated() / 1e9:.1f} GB of the card are in use")
 
@@ -333,14 +334,15 @@ class Job:
                 break
             rec = rings.batch()
             if S.done == begun or S.done - chosen >= run["choose"]:
-                S.choose(rec)
+                many = S.choose(rec)
                 if self.teacher:
-                    self.teacher.arrange(rec)
+                    self.teacher.arrange(rec, many)
                 chosen = S.done
+            laid = None
             if self.teacher:
                 with S.timer("teacher"):
-                    rec = self.teacher(rec, S.factor())
-            self.sum += S.train(rec, rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each, run["seed"])
+                    rec, laid = self.teacher(rec, S.factor())
+            self.sum += S.train(rec, rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each, run["seed"], laid)
             if S.done % TELL == 0:
                 self.tell()
             if S.done % run["look"] == 0 and S.done < self.steps:
