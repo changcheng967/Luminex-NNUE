@@ -1,10 +1,10 @@
 {
   "like": "V4",
   "name": "V34",
-  "what": "V32's cooling for the third hot run, from W11's newest state from step 500,000 on",
+  "what": "V32's cooling for the third hot run, from W11's newest state from step 450,000 on",
   "start": {
     "run": "W11",
-    "from": 500000
+    "from": 450000
   },
   "bytes": {
     "one": 90,
