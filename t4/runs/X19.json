@@ -1,0 +1,10 @@
+{
+  "like": "V33",
+  "name": "X19",
+  "what": "V33's cooling in 50,000 steps, from the same state of the hot run W10. What X20 is held against",
+  "steps": 50000,
+  "start": {
+    "run": "W10",
+    "now": true
+  }
+}
