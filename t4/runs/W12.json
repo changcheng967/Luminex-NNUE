@@ -1,0 +1,9 @@
+{
+  "like": "W9",
+  "name": "W12",
+  "what": "W9's hot run from its newest state on, without the rows for pairs of pawns in contact, an idea of Pawnocchio's, and with the exact pawns on two neighbouring files in their place, ours. The new rows begin as the sums of the pairs in them, so nothing is lost at the change",
+  "seed": 564,
+  "without": ["pairs"],
+  "shapes": "pawns-two-files",
+  "start": {"run": "W9", "from": 550000}
+}

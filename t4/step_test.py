@@ -150,7 +150,7 @@ if sys.argv[2:] == ["counts"]:
     table, batch, usual = [0, [b for _ in range(3) for b in range(32)]], sample.batch(N), (90, (1.3, 125 / 90))
     del S
     T = in_bytes(net, *usual)
-    compare(T, net, 20, tag="bytes, ")
+    compare(T, net, 20, tag="bytes, ", room=3)   # a lane near its window's edge has a mark in the place of its number
     timed(T, batch, ", lanes in bytes")
     for tag, start in (("men that are gone, ", files.with_counts(net)), ("one table, ", files.joined(net, table, rec)), ("one table and men that are gone, ", files.with_counts(files.joined(net, table, rec)))):
         if getattr(start, "counts", False):   # so that these rows say something
@@ -161,7 +161,7 @@ if sys.argv[2:] == ["counts"]:
         T.choose(rec)
         compare(T, start, tag=tag, room=2)
         T = in_bytes(start, *usual)
-        compare(T, start, 20, tag=tag + "bytes, ", room=3)   # a lane near its window's edge has a mark in the place of its number
+        compare(T, start, 20, tag=tag + "bytes, ", room=3)
         T = in_bytes(start, *usual)
         T.board.push, T.board.margin = 0.0, -1e9
         compare(T, start, 20, tag=tag + "bytes without marks, ")
@@ -171,7 +171,7 @@ if sys.argv[2:] == ["counts"]:
 compare(S, net)
 for one, tops in ((90, (1.3, 125 / 90)), (63, (95 / 63, 104 / 63)), (40, (1.5, 2.5))):
     T = in_bytes(net, one, tops)
-    compare(T, net, 20, f"bytes of {one} steps, ")
+    compare(T, net, 20, f"bytes of {one} steps, ", room=3)
 if sys.argv[2:] == ["bytes"]:
     batch = sample.batch(N)
     timed(S, batch, "")
