@@ -325,9 +325,11 @@ class Step:
         rec = self.over_the_seams(rec) if self.seam else rec
         if self.school:
             low, high = self.school
-            weight = weight * ((rec[:, 27] >= low) & (rec[:, 27] <= high))
-            if self.others is None:   # the readouts of other numbers of men. A readout has four of them
-                self.shut = [b for b in range(8) if 4 * b + 1 < low - 1 or 4 * b + 4 > high]
+            inside = (rec[:, 27] >= low) & (rec[:, 27] <= high)
+            here, own = inside.nonzero().view(-1), torch.arange(rec.shape[0], device=self.dev)
+            rec, weight = rec[torch.where(inside, own, here[own % len(here)])], weight * inside   # without a weight a position would still push its sums back into the lanes' windows, so it is not looked at
+            if self.others is None:   # a readout has four numbers of men. One that has others too stands still, 25 to 28 for example
+                self.shut = [b for b in range(8) if max(4 * b + 1, 2) < low or 4 * b + 4 > high]
                 self.others = {k: getattr(self.tail, k)[self.shut].clone() for k in self.tail.NAMES[:-1]}
         r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight, laid, spared)
         n, self.value = rec.shape[0], value

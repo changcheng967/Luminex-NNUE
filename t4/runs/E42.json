@@ -1,7 +1,7 @@
 {
-  "like": "E43",
+  "like": "E44",
   "name": "E42",
-  "what": "E43 for 13 to 25 men, which are half of what counts in a game and half of the usual batch",
+  "what": "E44 for 13 to 25 men, which are half of what counts in a game and half of the usual batch",
   "school": [13, 25],
   "draw": [0.001, 0.001, 0.001, 2, 1.6, 1.5, 0.001, 0.001],
   "seed": 642

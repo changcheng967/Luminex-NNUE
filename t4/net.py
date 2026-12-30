@@ -208,10 +208,10 @@ def with_shapes(net, keys, table=None, others=None):
 
 def take_phase(net, other, phase):
     """The network with the board rows and the readouts that one of the three numbers of men has (0: 26 and more, 1: 13 to 25, 2: fewer) out of another one, whose relation rows and bias are the same.
-    So runs that learned one of them each, see `school` in train.py, become one network"""
+    So runs that learned one of them each, see `school` in train.py, become one network. The readout of 25 to 28 men serves two of them, so no school moves it"""
     if not (torch.equal(net.rel, other.rel) and torch.equal(net.bias, other.bias)):
         raise ValueError("these networks do not have the same relation rows and bias")
-    out, rows, readouts = copy.copy(net), slice(phase * 32 * 768, (phase + 1) * 32 * 768), ([6, 7], [3, 4, 5], [0, 1, 2])[phase]
+    out, rows, readouts = copy.copy(net), slice(phase * 32 * 768, (phase + 1) * 32 * 768), ([7], [3, 4, 5], [0, 1, 2])[phase]
     out.board = net.board.clone()
     out.board[rows] = other.board[rows]
     for name in ("W2", "b2", "W3", "b3", "Wo", "bo", "Wd", "bd", "pd"):
