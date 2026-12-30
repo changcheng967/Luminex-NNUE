@@ -1,0 +1,7 @@
+{
+  "like": "Z19",
+  "name": "Z44",
+  "what": "A first look of 40,000 steps, which the last bar ends: Z19, but games' positions with twelve men and fewer are drawn up to twice as often, those with 26 and more half as often, and all of them count as before. After 800,000 steps in bytes (Z21) the network stood level with V4's in the openings of Leela's games, 5.6 percent behind with 13 to 25 men and 12 behind with fewer, where every place of the king has rows of its own and few positions fall on each",
+  "draw": [2, 2, 2, 1.25, 1, 1, 0.5, 0.5],
+  "bars": [[10000, 5.14], [20000, 5.07], [40000, 0]]
+}

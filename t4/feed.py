@@ -210,18 +210,19 @@ def line(f):
     return "\t".join([str(SOURCES.index(f[0])), *map(str, f[1:])])
 
 
-def chances(text=GAMES3, by=None):
+def chances(text=GAMES3, by=None, draw=None):
     """The table's four arrays: the first cell of each label size's band (0 to 1500), what a number of men (0 to 63) adds to it, each cell's chance of
     2 to the 32 and its weight, 1 over the chance as it is drawn. by: how much a position counts, a number for each of the eight bands of men. The
-    chance goes with it as far as it can, the weight has the rest"""
+    chance goes with it as far as it can, the weight has the rest. draw: what the chances of each band are multiplied by, while the band counts as before"""
     rows = [x.split() for x in text.splitlines() if x.strip() and not x.startswith("#")]
     labels, men, p = [int(x) for x in rows[0]], [int(x) for x in rows[1]], np.array([[float(x) for x in r] for r in rows[2:]])
     if p.shape != (len(labels) + 1, 8) or len(men) != 7 or labels != sorted(labels) or men != sorted(men) or len(p) > 16 or not ((p > 0) & (p <= 1)).all():
         raise ValueError(f"no table of chances: {len(labels)} edges of labels, {len(men)} of men, chances {p.shape}")
-    by = np.ones(8) if by is None else np.array(by, dtype=np.float64)
-    if by.shape != (8,) or not (by > 0).all():
-        raise ValueError(f"eight numbers above nought, one for each band of men, and not {by}")
-    chance = np.minimum(np.floor((p * by).ravel() * 2.0 ** 32), 2.0 ** 32 - 1).astype(np.uint32)
+    by, draw = (np.ones(8) if x is None else np.array(x, dtype=np.float64) for x in (by, draw))
+    for x in (by, draw):
+        if x.shape != (8,) or not (x > 0).all():
+            raise ValueError(f"eight numbers above nought, one for each band of men, and not {x}")
+    chance = np.minimum(np.floor((p * by * draw).ravel() * 2.0 ** 32), 2.0 ** 32 - 1).astype(np.uint32)
     first, more = 8 * np.digitize(np.arange(1501), labels), np.digitize(np.arange(64), men)
     return first.astype(np.uint8), more.astype(np.uint8), chance, (np.tile(by, len(p)) * 2.0 ** 32 / chance.astype(np.float64)).astype(np.float32)
 
@@ -261,9 +262,9 @@ def library():
     return _LIB
 
 
-def table(text=GAMES3, by=None):
+def table(text=GAMES3, by=None, draw=None):
     """A table of chances in the library's memory"""
-    a = chances(text, by)
+    a = chances(text, by, draw)
     return library().feed_chances(*[x.ctypes.data for x in a], len(a[2]))
 
 
@@ -275,7 +276,7 @@ class Feed:
     window, rate, ring   dicts that replace entries of WINDOW (MEMORY without a folder), RATE and RING
     decoders     threads that decode, at a lower priority than the trainer's own
     connections  to Hugging Face, all sources together
-    odds, by     the text of a table of chances for the games, and how much a position counts in each of its bands of men
+    odds, by, draw   the text of a table of chances for the games, how much a position counts in each of its bands of men, and how much more often such a one is drawn at the same count
     loud         the games and the searched positions give those in which the side to move can win something at once, 1: whatever Leela plays there, 2: where her move takes nothing
     calm         no source gives a position whose best move gives check
     lift         what the value of an even sharp position gets on top, from -1 to 1. Their labels stand behind a quiet move that is not always the best one, see QUIET in score.py
@@ -283,7 +284,7 @@ class Feed:
 
     COUNTS = ("raw", "read", "kept", "chunks", "readings", "broken", "seconds", "disk", "bytes", "requests", "failed", "lost", "full", "slots", "fresh", "passes")
 
-    def __init__(self, seed, folder=tempfile.gettempdir(), window=None, rate=None, ring=None, decoders=2, connections=6, stretch=32 << 20, odds=GAMES3, listed=None, loud=0, by=None, calm=False, lift=0.0):
+    def __init__(self, seed, folder=tempfile.gettempdir(), window=None, rate=None, ring=None, decoders=2, connections=6, stretch=32 << 20, odds=GAMES3, listed=None, loud=0, by=None, calm=False, lift=0.0, draw=None):
         lib = library()
         window, rate, ring = ({**a, **(b or {})} for a, b in ((MEMORY if folder is None else WINDOW, window), (RATE, rate), (RING, ring)))
         listed = files() if listed is None else listed
@@ -300,7 +301,7 @@ class Feed:
         apart = {"games": ring["games"] / CHUNK["games"], "searched": max(ring["sfm"] / CHUNK["sfm"], ring["sfe"] / CHUNK["sfe"]), "random": max(ring["rm"] / CHUNK["rm"], ring["rr"] / CHUNK["rr"]),
                  "extra": ring["ex"] / CHUNK["ex"], "sharp": max(ring["sh"] / CHUNK["sh"], ring["sb"] / CHUNK["sb"])}
         sets = np.array([[window[s], window[s], rate[s], apart[s], 13 if s == "searched" else 0, 3 if calm else loud if s in ("games", "searched") else 0, lift if s == "sharp" else 0] for s in SOURCES], dtype=np.float64)
-        odds = table(odds, by)
+        odds = table(odds, by, draw)
         self.h = lib.feed_open("\n".join(line(f) for f in listed).encode(), sets.ctypes.data, odds, int(seed) & (1 << 64) - 1,
                                int(decoders), int(connections), int(stretch), (folder or "").encode())
         lib.feed_chances_free(odds)
