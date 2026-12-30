@@ -28,6 +28,9 @@ typedef unsigned char u8;
 #ifndef DOUBLE_FILES
 #define DOUBLE_FILES 0    // 1: the book has windows of two files, see rows.h
 #endif
+#ifndef TOUCH
+#define TOUCH 0           // 1: two pawns that touch tell the row of their two by two squares in the place of their pair's, see rows.h
+#endif
 #define FROM_BOOK (DOUBLE_FILES ? 14 : 7)   // a view's rows that come out of the book
 #ifndef COUNTS
 #define COUNTS 0          // 1: rows for the men that are gone stand in the board's lists, see rows.h
@@ -48,10 +51,15 @@ typedef unsigned char u8;
 #define FIRST_COARSE (FIRST_PASSED + 2 * PASSED_ONE_SIDE)
 #define LAST_BALANCE (FIRST_COARSE + 1296)
 #define FIRST_ON_TWO (LAST_BALANCE + 1)    // coarse shapes on two files
+#define FIRST_TOUCH (FIRST_ON_TWO + 252)   // two by two squares by their place and contents
 // What codes and book hold for a row, 0 for none: its entry in uses (0 to 15), then for the first three parts eight times 0 for a hot row with an even place, 1 for one with an odd
 // place, 2 or 3 (16 to 20) and the last bit
 #define LAST_PART (1u << 21)
 #define COUNTED 22
+
+DEV u32 pawn_of(u32 word) { const u32 kind = word >> 6 & 15u; return word && kind < 2u ? kind + 1u : 0u; }   // 1 White's, 2 Black's, 0 no pawn or nobody
+DEV u32 turned_round(u32 pawn) { return pawn ? 3u - pawn : 0u; }
+DEV u32 contents(u32 ll, u32 lr, u32 ul, u32 ur, int mirrored) { return mirrored ? lr + 3u * ll + 9u * ur + 27u * ul : ll + 3u * lr + 9u * ul + 27u * ur; }
 
 struct Tables {            // the same for all blocks, copied into shared memory
     uint4 kind[16];        // by a man's code: his word but for the square, as his own lane and as the others see it, then what he adds to the two sums
@@ -222,6 +230,9 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
         const bool told = on && lane && (s ^ (left_one >> 26)) < 8 && ((own | left_one) & (s - (int)(left_one >> 26) == 1 ? NEAR_LINE : FAR_LINE));
         u32 lower[3];
         bool tells[3];
+#if TOUCH
+        uint2 pair_of[3];   // the two men, or where codes holds a row
+#endif
 #pragma unroll
         for (int d = 0; d < 3; ++d) {
             const uint2 ray = table.below[d][s];
@@ -230,6 +241,20 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             lower[d] = W.man[cell];
             const bool next = cell == s + (d == 0 ? -7 : d == 1 ? -6 : -8);
             tells[d] = cell && ((own | lower[d]) & (d == 0 ? (next ? NEAR_LINE : FAR_LINE) : (next ? NEAR_DIAGONAL : FAR_DIAGONAL)));
+#if TOUCH
+            pair_of[d] = make_uint2(own, lower[d]);
+            if (d && tells[d] && pawn_of(own) && pawn_of(lower[d])) {
+                // the four squares: this pawn above on the left with d = 1 and on the right with d = 2, the other one below on the other side, and two more
+                const bool on_left = d == 1;
+                const u32 beside = pawn_of(W.man[on_left ? s + 2 : s]), under = pawn_of(W.man[s - 7]), upper = pawn_of(own), low = pawn_of(lower[d]);
+                if (!on_left && beside && under && (beside == 2u || under == 1u)) tells[d] = false;   // these two touch as well, and the pair whose upper pawn stands on the left tells of all four
+                const u32 ll = on_left ? under : low, lr = on_left ? low : under, ul = on_left ? upper : beside, ur = on_left ? beside : upper;
+                const int file = (s & 7) - !on_left, rank = (s >> 3) - 2;
+                const u32 x = FIRST_TOUCH - FIRST_PASSED + (rank * 7 + (mw ? 6 - file : file)) * 81 + contents(ll, lr, ul, ur, mw);
+                const u32 y = FIRST_TOUCH - FIRST_PASSED + ((4 - rank) * 7 + (mb ? 6 - file : file)) * 81 + contents(turned_round(ul), turned_round(ur), turned_round(ll), turned_round(lr), mb);
+                pair_of[d] = make_uint2((768u + (x >> 10)) | (768u + (y >> 10)) << 16, (x & 1023u) | (y & 1023u) << 16);
+            }
+#endif
         }
         const u32 knight = W.knight[lane >> 3], target = W.man[table.jump[knight >> 26][lane & 7]];
         const bool hits = knight && target && !((target & KNIGHT) && target < knight);   // of two knights the one on the lower square tells
@@ -239,7 +264,11 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             if (told) W.pair[to++] = make_uint2(own, left_one);
 #pragma unroll
             for (int d = 0; d < 3; ++d)
+#if TOUCH
+                if (tells[d]) W.pair[to++] = pair_of[d];
+#else
                 if (tells[d]) W.pair[to++] = make_uint2(own, lower[d]);
+#endif
             if (hits) W.pair[to] = make_uint2(knight, target);
         }
         for (u32 more = those(jumps && j >= 4); more; more &= more - 1) {   // a fifth knight and further ones

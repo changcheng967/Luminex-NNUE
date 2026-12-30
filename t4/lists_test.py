@@ -1,6 +1,6 @@
 """lists.h against rows.h, which was compared with plain Python before, on all positions of the two held-out sets and on made up boards. Then its time, stage by stage.
-    python t4/lists_test.py FOLDER [two | counts]        the folder with the two held-out sets. two: the vocabulary has shapes of pawns on two files as well. counts: the board's lists have rows for the
-                                                         men that are gone. Those rows are held against plain Python first"""
+    python t4/lists_test.py FOLDER [two | counts | touch]        the folder with the two held-out sets. two: the vocabulary has shapes of pawns on two files as well. counts: the board's lists have rows for the
+                                                         men that are gone. touch: rows for two by two squares in which pawns touch stand in the place of the pairs of pawns. Those rows are held against plain Python first"""
 import collections
 import os
 import subprocess
@@ -18,7 +18,7 @@ from board import Order, slots_for   # noqa: E402
 from cuda import Module, Timer   # noqa: E402
 from lists import HERE, Lists, vocabulary   # noqa: E402
 from pairs import HOT, MID, USES   # noqa: E402
-from rows import ATTACKS, COARSE_ON_TWO, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PAWN, TWO_FILES, Rows, plain_relations   # noqa: E402
+from rows import ATTACKS, COARSE_ON_TWO, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PASSED_ONE_SIDE, PAWN, TWO_FILES, Rows, attack_table, plain_relations   # noqa: E402
 
 N, dev, bad = 131072, "cuda", []
 
@@ -60,7 +60,7 @@ def order(rec, key):
     return Order((key * 4 + ((rec[:, 27].int() - 1) & 3).repeat(2)).to(torch.int16), S)
 
 
-net, sets, two, counts = files.read(files.fetch("/tmp/net")), heldout.load(sys.argv[1]), sys.argv[2:] == ["two"], sys.argv[2:] == ["counts"]
+net, sets, two, counts, touch = files.read(files.fetch("/tmp/net")), heldout.load(sys.argv[1]), *(sys.argv[2:] == [x] for x in ("two", "counts", "touch"))
 if two:
     from shapes import MANY, Shapes, keys
     shapes = Shapes()
@@ -68,7 +68,7 @@ if two:
     shapes.add(everything)
     old, best = net, shapes.best(MANY)
     net = files.with_shapes(net, keys(best).cpu())
-rows = Rows(net.pawn, net.baln, counts=counts)
+rows = Rows(net.pawn, net.baln, counts=counts, touch=touch)
 NREL = rows.many
 S = slots_for(N)
 L = Lists(rows, S)
@@ -78,7 +78,9 @@ threes = int((net.pawn < TWO_FILES).sum())
 first = [0, ATTACKS, FIRST_SHAPE, *([FIRST_SHAPE + threes] if two else []), FIRST_SHAPE + len(net.pawn), FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES, *([FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES + COARSE_ON_TWO] if two else [])]
 coarse = first.index(FIRST_SHAPE + len(net.pawn))
 first += [first[-1] + exact, first[-1] + len(net.baln), first[-1] + len(net.baln) + 1]
-FAMILIES = ("attacks", "pairs of pawns", "shapes", *(["shapes on two files"] if two else []), "coarse shapes", *(["coarse shapes on two files"] if two else []), "balances", "coarse balances", "the last balance", "passed pawns")
+FAMILIES = ("attacks", "pairs of pawns", "shapes", *(["shapes on two files"] if two else []), "coarse shapes", *(["coarse shapes on two files"] if two else []), "balances", "coarse balances", "the last balance", "passed pawns", *(["touching pawns"] if touch else []))
+passers = len(first) - 1   # where the passed pawns' rows begin
+first += [first[-1] + 2 * PASSED_ONE_SIDE] if touch else []
 first_t, seen = torch.tensor(first, device=dev), torch.zeros(len(FAMILIES), dtype=torch.int64, device=dev)
 
 
@@ -145,6 +147,19 @@ if two:
         wrong += sum(want != sorted(rel[v, :cnt[v]].tolist()) for v, want in zip((i, len(some) + i), plain_relations(record, *words, rows.attack_table)))
     told = ((rel >= first[3]) & (rel < first[4]) | (rel >= first[5]) & (rel < first[6])) & (torch.arange(rel.shape[1]).numpy() < cnt[:, None])
     check("the rows by their definitions", wrong == 0 and told.sum() == 7 * len(rel), f"{wrong} of {len(rel):,} views differ, {told.sum() / len(rel):.2f} rows a view for the seven windows of two files")
+if touch:
+    from ref import Reference
+    everything = torch.cat((sets["TREE"], sets["DISJOINT"]))
+    real = everything[torch.randperm(len(everything), device=dev, generator=torch.Generator(dev).manual_seed(12))[:1000]]
+    some, wrong = torch.cat((real, made_up(1000))), 0
+    _, rel, cnt, _ = (t.cpu().numpy() for t in rows(some))
+    words = [{k: i for i, k in enumerate(v.tolist())} for v in (net.pawn, net.baln)]
+    for i, record in enumerate(some.cpu().numpy()):
+        wrong += sum(want != sorted(rel[v, :cnt[v]].tolist()) for v, want in zip((i, len(some) + i), plain_relations(record, *words, rows.attack_table, True)))
+    told = (rel >= first[-1]) & (np.arange(rel.shape[1]) < cnt[:, None])
+    check("the rows by their definitions", wrong == 0 and told.sum() > len(rel), f"{wrong} of {len(rel):,} views differ, {told[:1000].sum() / 1000:.2f} rows a view for touching pawns in real positions and {told[1000:2000].sum() / 1000:.2f} on made up boards")
+    a, b = (Reference(x).values(real) for x in (net, files.with_touch(net, attack_table())))
+    check("the pairs of pawns in the new rows", float(((a - b).abs() < 0.01).float().mean()) > 0.97, f"{float(((a - b).abs() < 0.01).float().mean()):.1%} of the values are the same, the largest distance is {float((a - b).abs().max()):.2f} centipawns")
 if counts:
     raw = torch.cat((sets["TREE"][:2000], sets["DISJOINT"][:2000]))
     board, raw, wrong = rows(raw)[0].cpu().numpy(), raw.cpu().numpy(), 0
@@ -172,6 +187,9 @@ for tag, rec, p in (("TREE", sets["TREE"], place), ("DISJOINT", sets["DISJOINT"]
     text = ", ".join(f"{k} {v:,}" for k, v in zip(FAMILIES, (seen - before).tolist()))
     check(tag, not any(map(sum, off)), f"{sum(a for a, _ in off):,} board lists and {sum(b for _, b in off):,} relation lists of {2 * len(rec):,} views differ. "
           f"Rows compared: {text}")
+if touch:
+    check("no pair of pawns is told any more", int(seen[1]) == 0)
+    seen[1] = seen.max()
 check("every family of rows came up", int(seen.min()) > 1000 and int((knights > 4).sum()) > 1000, f"the rarest {int(seen.min()):,} times")
 del boards
 
@@ -224,7 +242,7 @@ for name, rec in batches.items():
     slot = order(rec, key).view_slot
     has = lambda a, b: float(((rel >= a) & (rel < b) & on).any(1).view(2, -1).any(0).float().mean())   # noqa: E731, B023   the share of positions with such a row
     print(f"{name}: {float(cnt.float().mean()):.1f} relation rows a view, {float((cnt > 32).float().mean()):.1%} of the views have more than 32. Positions with a coarse shape "
-          f"{has(first[coarse], first[coarse + 1]):.1%}" + (f", on two files {has(first[coarse + 1], first[coarse + 2]):.1%}" if two else "") + f", with a coarse balance or the last one {has(first[-3], first[-1]):.1%}, with a passed pawn's row {has(first[-1], NREL):.1%}")
+          f"{has(first[coarse], first[coarse + 1]):.1%}" + (f", on two files {has(first[coarse + 1], first[coarse + 2]):.1%}" if two else "") + f", with a coarse balance or the last one {has(first[passers - 2], first[passers]):.1%}, with a passed pawn's row {has(first[passers], first[passers] + 2 * PASSED_ONE_SIDE):.1%}" + (f", with touching pawns {has(first[-1], NREL):.1%}" if touch else ""))
     whole = milliseconds(L, rec, slot, 200)
     card = subprocess.run(["nvidia-smi", "--query-gpu=clocks.sm,power.draw,clocks_throttle_reasons.active", "--format=csv,noheader,nounits"], capture_output=True, text=True)
     print(f"TIME {name}, all of it: {whole:.3f} ms | clock, watts, limits: {card.stdout.strip()}", flush=True)

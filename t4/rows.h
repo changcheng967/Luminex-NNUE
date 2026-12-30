@@ -50,6 +50,11 @@ HD u64 reverse64(u64 x) {
 #ifndef DOUBLE_FILES
 #define DOUBLE_FILES 0   // 1: the vocabulary of shapes has keys for windows of two files as well, those from 8 << 36 on, and coarse rows for the other shapes on two files
 #endif
+#ifndef TOUCH
+#define TOUCH 0          // 1: a row for the exact pawns on each two by two squares in which pawns touch stands in the place of the pairs of pawns. TOUCH_LO and TOUCH_HI: which contents have one
+#define TOUCH_LO 0ull
+#define TOUCH_HI 0ull
+#endif
 // The relation table's parts: 54,472 attacks and 1,488 pairs of pawns, the pawn shapes (a row for each key, then 1,296 coarse ones, then 252 on two files), the balance
 // (a row for each key, then one for every other balance), the passed pawns (the view's own ones, then the other side's)
 #define FIRST_SHAPE 55960
@@ -58,6 +63,7 @@ HD u64 reverse64(u64 x) {
 #define FIRST_BALANCE (FIRST_SHAPE + SHAPE_KEYS + COARSE_SHAPES + COARSE_ON_TWO)
 #define FIRST_PASSED (FIRST_BALANCE + BALANCE_KEYS + 1)
 #define PASSED_ONE_SIDE 5184
+#define FIRST_TOUCH (FIRST_PASSED + 2 * PASSED_ONE_SIDE)   // with TOUCH behind all others, 45 contents for each of 35 places
 
 #define NOT_FILE_A 0xFEFEFEFEFEFEFEFEull
 #define NOT_FILE_H 0x7F7F7F7F7F7F7F7Full
@@ -275,6 +281,15 @@ HD int file_kind(u32 own, u32 other, u32 locked, u32 facing, int f) {
     return !o ? 2 * e : !e ? 1 : (locked >> f) & 1 ? 3 : (facing >> f) & 1 ? 4 : 5;
 }
 
+// Pawns touch where one stands beside the other's file on the next rank and attacks or defends him. The four squares of a tile count from its lower left one, to the right and then up: 0 nobody,
+// 1 an own pawn, 2 one of the other side, and 81 contents go by those digits. This is the row of a tile, by the place of its contents among those in which two pawns touch, -1 for any other
+HD int touch_row(int place, int contents) {
+    const u64 lo = TOUCH_LO, hi = TOUCH_HI;
+    const int up = contents >= 64;
+    const u64 bit = 1ull << (contents & 63);
+    return ((up ? hi : lo) & bit) ? place * 45 + count64((up ? hi : lo) & (bit - 1)) + (up ? count64(lo) : 0) : -1;
+}
+
 HD void own_rows(const Board& r, const u64* shapes, const u64* balances, List& white, List& black) {
     u64 occ = r.occ, c0 = r.c0, c1 = r.c1, c2 = r.c2, c3 = r.c3;
     u64 lo = ~c3 & ~c2, mid = ~c3 & c2, hi = c3 & ~c2;
@@ -305,6 +320,13 @@ HD void own_rows(const Board& r, const u64* shapes, const u64* balances, List& w
             int at = find(shapes, SHAPE_MUL, SHAPE_SHIFT, two_files(own, other, w));
             if (at < 0) at = SHAPE_KEYS + COARSE_SHAPES + w * 36 + file_kind(fo, fe, fl, ff, w) * 6 + file_kind(fo, fe, fl, ff, w + 1);
             out.put(FIRST_SHAPE + at);
+        }
+
+        for (int t = 0; TOUCH && t < 35; ++t) {   // five pairs of ranks by seven of files
+            const u32 o = (u32)(own >> (8 + t / 7 * 8 + t % 7)), e = (u32)(other >> (8 + t / 7 * 8 + t % 7));
+            const int digit[4] = {(int)((o & 1) + 2 * (e & 1)), (int)((o >> 1 & 1) + 2 * (e >> 1 & 1)), (int)((o >> 8 & 1) + 2 * (e >> 8 & 1)), (int)((o >> 9 & 1) + 2 * (e >> 9 & 1))};
+            const int row = touch_row(t, digit[0] + 3 * digit[1] + 9 * digit[2] + 27 * digit[3]);
+            if (row >= 0) out.put(FIRST_TOUCH + row);
         }
 
         // the balance: the pieces, each side's pawns on either half of the board up to four and its passed pawns up to two, else the pieces with the

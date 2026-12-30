@@ -22,6 +22,7 @@ CAP = 96   # places for a view's relation rows, 67 are the most seen so far
 ATTACKS, PAIRS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ONE_SIDE = 54472, 1488, 1296, 252, 5184
 FIRST_SHAPE = ATTACKS + PAIRS
 TWO_FILES = 8 << 36   # the vocabulary's keys from here on are windows of two files, see two_files() in rows.h. With them the coarse rows are 252 more
+TOUCH_ROWS = 35 * 45   # rows for two by two squares in which pawns touch, behind all others, in the place of the pairs of pawns, see touch_row() in rows.h
 FAMILIES = {"attacks": (0, ATTACKS), "pairs": (ATTACKS, FIRST_SHAPE)}   # rows of the relation table by what they tell
 
 PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = range(6)
@@ -90,6 +91,16 @@ def attack_table():
     return t
 
 
+def touching():
+    """The contents of two by two squares in which two pawns touch, in ascending order: digits of 3 from the lower left square to the right and then up, 0 nobody, 1 an own pawn, 2 one of the other side"""
+    out = []
+    for c in range(81):
+        ll, lr, ul, ur = c % 3, c // 3 % 3, c // 9 % 3, c // 27
+        if any(low and high and not (low == 2 and high == 1) for low, high in ((ll, ur), (lr, ul))):   # an own pawn below one of the other side has met him, the other way round they have passed each other
+            out.append(c)
+    return out
+
+
 def hash_table(keys, draws=48):
     """(slots uint64, multiplier, shift) for find() in rows.h, from ascending keys below 2 to the 41st. A slot is key << 22 | the key's place, all ones when empty. A key
     stands in its first slot, (key * multiplier modulo 2 to the 64th) >> shift, or in the next free one. The multiplier is the one of some random draws with the shortest longest walk."""
@@ -114,19 +125,24 @@ def hash_table(keys, draws=48):
 
 
 class Rows:
-    def __init__(self, pawn, baln, device="cuda", regions=None, counts=False):
-        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts: COUNTS there"""
+    def __init__(self, pawn, baln, device="cuda", regions=None, counts=False, touch=False):
+        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts and touch: COUNTS and TOUCH there"""
         shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
         balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
         self.coarse = COARSE_SHAPES + COARSE_ON_TWO * (int(pawn[-1]) >= TWO_FILES)
-        self.many = FIRST_SHAPE + len(pawn) + self.coarse + len(baln) + 1 + 2 * PASSED_ONE_SIDE   # rows of the relation table
+        self.many = FIRST_SHAPE + len(pawn) + self.coarse + len(baln) + 1 + 2 * PASSED_ONE_SIDE + TOUCH_ROWS * touch   # rows of the relation table
         self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift, DOUBLE_FILES=int(int(pawn[-1]) >= TWO_FILES), COUNTS=int(counts),
                             BALANCE_KEYS=len(baln), BALANCE_MUL=f"{balance_mul:#x}ull", BALANCE_SHIFT=balance_shift)
+        self.touch, some = touch, sum(1 << c for c in touching())
+        if touch:
+            self.defines.update(TOUCH=1, TOUCH_LO=f"{some & (1 << 64) - 1:#x}ull", TOUCH_HI=f"{some >> 64:#x}ull")
         if regions:
             fact, table = regions
             self.defines.update(FACT=fact, CLASSES=len(table) // 96, REGIONS="{" + ",".join(map(str, table)) + "}")
         self.shapes, self.balances = (torch.from_numpy(t.view(np.int64)).to(device) for t in (shapes, balances))
         self.attack_table = attack_table()
+        if touch:
+            self.attack_table[:, PAWN, :, :, PAWN] = -1
         self.attacks = torch.from_numpy(self.attack_table.reshape(-1)).to(device)
         self.module = cuda.Module(SOURCE, defines=self.defines, name="rows.h")
         self.kernel = self.module.kernel("position_rows")
@@ -164,15 +180,15 @@ def plain_board(rec):
     return np.concatenate(rows), np.concatenate(keys)
 
 
-def plain_relations(record, shapes, balances, attacks):
-    """One record's relation rows by their definitions: two sorted lists, White's view and Black's. shapes and balances are dicts from a key to its place, attacks is attack_table()."""
+def plain_relations(record, shapes, balances, attacks, touch=False):
+    """One record's relation rows by their definitions: two sorted lists, White's view and Black's. shapes and balances are dicts from a key to its place, attacks is attack_table(). touch: TOUCH in rows.h"""
     occ = int.from_bytes(bytes(record[:8]), "little")
     squares = [q for q in range(64) if occ >> q & 1]
     men = {q: (int(record[8 + i // 2]) >> (4 * (i % 2))) & 15 for i, q in enumerate(squares)}
     king = [next(q for q, c in men.items() if c == KING + 6 * s) for s in (0, 1)]
     reach = {q: attacked_from(q, c % 6, c // 6, men) for q, c in men.items()}
     hit = [{y for q, c in men.items() if c // 6 == s for y in reach[q]} for s in (0, 1)]   # what each side attacks
-    pairs = [(a, v) for a in men for v in reach[a] if v in men]
+    pairs = [(a, v) for a in men for v in reach[a] if v in men and not (touch and men[a] % 6 == men[v] % 6 == PAWN)]
     far = lambda a, b: max(abs(a % 8 - b % 8), abs(a // 8 - b // 8))   # noqa: E731   king's steps
     two = max(shapes, default=0) >= TWO_FILES
     first_balance = FIRST_SHAPE + len(shapes) + COARSE_SHAPES + COARSE_ON_TWO * two
@@ -218,5 +234,11 @@ def plain_relations(record, shapes, balances, attacks):
             row = (((rank(q) - 4) * 4 + min(q % 8, 7 - q % 8)) * 4 + state) * 2 + (last in hit[1 - s])
             row = ((row * 6 + min(5, max(0, far(king[1 - s], last) - 1))) * 3 + min(2, max(0, far(king[s], step) - 1))) * 3 + force
             rows.append(first_passed + (s ^ view) * PASSED_ONE_SIDE + row)
+        for r in range(1, 6 if touch else 1):   # the two by two squares whose lower ones stand on this rank, the lowest rank is 0
+            for f in range(7):
+                four = [{(0, PAWN): 1, (1, PAWN): 2}.get(here.get(8 * r + f + step), 0) for step in (0, 1, 8, 9)]
+                meet = {tuple(sorted((a ^ turn, v ^ turn))) for a, v in ((a, v) for a in men for v in reach[a] if v in men) if men[a] % 6 == men[v] % 6 == PAWN}   # by the view's squares
+                if meet & {(8 * r + f, 8 * r + f + 9), (8 * r + f + 1, 8 * r + f + 8)}:
+                    rows.append(first_passed + 2 * PASSED_ONE_SIDE + (7 * (r - 1) + f) * 45 + touching().index(sum(d * 3 ** i for i, d in enumerate(four))))
         out.append(sorted(int(r) for r in rows))
     return out

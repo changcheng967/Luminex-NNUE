@@ -7,6 +7,7 @@
     net = rounded(net)         the same network with its two tables as write() would write them
     net = with_shapes(net, k)  the same network with more pawn shapes in its vocabulary
     net = with_counts(net)     the same network with rows for the men that are gone
+    net = with_touch(net, t)   the same network with rows for the two by two squares in which pawns touch, in the place of its pairs of pawns
 
 What the object holds after read(), all of it in the processor's memory:
     board   int16 [73728, 1024]      the board table by block, man (type, then own or other side) and square, in steps of 1/2048
@@ -49,7 +50,7 @@ L1, L2, L3, BUCKETS = 1024, 8, 32, 8
 LANES = 256                                        # the lanes that the relation table feeds
 BOARD_ROWS = 96 * 768
 ONE = [0, [*range(32)] * 3]                        # the regions of a network with one board table for all numbers of men, see REGIONS in rows.h. Its file has that table alone
-ATTACK_ROWS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ROWS = 55960, 1296, 252, 10368
+ATTACK_ROWS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ROWS, TOUCH_ROWS = 55960, 1296, 252, 10368, 1575
 LAYERS = (("W2", "b2", L2, 2 * L1), ("W3", "b3", L3, L2), ("Wo", "bo", 1, L3))   # weights, bias, outputs, inputs
 STEPS = {("rel", torch.int16): 2.0 ** -4, ("board", torch.int32): 2.0 ** -16, ("rel", torch.int32): 2.0 ** -20}   # one step of the trainer's forms of a table in the file's steps
 # the file's own form of a table: its kind, how many steps make 1.0, the largest number on either side, and whether halves go to the even neighbour or away from zero
@@ -120,16 +121,17 @@ def read(path):
         net.board = torch.cat((net.board, net.board.new_zeros(BOARD_ROWS - board, L1)))
         if net.bytes:
             net.board, net.bias, net.rel = (t.float() / net.bytes[0] for t in (net.board, net.bias, net.rel))
-        if numbers("<i") != (3,):
-            raise ValueError(f"{path}: other families of rows than pawn shapes, balance and passed pawns")
-        keys = []
-        for tag, rest in ((b"PAWN", (COARSE_SHAPES, COARSE_SHAPES + COARSE_ON_TWO)), (b"BALN", (1,)), (b"PASS", (PASSED_ROWS,))):   # a row for each key and so many more
+        many, = numbers("<i")
+        if many not in (3, 4):
+            raise ValueError(f"{path}: other families of rows than pawn shapes, balance, passed pawns and touching pawns")
+        net.touch, keys = many == 4, []
+        for tag, rest in ((b"PAWN", (COARSE_SHAPES, COARSE_SHAPES + COARSE_ON_TWO)), (b"BALN", (1,)), (b"PASS", (PASSED_ROWS,)), *([(b"FOUR", (TOUCH_ROWS,))] if net.touch else [])):   # a row for each key and so many more
             name, many, own = numbers("<4s2i")
             if name != tag or many - own not in rest:
                 raise ValueError(f"{path}: the family {name} of {many} rows and {own} keys stands where {tag} should")
             keys.append(block(np.int64, own, counted=False))
-        net.pawn, net.baln, none = keys
-        if len(none) or rows != table_rows(net):
+        net.pawn, net.baln, *none = keys
+        if any(map(len, none)) or rows != table_rows(net):
             raise ValueError(f"{path}: its families do not fill {rows} rows")
         found = {name: ([], [], []) for name, _, _, _ in LAYERS}
         for _ in range(BUCKETS):
@@ -157,7 +159,7 @@ def coarse_rows(net):
 
 
 def table_rows(net):
-    return ATTACK_ROWS + len(net.pawn) + coarse_rows(net) + len(net.baln) + 1 + PASSED_ROWS
+    return ATTACK_ROWS + len(net.pawn) + coarse_rows(net) + len(net.baln) + 1 + PASSED_ROWS + TOUCH_ROWS * bool(getattr(net, "touch", False))
 
 
 def coarse_on_two(keys):
@@ -200,6 +202,24 @@ def with_shapes(net, keys, table=None, others=None):
         kind, many = coarse_on_two(others[0]), others[1].double()
         uses = torch.zeros(COARSE_ON_TWO, dtype=torch.float64).index_add_(0, kind, many)
         put(at + len(keys) + COARSE_SHAPES, torch.zeros((COARSE_ON_TWO, LANES), dtype=torch.float64).index_add_(0, kind, pairs_in(others[0]) * many[:, None]) / uses.clamp(min=1)[:, None])
+    new.rel[ATTACK_ROWS - 1488:ATTACK_ROWS] = 0
+    return new
+
+
+def with_touch(net, table, one=128):
+    """The network with a row for the exact pawns on each two by two squares in which pawns touch, see TOUCH in rows.h, in the place of its rows for pairs of pawns. Each pair lies in one tile, so a tile's
+    row begins as the sum of its pairs', and the network says the same. table: rows.attack_table(), one: steps to 1.0 in the file, which holds up to 127 of them"""
+    from rows import touching
+    new, rel, table, total = copy.copy(net), net.rel.double(), torch.from_numpy(table).long(), torch.zeros((35, 45, LANES), dtype=torch.float64)
+    for k, c in enumerate(touching()):
+        ll, lr, ul, ur = c % 3, c // 3 % 3, c // 9 % 3, c // 27
+        for low, high, at, step in ((ll, ur, 0, 9), (lr, ul, 1, 7)):
+            if low and high and not (low == 2 and high == 1):
+                square = torch.tensor([8 * (t // 7 + 1) + t % 7 + at for t in range(35)])
+                total[:, k] += rel[table[low - 1, 0, square, high - 1, 0, square + step]]
+    most = {torch.int8: 127, torch.int32: (127 << 27) // one}.get(net.rel.dtype, 127 / one)
+    print(f"{float((total.abs() > most).double().mean()):.2e} of the weights of rows for touching pawns are cut off", flush=True)
+    new.touch, new.rel = True, torch.cat((net.rel, total.view(-1, LANES).clamp(-most, most).to(net.rel.dtype)))
     new.rel[ATTACK_ROWS - 1488:ATTACK_ROWS] = 0
     return new
 
@@ -390,8 +410,9 @@ def pieces(net, clipped=None):
         q, clipped[name] = in_file(net, name)
         q = q[:board] if name == "board" else q
         yield name, count(q.numel()) + q.numpy().tobytes()
-    yield "families", count(3)
-    for tag, keys, rest in ((b"PAWN", net.pawn, coarse_rows(net)), (b"BALN", net.baln, 1), (b"PASS", net.pawn[:0], PASSED_ROWS)):
+    more = [(b"FOUR", net.pawn[:0], TOUCH_ROWS)] if getattr(net, "touch", False) else []
+    yield "families", count(3 + len(more))
+    for tag, keys, rest in ((b"PAWN", net.pawn, coarse_rows(net)), (b"BALN", net.baln, 1), (b"PASS", net.pawn[:0], PASSED_ROWS), *more):
         if not bool((keys[1:] > keys[:-1]).all()):
             raise ValueError(f"the keys of {tag} are not in ascending order")
         yield tag.decode(), tag + count(len(keys) + rest, len(keys)) + keys.cpu().numpy().astype(np.int64).tobytes()
