@@ -18,7 +18,8 @@ of the windows of the board's sums and of the relation table's. A network that h
 after so many steps, and in between each end moves by the same factor in every step. leak: a lane that is off counts on the way back as one that is on by so many 255ths, fewer as the rate falls. inward: (16, 255) does that for wishes upward alone, and a lane at its limit hears wishes downward. A run with engine=True has them at their places from the start and pushes nothing.
 says: what a lane tells the second layer in place of its square between 0 and 1, see SAYS in board.h: "turn", which needs no windows (tops 0 and 0), or "signed", whose windows lie evenly about 0.
 
-Step(net, 131072, common="both"): a block of the board table has rows of its own and parts that it shares with others, see COMMON in board.h. kin: the same for the relation table's rows of attacks, or "all" of its rows, see rows.kin(). tables() gives the sums"""
+Step(net, 131072, common="both"): a block of the board table has rows of its own and parts that it shares with others, see COMMON in board.h. kin: the same for the relation table's rows of attacks, or "all" of its rows, see rows.kin(). tables() gives the sums
+Step(net, 131072, school=(2, 12)) learns from positions with so many men alone. Their board rows and readouts are their own, the relation table is not, so that and the other readouts stay as they are"""
 import copy
 import math
 import os
@@ -64,7 +65,7 @@ def both_tables(hi, lo, rhi, rlo, rows):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False, kin=False):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False, kin=False, school=None):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
@@ -84,7 +85,7 @@ class Step:
         self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer, bytes=bytes["one"] if bytes else 0, rows=rows.many, kin=kin_rows(rows.many, net if kin == "all" else None) if kin else None)
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
         self.lists.arrange(self.relation.place)
-        self.done, self.fresh, self.behind, self.open = 0, True, False, None
+        self.done, self.fresh, self.behind, self.open, self.school, self.others = 0, True, False, None, school, None
         if bytes:
             self.board.push, self.board.margin = (0.0, -math.inf) if engine else (bytes["push"], bytes["margin"])
             if any(abs(top * bytes["one"] - round(top * bytes["one"])) > 1e-6 for top in bytes["tops"]):
@@ -322,6 +323,12 @@ class Step:
     def train(self, rec, weight, seed=0, laid=None, spared=None):
         T, f, t = self.timer, self.factor(), self.done + 1
         rec = self.over_the_seams(rec) if self.seam else rec
+        if self.school:
+            low, high = self.school
+            weight = weight * ((rec[:, 27] >= low) & (rec[:, 27] <= high))
+            if self.others is None:   # the readouts of other numbers of men. A readout has four of them
+                self.shut = [b for b in range(8) if 4 * b + 1 < low - 1 or 4 * b + 4 > high]
+                self.others = {k: getattr(self.tail, k)[self.shut].clone() for k in self.tail.NAMES[:-1]}
         r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight, laid, spared)
         n, self.value = rec.shape[0], value
         rate, root, how = self.lr * f / (1.0 - self.betas[0] ** t), (1.0 - self.betas[1] ** t) ** -0.5, (*self.betas, self.eps)
@@ -336,7 +343,7 @@ class Step:
             self.behind = self.behind or lazy
             if self.board.common:
                 self.board.step_common(rate, *how, root)
-        if not self.engine:
+        if not self.engine and not self.school:
             self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[self.board.shared], rate * self.rel_mult, *how, root, seed * 1000003 + t)
         with T("small layers"):
             self.tail.set_grads(grads, dw2, dbias)
@@ -345,6 +352,8 @@ class Step:
             for g, b in zip(self.opt.param_groups, self.base):
                 g["lr"] = b * f
             self.opt.step()
+            for k, x in (self.others or {}).items():   # nobody has taught them, but the decay has made them smaller
+                getattr(self.tail, k)[self.shut] = x
             if self.open is not None:
                 self.tail.W2 *= self.open
                 self.tail.draw *= self.open

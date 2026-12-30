@@ -1,0 +1,12 @@
+{
+  "like": "V33",
+  "name": "E42",
+  "what": "E41 for 13 to 25 men, where V33 stands 3 to 8 percent behind V4, in 400,000 steps",
+  "start": {"run": "V33"},
+  "school": [13, 25],
+  "draw": [0.001, 0.001, 0.001, 2, 1.6, 1.5, 0.001, 0.001],
+  "steps": 400000,
+  "eps": 5e-08,
+  "seed": 642,
+  "sources": {"games": {"ring": 100000000, "draws": 1}, "sfm": {"rows": 0.045, "weight": 0.01, "ring": 20000000, "draws": 4}, "sfe": {"rows": 0.002, "weight": 0.005, "ring": 20000000, "draws": 4}, "rm": {"rows": 0.065, "weight": 0.03, "ring": 20000000, "draws": 4}, "rr": {"rows": 0.065, "weight": 0.03, "ring": 10000000, "draws": 4}, "ex": {"rows": 0.045, "weight": 0.015, "ring": 10000000, "draws": 4}}
+}

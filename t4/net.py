@@ -206,6 +206,21 @@ def with_shapes(net, keys, table=None, others=None):
     return new
 
 
+def take_phase(net, other, phase):
+    """The network with the board rows and the readouts that one of the three numbers of men has (0: 26 and more, 1: 13 to 25, 2: fewer) out of another one, whose relation rows and bias are the same.
+    So runs that learned one of them each, see `school` in train.py, become one network"""
+    if not (torch.equal(net.rel, other.rel) and torch.equal(net.bias, other.bias)):
+        raise ValueError("these networks do not have the same relation rows and bias")
+    out, rows, readouts = copy.copy(net), slice(phase * 32 * 768, (phase + 1) * 32 * 768), ([6, 7], [3, 4, 5], [0, 1, 2])[phase]
+    out.board = net.board.clone()
+    out.board[rows] = other.board[rows]
+    for name in ("W2", "b2", "W3", "b3", "Wo", "bo", "Wd", "bd", "pd"):
+        x = getattr(net, name).clone()
+        x[readouts] = getattr(other, name)[readouts]
+        setattr(out, name, x)
+    return out
+
+
 def with_touch(net, table, one=128):
     """The network with a row for the exact pawns on each two by two squares in which pawns touch, see TOUCH in rows.h, in the place of its rows for pairs of pawns. Each pair lies in one tile, so a tile's
     row begins as the sum of its pairs', and the network says the same. table: rows.attack_table(), one: steps to 1.0 in the file, which holds up to 127 of them"""
