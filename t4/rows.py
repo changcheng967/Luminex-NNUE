@@ -91,6 +91,19 @@ def attack_table():
     return t
 
 
+def kin(table, rows, dev="cpu"):
+    """Which parts an attack's row shares with others while it learns, int32 [3, rows], -1 for all other rows, and how many parts there are: one for the kinds of both men and the victim's square, one for the
+    kinds and the attacker's square, and one for the kinds and the way between them, so many files and ranks. table: attack_table()"""
+    t = torch.from_numpy(table).long()
+    sa, ta, a, sv, tv, v = torch.nonzero((t >= 0) & (t < ATTACKS), as_tuple=True)
+    kinds, way = (sa * 6 + ta) * 12 + sv * 6 + tv, (v // 8 - a // 8 + 7) * 15 + v % 8 - a % 8 + 7
+    keys = torch.stack((kinds * 64 + v, (144 + kinds) * 64 + a, 288 * 64 + kinds * 225 + way))
+    used, number = torch.unique(keys, return_inverse=True)
+    out = torch.full((3, rows), -1, dtype=torch.int32)
+    out[:, t[sa, ta, a, sv, tv, v]] = number.int()
+    return out.to(dev), len(used)
+
+
 def touching():
     """The contents of two by two squares in which two pawns touch, in ascending order: digits of 3 from the lower left square to the right and then up, 0 nobody, 1 an own pawn, 2 one of the other side"""
     out = []

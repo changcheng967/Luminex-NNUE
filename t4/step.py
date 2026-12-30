@@ -18,7 +18,7 @@ of the windows of the board's sums and of the relation table's. A network that h
 after so many steps, and in between each end moves by the same factor in every step. leak: a lane that is off counts on the way back as one that is on by so many 255ths, fewer as the rate falls. inward: (16, 255) does that for wishes upward alone, and a lane at its limit hears wishes downward. A run with engine=True has them at their places from the start and pushes nothing.
 says: what a lane tells the second layer in place of its square between 0 and 1, see SAYS in board.h: "turn", which needs no windows (tops 0 and 0), or "signed", whose windows lie evenly about 0.
 
-Step(net, 131072, common="both"): a block of the board table has rows of its own and parts that it shares with others, see COMMON in board.h. tables() gives the sums"""
+Step(net, 131072, common="both"): a block of the board table has rows of its own and parts that it shares with others, see COMMON in board.h. kin: the same for the rows of attacks, see rows.kin(). tables() gives the sums"""
 import copy
 import math
 import os
@@ -30,7 +30,8 @@ from cuda import Module, Timer
 from lists import Lists
 from net import rounded
 from pairs import USES, Pairs
-from rows import FAMILIES, SOURCE, Rows
+from rows import FAMILIES, SOURCE, Rows, attack_table
+from rows import kin as kin_parts
 from smalls import Small
 from tail import L2, QUICK, B, Tail, whole
 
@@ -51,6 +52,11 @@ def fine(t, step):
     return torch.round(t * 2.0 ** 27).int() if t.is_floating_point() else t if t.dtype == torch.int32 else t.int() * step
 
 
+def kin_rows(rows):
+    """rows.kin() for a relation table of so many rows"""
+    return kin_parts(attack_table(), rows)
+
+
 def both_tables(hi, lo, rhi, rlo, rows):
     """The board table [73728, 1024] and the relation table [rows, 256] as int32 in steps of 1 / 2^27 out of the 16-bit parts that the kernels work on"""
     w = Board.unpack(hi, lo).view(BLOCKS, TILES, ROWS, 32).transpose(1, 2).reshape(BLOCKS * ROWS, LANES)
@@ -58,7 +64,7 @@ def both_tables(hi, lo, rhi, rlo, rows):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False, kin=False):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
@@ -75,7 +81,7 @@ class Step:
         if nest:
             self.quick.W2 = self.tail.W2   # for the scales of its whole numbers
         S = self.board.slots
-        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer, bytes=bytes["one"] if bytes else 0, rows=rows.many)
+        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer, bytes=bytes["one"] if bytes else 0, rows=rows.many, kin=kin_rows(rows.many) if kin else None)
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
         self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind, self.open = 0, True, False, None
@@ -113,6 +119,8 @@ class Step:
         """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [rows.many, 256]"""
         self.settle()
         w, rel = both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo), self.rows.many)
+        if self.relation.kin:
+            rel = Pairs.folded(rel, self.relation.kin["w"], self.relation.parts)
         return Board.folded(w, self.board.common["w"]) if self.board.common else w, rel
 
     def in_steps(self):

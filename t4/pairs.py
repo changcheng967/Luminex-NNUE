@@ -6,7 +6,8 @@
     p.place                               int32 [ROWS]: a row's place, 1 for the most used one. What lists the views' rows needs it
     p.sums(o, uses, counts, xr)           the views' sums of their rows, for the forward pass: of the weights as the engine has them, in steps of 1/128, and cut off where it does
     p.step(gx, o, uses, counts, gain, rate, b1, b2, eps, root, seed)      one step from the views' gradients in words
-    p.weights(), p.state(), p.load_state(d)                               by row again"""
+    p.weights(), p.state(), p.load_state(d)                               by row again
+    Pairs(slots, kin=rows.kin(...))       an attack's row learns with parts that it shares with others, see KIN in pairs.h. p.kin has them and their moments, weights() leaves them out and folded() adds them"""
 import ctypes
 import os
 
@@ -21,13 +22,13 @@ PARTS = ("hi", "lo", "mo", "ve", "mx")
 
 
 class Pairs:
-    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID, bytes=0, rows=ROWS):
+    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID, bytes=0, rows=ROWS, kin=None):
         self.slots, self.dev, self.sw, self.aw, self.mid, self.bytes, self.rows = slots, dev, sw, aw, mid, bytes, rows
         if timer is None:
             timer = Timer()
             timer.on = False
         self.timer = timer
-        self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=self.rows, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw, BYTES=int(bytes)), "pairs.h")
+        self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=self.rows, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw, BYTES=int(bytes), KIN=len(kin[0]) if kin else 0), "pairs.h")
         self.k_sums, self.k_add, self.k_step = self.mod.kernel("sums", HOT * 32, "cache"), self.mod.kernel("add_uses", HOT * 64, "shared"), self.mod.kernel("step_rows", carveout="cache")
         self.k_rare = self.mod.kernel("rare_uses", carveout="cache")
         zero = lambda *s: torch.zeros(s, dtype=torch.int32, device=dev)   # noqa: E731
@@ -37,6 +38,10 @@ class Pairs:
         self.users, self.start, self.ent = zero(self.rows + 2 - mid), zero(self.rows + 2 - mid), zero(RARE)
         self.near = zero(TILES, HOT, 32)
         self.place = torch.arange(1, self.rows + 1, dtype=torch.int32, device=dev)
+        self.parts = kin[0].to(dev) if kin else None
+        self.kin = {k: torch.zeros((kin[1], 256), device=dev) for k in ("w", "m", "v", "x")} if kin else {}   # the shared parts, their two moments and the second one's largest value
+        self.k_whole, self.dkin = (self.mod.kernel("whole_rows", carveout="cache"), torch.zeros((kin[1], 256), device=dev)) if kin else (None, None)
+        self.find_parts()
 
     # ---- the order
     def arrange(self, many):
@@ -46,6 +51,13 @@ class Pairs:
             getattr(self, k).copy_(getattr(self, k)[:, old])
         self.place = torch.empty_like(self.place)
         self.place[rank] = torch.arange(1, self.rows + 1, dtype=torch.int32, device=self.dev)
+        self.find_parts()
+
+    def find_parts(self):
+        """The shared parts of the row at each place"""
+        if self.kin:
+            self.at = torch.full((self.rows + 1, len(self.parts)), -1, dtype=torch.int32, device=self.dev)
+            self.at[self.place.long()] = self.parts.T
 
     def by_row(self, part):
         """A part of the table by the rows' own numbers, words [rows, 128]"""
@@ -58,8 +70,8 @@ class Pairs:
 
     def round(self):
         """What the forward pass reads, made from the weights"""
-        w = self.weights()
-        b = (((w.long() * self.bytes + (1 << 26) >> 27).clamp(-127, 127) if self.bytes else (w + (1 << 19)) >> 20) + 128).to(torch.uint8).view(self.rows, 64, 4)[:, :, [0, 2, 1, 3]]
+        w = self.folded(self.weights(), self.kin["w"], self.parts) if self.kin else self.weights()
+        b = ((w.long() * self.bytes + (1 << 26) >> 27 if self.bytes else (w + (1 << 19)) >> 20).clamp(-127, 127) + 128).to(torch.uint8).view(self.rows, 64, 4)[:, :, [0, 2, 1, 3]]
         self.eight.copy_(self.by_place(b.contiguous().view(torch.int32).view(self.rows, 64)))
         self.eight[:, 0] = -0x7F7F7F80   # a row of zeros is a row of bytes 128
 
@@ -70,6 +82,8 @@ class Pairs:
         lo = w - (hi << 16)
         self.hi.copy_(self.by_place(((hi[:, 1::2] << 16) + hi[:, 0::2]).int()))
         self.lo.copy_(self.by_place((lo[:, 0::2] & 0xFFFF | lo[:, 1::2] << 16).int()))
+        for x in self.kin.values():
+            x.zero_()
         self.round()
         self.forget()
 
@@ -83,6 +97,15 @@ class Pairs:
         low = lambda x: x << 16 >> 16   # noqa: E731
         a, b = low(hi), (hi - low(hi)) >> 16
         return torch.stack((a * 65536 + low(lo), b * 65536 + (lo >> 16)), -1).flatten(1)
+
+    @staticmethod
+    def folded(w, common, parts):
+        """weights() with the shared parts [., 256] added as the kernels add them. parts: which ones a row has"""
+        w = w.clone()
+        for of in parts.to(w.device):
+            some = torch.nonzero(of >= 0).view(-1)
+            w[some] += (common.to(w.device)[of[some].long()] * 2.0 ** 27).round().int()
+        return w
 
     def state(self):
         return {k: self.by_row(getattr(self, k)).cpu() for k in PARTS}
@@ -110,10 +133,23 @@ class Pairs:
     def move(self, gx, gain, rate, b1, b2, eps, root, seed):
         """The optimizer's step after add()"""
         self.k_step(self.hi, self.lo, self.mo, self.ve, self.mx, self.eight, self.far, self.near, self.start, self.ent, gx, gain, float(rate), float(b1), float(b2), float(eps), float(root),
-                    (int(seed) * 40503 * 65537 + 12345) % (1 << 30), grid=640, block=256)
+                    (int(seed) * 40503 * 65537 + 12345) % (1 << 30), *((self.at, self.dkin) if self.kin else ()), grid=640, block=256)
+
+    def move_kin(self, rate, b1, b2, eps, root):
+        """The shared parts' own step after move(), by the same rule, and what the forward pass reads of their rows"""
+        c, g = self.kin, self.dkin
+        c["m"].mul_(b1).add_(g, alpha=1 - b1)
+        c["v"].mul_(b2).addcmul_(g, g, value=1 - b2)
+        torch.maximum(c["x"], c["v"], out=c["x"])
+        c["w"].addcdiv_(c["m"], c["x"].sqrt().mul_(root).add_(eps), value=-rate)
+        g.zero_()
+        self.k_whole(self.hi, self.lo, self.eight, self.at, c["w"], grid=640, block=256)
 
     def step(self, gx, o, uses, counts, gain, *how):
         with self.timer("relation rows' gradients"):
             self.add(gx, o, uses, counts)
         with self.timer("relation table's step"):
             self.move(gx, gain, *how)
+        if self.kin:
+            with self.timer("shared parts of attacks"):
+                self.move_kin(*how[:5])

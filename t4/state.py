@@ -24,7 +24,8 @@ import torch
 
 from net import table_rows
 from board import Board
-from step import both_tables
+from pairs import Pairs
+from step import both_tables, kin_rows
 from tail import QUICK
 
 MAGIC, KINDS = b"T4STATE1", {"int32": np.int32, "float32": np.float32, "int16": np.int16, "int8": np.int8}
@@ -45,6 +46,8 @@ def held(arrays, net):
     tables = [arrays["board"], arrays["rel"]] if "board" in arrays else both_tables(*(arrays[k] for k in ("board.hi", "board.lo", "relation.hi", "relation.lo")), table_rows(net))
     if "common.w" in arrays:
         tables = Board.folded(tables[0], arrays["common.w"]), tables[1]
+    if "kin.w" in arrays:
+        tables = tables[0], Pairs.folded(tables[1], arrays["kin.w"], kin_rows(len(tables[1]))[0])
     out = network(net, *tables, {k[5:]: v.clone() for k, v in arrays.items() if k.startswith("tail.")})   # copies, so that the file's memory can go
     out.quick = {k[6:]: v.clone() for k, v in arrays.items() if k.startswith("quick.")}
     return out
@@ -54,6 +57,7 @@ def places(step):
     """The Step's tensors that are saved as they stand"""
     out = {} if step.engine else {f"board.{k}": getattr(step.board, k) for k in ("hi", "lo", "mo", "ve", "mx")}
     out.update({f"common.{k}": v for k, v in (step.board.common or {}).items()})
+    out.update({f"kin.{k}": v for k, v in step.relation.kin.items()} if step.relation is not None else {})
     out.update({f"tail.{k}": v for k, v in step.tail.state().items()})
     out.update({f"quick.{k}": getattr(step.quick, k) for k in QUICK} if step.quick else {})
     return out

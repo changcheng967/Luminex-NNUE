@@ -41,6 +41,11 @@ typedef unsigned short u16;
 #endif
 #define MOST (BYTES ? 1023 : 511)     // the engine cuts a lane's sum of relation rows off this many steps of 1/128 away from zero
 #define USES 96      // places for a view's rows
+// With KIN an attack's row is its own weights plus so many parts that it shares with other rows while it learns, see kin() in rows.py. Each part learns from all of its rows, so that a rare attack knows from
+// the start what is usual for its kind. The training alone knows of it, as with COMMON in board.h
+#ifndef KIN
+#define KIN 0
+#endif
 #ifndef SMS
 #define SMS 40       // blocks a tile, one for each multiprocessor, so that all of them work on the same tile
 #endif
@@ -203,9 +208,13 @@ DEV u32 bytes(int a, int b, int c, int d) {   // four weights as the forward pas
 }
 
 // Every row's step. All parts of the table lie like hi [8][PLACES][16], eight as sums() has it. A warp has a row, a thread eight lanes of it. near and far are zero again afterwards.
-// gain [256]: a lane's unit
+// gain [256]: a lane's unit. kin [PLACES][KIN]: the parts of the row at each place, -1 for a row that has none, dkin [.][256]: the parts' gradients are added to it
 extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, uint2* eight, uint4* far, int4* near, const int* start, const int* ent, const uint4* gx, const float* gain,
-                                     float rate, float b1, float b2, float eps, float root, int seed) {
+                                     float rate, float b1, float b2, float eps, float root, int seed
+#if KIN
+                                     , const int* kin, float* dkin
+#endif
+                                     ) {
     const Adam A = {rate, b1, b2, eps, root};
     const int lane = threadIdx.x & 31, t = lane >> 2, s = lane & 3, all = gridDim.x * (blockDim.x >> 5);
     const float* gn = gain + lane * 8;
@@ -246,6 +255,19 @@ extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve,
                 g[2 * j + 1] = __uint_as_float(joined(u[j], 0x4B00u, 16)) - 8421376.f;
             }
         }
+        bool alone = true;
+#if KIN
+        const int* const parts = kin + (size_t)place * KIN;
+        alone = parts[0] < 0;
+#pragma unroll
+        for (int k = 0; k < KIN; ++k) {
+            if (alone) break;
+            float* const sum = dkin + (size_t)parts[k] * 256 + lane * 8;
+#pragma unroll
+            for (int j = 0; j < 8; ++j)
+                if (g[j] != 0.f) atomicAdd(sum + j, g[j] * gn[j]);
+        }
+#endif
         const uint4 H = hi[i], L = lo[i], M = mo[i], V = ve[i], X = mx[i];
         u32 h[4] = {H.x, H.y, H.z, H.w}, l[4] = {L.x, L.y, L.z, L.w}, m[4] = {M.x, M.y, M.z, M.w}, v[4] = {V.x, V.y, V.z, V.w}, x[4] = {X.x, X.y, X.z, X.w};
         u32 other = 0u, grown = 0u;
@@ -271,7 +293,7 @@ extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve,
         }
         const uint2 was = make_uint2(bytes(before[0], before[1], before[2], before[3]), bytes(before[4], before[5], before[6], before[7]));
         const uint2 is = make_uint2(bytes(after[0], after[1], after[2], after[3]), bytes(after[4], after[5], after[6], after[7]));
-        if ((was.x ^ is.x) | (was.y ^ is.y)) eight[i] = is;
+        if (alone && ((was.x ^ is.x) | (was.y ^ is.y))) eight[i] = is;
         if (other) hi[i] = make_uint4(h[0], h[1], h[2], h[3]);
         lo[i] = make_uint4(l[0], l[1], l[2], l[3]);
         mo[i] = make_uint4(m[0], m[1], m[2], m[3]);
@@ -279,3 +301,33 @@ extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve,
         if (grown) mx[i] = make_uint4(x[0], x[1], x[2], x[3]);
     }
 }
+
+#if KIN
+// What the forward pass reads of the rows that share parts, a row's own weights and its parts' together, after a step of both. common [.][256]: the parts, 1.0 as one. Threads and rows as in step_rows()
+extern "C" __global__ void whole_rows(const uint4* hi, const uint4* lo, uint2* eight, const int* kin, const float4* common) {
+    const int lane = threadIdx.x & 31, t = lane >> 2, s = lane & 3, all = gridDim.x * (blockDim.x >> 5);
+    for (int place = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5); place < PLACES; place += all) {
+        const int* const parts = kin + (size_t)place * KIN;
+        if (parts[0] < 0) continue;
+        const size_t i = ((size_t)t * PLACES + place) * 4 + s;
+        const uint4 H = hi[i], L = lo[i];
+        const u32 h[4] = {H.x, H.y, H.z, H.w}, l[4] = {L.x, L.y, L.z, L.w};
+        int w[8];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            w[2 * j] = (low(h[j]) << 16) + low(l[j]);
+            w[2 * j + 1] = (high(h[j]) << 16) + ((int)l[j] >> 16);
+        }
+#pragma unroll
+        for (int k = 0; k < KIN; ++k) {
+            const float4 a = common[(size_t)parts[k] * 64 + lane * 2], b = common[(size_t)parts[k] * 64 + lane * 2 + 1];
+            const float f[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+#pragma unroll
+            for (int j = 0; j < 8; ++j) w[j] += (int)rintf(f[j] * 134217728.f);
+        }
+#pragma unroll
+        for (int j = 0; j < 8 && !BYTES; ++j) w[j] = imin(imax(w[j], -LIMIT), LIMIT);   // with BYTES step_of() cuts them off
+        eight[i] = make_uint2(bytes(w[0], w[1], w[2], w[3]), bytes(w[4], w[5], w[6], w[7]));
+    }
+}
+#endif
