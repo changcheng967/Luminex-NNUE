@@ -287,7 +287,9 @@ class Job:
         if self.run.get("teacher"):
             name, share = self.run["teacher"]
             them, step = read_run(file_of(name)), store.steps(f"{name}-net")[0][0]
-            net = files.read(store.get(f"{name}-net", step, f"{name}.nnue", self.path("teacher.nnue")))
+            with open(store.get(f"{name}-net", step, "heldout.txt", self.path("teacher.txt")), encoding="utf-8") as f:
+                size = float(f.read().split("its values times ")[1].split()[0])   # that file's values have the shipped network's size, see finish()
+            net = files.scale(files.read(store.get(f"{name}-net", step, f"{name}.nnue", self.path("teacher.nnue"))), 1 / size)
             same = not self.run.get("seam") and all(self.run.get(k) == them.get(k) for k in ("without", "shapes", "regions", "counts"))
             self.teacher = Teacher(net, share, self.S, same, bytes=them.get("bytes"), without=them.get("without", ()))
             say(f"{name} teaches with {share:.0%} of the way, itself at " + ", ".join(f"{tag} {heldout.measure(rec, self.teacher.step.values(rec))['loss']:.9f}" for tag, rec in self.sets.items()))
