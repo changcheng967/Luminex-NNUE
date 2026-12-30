@@ -47,7 +47,8 @@ def held(arrays, net):
     if "common.w" in arrays:
         tables = Board.folded(tables[0], arrays["common.w"]), tables[1]
     if "kin.w" in arrays:
-        tables = tables[0], Pairs.folded(tables[1], arrays["kin.w"], kin_rows(len(tables[1]))[0])
+        parts = next(p for p, many in (kin_rows(len(tables[1]), x) for x in (None, net)) if many == len(arrays["kin.w"]))
+        tables = tables[0], Pairs.folded(tables[1], arrays["kin.w"], parts)
     out = network(net, *tables, {k[5:]: v.clone() for k, v in arrays.items() if k.startswith("tail.")})   # copies, so that the file's memory can go
     out.quick = {k[6:]: v.clone() for k, v in arrays.items() if k.startswith("quick.")}
     return out

@@ -41,7 +41,7 @@ typedef unsigned short u16;
 #endif
 #define MOST (BYTES ? 1023 : 511)     // the engine cuts a lane's sum of relation rows off this many steps of 1/128 away from zero
 #define USES 96      // places for a view's rows
-// With KIN an attack's row is its own weights plus so many parts that it shares with other rows while it learns, see kin() in rows.py. Each part learns from all of its rows, so that a rare attack knows from
+// With KIN a row is its own weights plus up to so many parts that it shares with other rows while it learns, see kin() in rows.py. Each part learns from all of its rows, so that a rare one knows from
 // the start what is usual for its kind. The training alone knows of it, as with COMMON in board.h
 #ifndef KIN
 #define KIN 0
@@ -208,7 +208,7 @@ DEV u32 bytes(int a, int b, int c, int d) {   // four weights as the forward pas
 }
 
 // Every row's step. All parts of the table lie like hi [8][PLACES][16], eight as sums() has it. A warp has a row, a thread eight lanes of it. near and far are zero again afterwards.
-// gain [256]: a lane's unit. kin [PLACES][KIN]: the parts of the row at each place, -1 for a row that has none, dkin [.][256]: the parts' gradients are added to it
+// gain [256]: a lane's unit. kin [PLACES][KIN]: the parts of the row at each place, -1 behind its last one, dkin [.][256]: the parts' gradients are added to it
 extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, uint2* eight, uint4* far, int4* near, const int* start, const int* ent, const uint4* gx, const float* gain,
                                      float rate, float b1, float b2, float eps, float root, int seed
 #if KIN
@@ -261,7 +261,7 @@ extern "C" __global__ void step_rows(uint4* hi, uint4* lo, uint4* mo, uint4* ve,
         alone = parts[0] < 0;
 #pragma unroll
         for (int k = 0; k < KIN; ++k) {
-            if (alone) break;
+            if (parts[k] < 0) break;
             float* const sum = dkin + (size_t)parts[k] * 256 + lane * 8;
 #pragma unroll
             for (int j = 0; j < 8; ++j)
@@ -320,6 +320,7 @@ extern "C" __global__ void whole_rows(const uint4* hi, const uint4* lo, uint2* e
         }
 #pragma unroll
         for (int k = 0; k < KIN; ++k) {
+            if (parts[k] < 0) break;
             const float4 a = common[(size_t)parts[k] * 64 + lane * 2], b = common[(size_t)parts[k] * 64 + lane * 2 + 1];
             const float f[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
 #pragma unroll

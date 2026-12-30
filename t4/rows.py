@@ -91,17 +91,53 @@ def attack_table():
     return t
 
 
-def kin(table, rows, dev="cpu"):
-    """Which parts an attack's row shares with others while it learns, int32 [3, rows], -1 for all other rows, and how many parts there are: one for the kinds of both men and the victim's square, one for the
-    kinds and the attacker's square, and one for the kinds and the way between them, so many files and ranks. table: attack_table()"""
-    t = torch.from_numpy(table).long()
+def kin(table, rows, net=None, dev="cpu"):
+    """Which parts a row of the relation table shares with others while it learns, int32 [3, rows], -1 where it has none or no more, and how many parts there are. table: attack_table()
+    An attack: the kinds of both men and the victim's square, the kinds and the attacker's square, the kinds and the way between them, so many files and ranks. With net, whose vocabularies say what the
+    other rows are, those too. A pawn shape: the own pawns in its window, the other side's, all of them whatever the window. The balance: the pieces, the pawns, and the coarser balance that it is a case
+    of. A passed pawn: where it stands and what stops it, both kings' ways, what stops it and what the other side has left. A tile: what stands on it anywhere, on its ranks, on its files"""
+    t, out = torch.from_numpy(table).long(), torch.full((3, rows), -1, dtype=torch.int64)
     sa, ta, a, sv, tv, v = torch.nonzero((t >= 0) & (t < ATTACKS), as_tuple=True)
     kinds, way = (sa * 6 + ta) * 12 + sv * 6 + tv, (v // 8 - a // 8 + 7) * 15 + v % 8 - a % 8 + 7
-    keys = torch.stack((kinds * 64 + v, (144 + kinds) * 64 + a, 288 * 64 + kinds * 225 + way))
-    used, number = torch.unique(keys, return_inverse=True)
-    out = torch.full((3, rows), -1, dtype=torch.int32)
-    out[:, t[sa, ta, a, sv, tv, v]] = number.int()
-    return out.to(dev), len(used)
+
+    def put(first, tag, *parts):   # the parts of the rows from first on. tag: the number of the first one's sort, no two sorts share a part
+        for k, part in enumerate(parts):
+            out[k, first:first + len(part)] = torch.where(part < 0, -1, (tag + k) << 56 | part)
+
+    out[:, t[sa, ta, a, sv, tv, v]] = torch.stack((kinds * 64 + v, 1 << 56 | kinds * 64 + a, 2 << 56 | kinds * 225 + way))
+    if net is not None:
+        pawn, baln = net.pawn.long().cpu(), net.baln.long().cpu()
+        two = bool((pawn >= TWO_FILES).any())
+        put(FIRST_SHAPE, 3, pawn >> 18, pawn >> 36 << 18 | pawn & (1 << 18) - 1, (pawn >= TWO_FILES).long() << 36 | pawn & (1 << 36) - 1)
+        put(FIRST_SHAPE + len(pawn), 6, torch.arange(COARSE_SHAPES) % 216)
+        first = FIRST_SHAPE + len(pawn) + COARSE_SHAPES
+        if two:
+            put(first, 7, torch.arange(COARSE_ON_TWO) % 36)
+            first += COARSE_ON_TWO
+        whole, half = baln < 1 << 40, [baln >> 4 + 3 * i & 7 for i in range(4)]   # the exact ones, and each side's pawns on either wing in them
+        pieces = torch.where(whole, baln >> 16, baln >> 9 & (1 << 31) - 1)
+        coarse = pieces << 9 | half[0] + half[1] << 5 | half[2] + half[3] << 1 | ((half[0] + half[2] == 0) | (half[1] + half[3] == 0)).long()
+        put(first, 8, pieces, torch.where(whole, coarse, baln & (1 << 40) - 1), torch.where(whole, baln & (1 << 16) - 1, -1))
+        first += len(baln) + 1
+        i = torch.arange(2 * PASSED_ONE_SIDE)
+        side, i = i // PASSED_ONE_SIDE, i % PASSED_ONE_SIDE
+        force, own, other, last, state, file, rank = i % 3, i // 3 % 3, i // 9 % 6, i // 54 % 2, i // 108 % 4, i // 432 % 4, i // 1728
+        where = side * 3 + rank
+        put(first, 11, ((where * 4 + file) * 4 + state) * 2 + last, (where * 6 + other) * 3 + own, (where * 4 + state) * 3 + force)
+        first += 2 * PASSED_ONE_SIDE
+        if rows > first:
+            i = torch.arange(TOUCH_ROWS)
+            put(first, 14, i % 45, i // 45 // 7 * 45 + i % 45, i // 45 % 7 * 45 + i % 45)
+            first += TOUCH_ROWS
+        if first != rows:
+            raise ValueError(f"the rows end at {first:,} and not at {rows:,}")
+    _, number, uses = torch.unique(out, return_inverse=True, return_counts=True)
+    out[uses[number] == 1] = -1   # a part of one row alone says what the row says itself
+    out = out.sort(0, descending=True).values
+    some = out >= 0
+    used, number = torch.unique(out[some], return_inverse=True)
+    out[some] = number
+    return out.int().to(dev), len(used)
 
 
 def touching():

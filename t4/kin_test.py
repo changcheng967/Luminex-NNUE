@@ -1,4 +1,4 @@
-"""The shared parts of the attack rows (KIN in pairs.h) against plain PyTorch: what the forward pass reads of them, their gradient, their step, and what they cost.
+"""The shared parts of the relation table's rows (KIN in pairs.h) against plain PyTorch: what the forward pass reads of them, their gradient, their step, and what they cost.
     python t4/kin_test.py               needs g++ and libcurl's headers as the feeder does"""
 import copy
 import os
@@ -11,6 +11,7 @@ import net as files   # noqa: E402
 import sample   # noqa: E402
 from cuda import Timer   # noqa: E402
 from pairs import TILES   # noqa: E402
+from rows import attack_table   # noqa: E402
 from step import Step   # noqa: E402
 
 N, dev, bad = 131072, "cuda", []
@@ -24,10 +25,13 @@ def check(name, ok, text=""):
 
 net, rec = files.scale(files.read(files.fetch("/tmp/net")), 1 / 0.9685), sample.batch(N)
 apart = lambda p: torch.stack((p & 0xFFFF, (p >> 16) & 0xFFFF), -1).flatten(-2)   # noqa: E731
-for form in (None, dict(one=90, tops=(1.3, 125 / 90), margin=0.25, push=0, over=1000)):
-    tag = "bytes, " if form else ""
-    S, U = Step(net, N, bytes=form, kin=True), Step(net, N, bytes=form)
+usual = dict(one=90, tops=(1.3, 125 / 90), margin=0.25, push=0, over=1000)
+touching = files.with_touch(net, attack_table())
+for net, form, kind in ((net, None, True), (net, usual, True), (net, None, "all"), (touching, usual, "all")):
+    tag = ("bytes, " if form else "") + (f"{kind}, " if kind == "all" else "") + ("tiles, " if net is touching else "")
+    S, U = Step(net, N, bytes=form, kin=kind), Step(net, N, bytes=form)
     P, L = S.relation, S.lists
+    print(f"{tag}{len(P.dkin):,} parts for {int((P.parts[0] >= 0).sum()):,} of {P.rows:,} rows", flush=True)
     P.kin["w"].copy_(torch.randn(P.kin["w"].shape, device=dev, generator=torch.Generator(dev).manual_seed(4)) * 0.05)
     P.round()
     S.choose(rec)
