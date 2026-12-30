@@ -1,8 +1,9 @@
 """Counts the shapes of pawns on two neighbouring files in the positions that a run trains on, and puts the most frequent ones into the store, for runs that say "shapes": NAME.
 
-    python t4/shapes.py t4/runs/Z19.json NAME --data FOLDER [--many 9344] [--batches 100]        FOLDER holds the held-out sets
+    python t4/shapes.py t4/runs/Z19.json NAME --data FOLDER [--many 9092] [--batches 100]        FOLDER holds the held-out sets
 
-Both views of a position count, as often as the run draws it. The package has keys.npy, int64 in ascending order as two_files() in rows.h makes them."""
+Both views of a position count, as often as the run draws it. The package has keys.npy, int64 in ascending order as two_files() in rows.h makes them, and others.npy, the keys of all other shapes that
+came up in one row and how often each did in the other, from which the coarse rows get their first values."""
 import argparse
 import os
 import sys
@@ -14,6 +15,8 @@ import torch
 import store
 from cuda import Module
 from rows import SOURCE, TWO_FILES
+
+MANY = 9092   # with the coarse rows and all others they are 131,068, and a list can name 131,071
 
 KERNEL = """
 extern "C" __global__ void windows(const u64* rec, int* out, int n) {   // [2n, 7]: a view's windows of two files as window << 24 | its own pawns << 12 | the other side's, White's views first
@@ -49,6 +52,11 @@ class Shapes:
         seen = self.many.nonzero().view(-1)
         return seen[self.many[seen].argsort(descending=True, stable=True)[:many]].sort().values
 
+    def others(self, many):   # what the best ones leave: int64 [2, .], keys and how often they came
+        seen = self.many.nonzero().view(-1)
+        rest = seen[~torch.isin(seen, self.best(many))]
+        return torch.stack((keys(rest), self.many[rest].long())).cpu()
+
 
 def keys(best):
     return TWO_FILES + ((best >> 24) << 36) | (best >> 12 & 4095) << 18 | best & 4095
@@ -60,7 +68,7 @@ def main():
     a.add_argument("run")
     a.add_argument("name")
     a.add_argument("--data", required=True)
-    a.add_argument("--many", type=int, default=9344)
+    a.add_argument("--many", type=int, default=MANY)
     a.add_argument("--batches", type=int, default=100)
     a = a.parse_args()
     work = tempfile.mkdtemp()
@@ -79,9 +87,10 @@ def main():
     for tag, rec in {**job.sets, **job.ours}.items():
         out = (~torch.isin(shapes.windows(rec), best)).float().mean(1).view(2, -1).mean(0)
         say(f"{tag}: outside are {float(out.mean()):.2%}, " + ", ".join(f"{float(out[(rec[:, 27] >= lo) & (rec[:, 27] <= hi)].mean()):.2%} with {lo} to {hi} men" for lo, hi in ((26, 32), (13, 25), (2, 12))))
-    path = os.path.join(work, "keys.npy")
-    np.save(path, keys(best.long()).cpu().numpy())
-    store.put(a.name, 1, "keys.npy", path)
+    for name, x in (("others.npy", shapes.others(a.many)), ("keys.npy", keys(best.long()))):
+        path = os.path.join(work, name)
+        np.save(path, x.cpu().numpy())
+        store.put(a.name, 1, name, path)
     job.close()
     sys.stdout.flush()
     os._exit(0)   # threads may still sit in the feeder

@@ -48,13 +48,14 @@ HD u64 reverse64(u64 x) {
 #define BALANCE_SHIFT 48
 #endif
 #ifndef DOUBLE_FILES
-#define DOUBLE_FILES 0   // 1: the vocabulary of shapes has keys for windows of two files as well, those from 8 << 36 on
+#define DOUBLE_FILES 0   // 1: the vocabulary of shapes has keys for windows of two files as well, those from 8 << 36 on, and coarse rows for the other shapes on two files
 #endif
-// The relation table's parts: 54,472 attacks and 1,488 pairs of pawns, the pawn shapes (a row for each key, then 1,296 coarse ones), the balance
+// The relation table's parts: 54,472 attacks and 1,488 pairs of pawns, the pawn shapes (a row for each key, then 1,296 coarse ones, then 252 on two files), the balance
 // (a row for each key, then one for every other balance), the passed pawns (the view's own ones, then the other side's)
 #define FIRST_SHAPE 55960
 #define COARSE_SHAPES 1296
-#define FIRST_BALANCE (FIRST_SHAPE + SHAPE_KEYS + COARSE_SHAPES)
+#define COARSE_ON_TWO (DOUBLE_FILES ? 252 : 0)
+#define FIRST_BALANCE (FIRST_SHAPE + SHAPE_KEYS + COARSE_SHAPES + COARSE_ON_TWO)
 #define FIRST_PASSED (FIRST_BALANCE + BALANCE_KEYS + 1)
 #define PASSED_ONE_SIDE 5184
 
@@ -300,9 +301,10 @@ HD void own_rows(const Board& r, const u64* shapes, const u64* balances, List& w
             if (at < 0) at = SHAPE_KEYS + w * 216 + file_kind(fo, fe, fl, ff, w) * 36 + file_kind(fo, fe, fl, ff, w + 1) * 6 + file_kind(fo, fe, fl, ff, w + 2);
             out.put(FIRST_SHAPE + at);
         }
-        for (int w = 0; DOUBLE_FILES && w < 7; ++w) {   // seven windows of two files. A shape that is not in the vocabulary has no row
+        for (int w = 0; DOUBLE_FILES && w < 7; ++w) {   // seven windows of two files, in the same way
             int at = find(shapes, SHAPE_MUL, SHAPE_SHIFT, two_files(own, other, w));
-            if (at >= 0) out.put(FIRST_SHAPE + at);
+            if (at < 0) at = SHAPE_KEYS + COARSE_SHAPES + w * 36 + file_kind(fo, fe, fl, ff, w) * 6 + file_kind(fo, fe, fl, ff, w + 1);
+            out.put(FIRST_SHAPE + at);
         }
 
         // the balance: the pieces, each side's pawns on either half of the board up to four and its passed pawns up to two, else the pieces with the

@@ -156,9 +156,9 @@ def recipe(run):
 
 
 def shapes_of(run, folder):
-    """The pawn shapes that a run adds to the vocabulary"""
+    """The shapes of pawns on two files that a run adds to the vocabulary, and the others with their numbers, see shapes.py"""
     name = run["shapes"]
-    return torch.from_numpy(np.load(store.get(name, store.steps(name)[0][0], "keys.npy", os.path.join(folder, "keys.npy"))))
+    return [torch.from_numpy(np.load(store.get(name, store.steps(name)[0][0], x, os.path.join(folder, x)))) for x in ("keys.npy", "others.npy")]
 
 
 def base(run, folder):
@@ -169,7 +169,7 @@ def base(run, folder):
     s = run["start"]
     net = files.scale(files.read(files.fetch(folder, s["url"], s["sha256"])), 1 / s["over"])
     if first.get("shapes"):
-        net = files.with_shapes(net, shapes_of(first, folder))
+        net = files.with_shapes(net, shapes_of(first, folder)[0])
     if first.get("drawn"):
         return files.drawn(net, first.get("gates"), first["seed"], first["drawn"] == "alike")
     return files.gated(net, first["gates"], first["seed"]) if first.get("gates") else net
@@ -247,7 +247,8 @@ class Job:
         if other and not done:
             self.net = self.newest_of(*other)
             if self.run.get("shapes") and not theirs.get("shapes"):   # the new rows say from the start what the pairs of pawns in them said
-                self.net = files.with_shapes(self.net, shapes_of(self.run, self.work), attack_table())
+                keys, others = shapes_of(self.run, self.work)
+                self.net = files.with_shapes(self.net, keys, attack_table(), others)
         if self.run.get("regions"):
             self.net.regions = self.run["regions"] if done else read_run(file_of(other[0])).get("regions") if other else None
             if self.net.regions != self.run["regions"]:

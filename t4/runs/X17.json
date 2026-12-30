@@ -1,0 +1,7 @@
+{
+  "like": "X12",
+  "name": "X17",
+  "needs": {"pawns-two-files-2": 1},
+  "what": "X12 with a row for every window of two files: 252 coarse ones by what the pawns do on either file, as the windows of three files have them, beside the 9,092 most frequent shapes. In X12 a shape without a row of its own said nothing, in one window of a hundred, and that is a wrong sum for the lanes",
+  "shapes": "pawns-two-files-2"
+}

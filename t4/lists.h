@@ -47,6 +47,7 @@ typedef unsigned char u8;
 #define PASSED_ONE_SIDE 5184
 #define FIRST_COARSE (FIRST_PASSED + 2 * PASSED_ONE_SIDE)
 #define LAST_BALANCE (FIRST_COARSE + 1296)
+#define FIRST_ON_TWO (LAST_BALANCE + 1)    // coarse shapes on two files
 // What codes and book hold for a row, 0 for none: its entry in uses (0 to 15), then for the first three parts eight times 0 for a hot row with an even place, 1 for one with an odd
 // place, 2 or 3 (16 to 20) and the last bit
 #define LAST_PART (1u << 21)
@@ -131,10 +132,11 @@ DEV int left_row(int kind, int left) { const int k = kind ? 6 + 2 * kind + left 
 
 DEV u32 mirrored(u32 x) { return ((x & 0x9249u) << 2) | ((x >> 2) & 0x9249u) | (x & 0x12492u); }   // the first and third of those files change places
 
-DEV u32 file_kind(u32 own, u32 other, int f) {   // what the pawns do on one of them, as file_kind() in rows.h
-    const u32 o = own & (0x9249u << f), e = other & (0x9249u << f);
-    return !o ? (e ? 2 : 0) : !e ? 1 : (o << 3) & e ? 3 : e > (o & (0u - o)) ? 4 : 5;
+DEV u32 kind_of(u32 o, u32 e, int files) {   // what the pawns do on a file, as file_kind() in rows.h. Its places in a window of so many files
+    return !o ? (e ? 2 : 0) : !e ? 1 : (o << files) & e ? 3 : e > (o & (0u - o)) ? 4 : 5;
 }
+DEV u32 file_kind(u32 own, u32 other, int f) { return kind_of(own & (0x9249u << f), other & (0x9249u << f), 3); }
+DEV u32 kind_on_two(u32 own, u32 other, int f) { return kind_of(own & (0x555u << f), other & (0x555u << f), 2); }
 
 // rec: records of 32 bytes. view_slot [2n]: the slots of White's views, then of Black's. small: Tables, then rays [8][64]. codes, moves and book: see lists.py.
 // lists [slots][32]: the rows of a view's men in the board table as places in a tile (64 bytes a row) without its own king, first those with an even number or first those
@@ -295,7 +297,7 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             key_hi = 0x80u | ((u32)item << 4);
         }
 
-        // ---- the book. A shape of three files that is not in it has a coarse row by what the pawns do on each file, a balance the coarse one or the last
+        // ---- the book. A shape that is not in it has a coarse row by what the pawns do on each file, a balance the coarse one or the last
         const u32 h = key_lo * BOOK_A + key_hi * BOOK_B;
         const uint2 e = book[((h * BOOK_C >> (32 - BOOK_BITS)) + moves[h >> (32 - MOVE_BITS)]) & ((1u << BOOK_BITS) - 1u)];
         u32 found = e.x == key_lo && (e.y & 255u) == key_hi ? e.y >> 8 : 0u;
@@ -304,6 +306,10 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             const u32 second = of_partner(found, 1);
             const u32 file = file_kind(a, b, 0) * 36 + file_kind(a, b, 1) * 6 + file_kind(a, b, 2);
             if (!found && must) found = item == 6 && second ? second : codes[item == 6 ? LAST_BALANCE : FIRST_COARSE + item * 216 + file];
+        }
+        if (DOUBLE_FILES && two && !found) {
+            const u32 o = key_lo >> 18, e = key_lo & 0xFFFu;
+            found = codes[FIRST_ON_TWO + item * 36 + kind_on_two(o, e, 0) * 6 + kind_on_two(o, e, 1)];
         }
 
         // ---- passed pawns from their fifth rank on: two of them at a time, eight lanes for each of the squares before it and at the end of its file

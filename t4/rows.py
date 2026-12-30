@@ -19,9 +19,9 @@ import cuda
 
 SOURCE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rows.h"), encoding="utf-8").read()
 CAP = 96   # places for a view's relation rows, 67 are the most seen so far
-ATTACKS, PAIRS, COARSE_SHAPES, PASSED_ONE_SIDE = 54472, 1488, 1296, 5184
+ATTACKS, PAIRS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ONE_SIDE = 54472, 1488, 1296, 252, 5184
 FIRST_SHAPE = ATTACKS + PAIRS
-TWO_FILES = 8 << 36   # the vocabulary's keys from here on are windows of two files, see two_files() in rows.h
+TWO_FILES = 8 << 36   # the vocabulary's keys from here on are windows of two files, see two_files() in rows.h. With them the coarse rows are 252 more
 FAMILIES = {"attacks": (0, ATTACKS), "pairs": (ATTACKS, FIRST_SHAPE)}   # rows of the relation table by what they tell
 
 PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = range(6)
@@ -118,7 +118,8 @@ class Rows:
         """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts: COUNTS there"""
         shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
         balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
-        self.many = FIRST_SHAPE + len(pawn) + COARSE_SHAPES + len(baln) + 1 + 2 * PASSED_ONE_SIDE   # rows of the relation table
+        self.coarse = COARSE_SHAPES + COARSE_ON_TWO * (int(pawn[-1]) >= TWO_FILES)
+        self.many = FIRST_SHAPE + len(pawn) + self.coarse + len(baln) + 1 + 2 * PASSED_ONE_SIDE   # rows of the relation table
         self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift, DOUBLE_FILES=int(int(pawn[-1]) >= TWO_FILES), COUNTS=int(counts),
                             BALANCE_KEYS=len(baln), BALANCE_MUL=f"{balance_mul:#x}ull", BALANCE_SHIFT=balance_shift)
         if regions:
@@ -173,7 +174,8 @@ def plain_relations(record, shapes, balances, attacks):
     hit = [{y for q, c in men.items() if c // 6 == s for y in reach[q]} for s in (0, 1)]   # what each side attacks
     pairs = [(a, v) for a in men for v in reach[a] if v in men]
     far = lambda a, b: max(abs(a % 8 - b % 8), abs(a // 8 - b // 8))   # noqa: E731   king's steps
-    first_balance = FIRST_SHAPE + len(shapes) + COARSE_SHAPES
+    two = max(shapes, default=0) >= TWO_FILES
+    first_balance = FIRST_SHAPE + len(shapes) + COARSE_SHAPES + COARSE_ON_TWO * two
     first_passed = first_balance + len(balances) + 1
     out = []
     for view in (0, 1):
@@ -182,23 +184,16 @@ def plain_relations(record, shapes, balances, attacks):
         rows = list(rows)
         here = {q ^ turn: (c // 6 ^ view, c % 6) for q, c in men.items()}   # side (0 the view's own) and type by the view's squares
         pawns = [[[r for r in range(1, 7) if here.get(8 * r + f) == (s, PAWN)] for f in range(8)] for s in (0, 1)]   # by side and file: ranks, the lowest is 0
-        # the pawn shapes
+        # the pawn shapes, coarse ones by what the pawns do on each file
+        kinds = [0 if not o and not e else 1 if not e else 2 if not o else 3 if any(r + 1 in e for r in o) else 4 if max(e) > min(o) else 5 for o, e in zip(*pawns)]
         for w in range(6):
             own, other = (sum(1 << (3 * (r - 1) + f - w) for f in range(w, w + 3) for r in pawns[s][f]) for s in (0, 1))
             place = shapes.get(w << 36 | own << 18 | other)
-            if place is None:
-                place = w
-                for f in range(w, w + 3):
-                    o, e = pawns[0][f], pawns[1][f]
-                    kind = 0 if not o and not e else 1 if not e else 2 if not o else 3 if any(r + 1 in e for r in o) else 4 if max(e) > min(o) else 5
-                    place = 6 * place + kind
-                place += len(shapes)
-            rows.append(FIRST_SHAPE + place)
-        for w in range(7):
+            rows.append(FIRST_SHAPE + (len(shapes) + (w * 6 + kinds[w]) * 36 + kinds[w + 1] * 6 + kinds[w + 2] if place is None else place))
+        for w in range(7 * two):
             own, other = (sum(1 << (2 * (r - 1) + f - w) for f in (w, w + 1) for r in pawns[s][f]) for s in (0, 1))
             place = shapes.get(TWO_FILES + (w << 36) | own << 18 | other)
-            if place is not None:
-                rows.append(FIRST_SHAPE + place)
+            rows.append(FIRST_SHAPE + (len(shapes) + COARSE_SHAPES + (w * 6 + kinds[w]) * 6 + kinds[w + 1] if place is None else place))
         # the balance
         many = lambda s, t, top: min(top, sum(m == (s, t) for m in here.values()))   # noqa: E731
         pieces = sum((many(s, KNIGHT, 2) + 4 * many(s, BISHOP, 2) + 16 * many(s, ROOK, 2) + 64 * many(s, QUEEN, 1)) << (7 * s) for s in (0, 1))

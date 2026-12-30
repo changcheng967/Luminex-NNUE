@@ -18,7 +18,7 @@ from board import Order, slots_for   # noqa: E402
 from cuda import Module, Timer   # noqa: E402
 from lists import HERE, Lists, vocabulary   # noqa: E402
 from pairs import HOT, MID, USES   # noqa: E402
-from rows import ATTACKS, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PAWN, TWO_FILES, Rows, plain_relations   # noqa: E402
+from rows import ATTACKS, COARSE_ON_TWO, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PAWN, TWO_FILES, Rows, plain_relations   # noqa: E402
 
 N, dev, bad = 131072, "cuda", []
 
@@ -62,10 +62,11 @@ def order(rec, key):
 
 net, sets, two, counts = files.read(files.fetch("/tmp/net")), heldout.load(sys.argv[1]), sys.argv[2:] == ["two"], sys.argv[2:] == ["counts"]
 if two:
-    from shapes import Shapes, keys
+    from shapes import MANY, Shapes, keys
     shapes = Shapes()
     shapes.add(sets["TREE"])
-    old, net = net, files.with_shapes(net, keys(shapes.best(9344)).cpu())
+    old, best = net, shapes.best(MANY)
+    net = files.with_shapes(net, keys(best).cpu())
 rows = Rows(net.pawn, net.baln, counts=counts)
 NREL = rows.many
 S = slots_for(N)
@@ -73,9 +74,10 @@ L = Lists(rows, S)
 print(L.k, f"| compiled in {L.mod.seconds:.1f} s", flush=True)
 exact = int((vocabulary(rows.balances)[0] < 1 << 40).sum())
 threes = int((net.pawn < TWO_FILES).sum())
-first = [0, ATTACKS, FIRST_SHAPE, *([FIRST_SHAPE + threes] if two else []), FIRST_SHAPE + len(net.pawn), FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES]
+first = [0, ATTACKS, FIRST_SHAPE, *([FIRST_SHAPE + threes] if two else []), FIRST_SHAPE + len(net.pawn), FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES, *([FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES + COARSE_ON_TWO] if two else [])]
+coarse = first.index(FIRST_SHAPE + len(net.pawn))
 first += [first[-1] + exact, first[-1] + len(net.baln), first[-1] + len(net.baln) + 1]
-FAMILIES = ("attacks", "pairs of pawns", "shapes", *(["shapes on two files"] if two else []), "coarse shapes", "balances", "coarse balances", "the last balance", "passed pawns")
+FAMILIES = ("attacks", "pairs of pawns", "shapes", *(["shapes on two files"] if two else []), "coarse shapes", *(["coarse shapes on two files"] if two else []), "balances", "coarse balances", "the last balance", "passed pawns")
 first_t, seen = torch.tensor(first, device=dev), torch.zeros(len(FAMILIES), dtype=torch.int64, device=dev)
 
 
@@ -132,15 +134,16 @@ if two:
     _, rel, cnt, _ = (t.cpu().numpy() for t in rows(some))
     words = [{k: i for i, k in enumerate(v.tolist())} for v in (net.pawn, net.baln)]
     from ref import Reference
-    known = torch.isin(shapes.windows(some), shapes.best(9344)).all(1).view(2, -1).all(0)
-    a, b = (Reference(x).values(some) for x in (old, files.with_shapes(old, net.pawn[threes:], rows.attack_table)))
-    off = (a - b).abs()
+    known = torch.isin(shapes.windows(some), best).all(1).view(2, -1).all(0)
+    a, b, c = (Reference(x).values(some) for x in (old, files.with_shapes(old, net.pawn[threes:], rows.attack_table), files.with_shapes(old, net.pawn[threes:], rows.attack_table, shapes.others(MANY))))
+    off, near = (a - b).abs(), (a - c).abs()
     check("the pairs of pawns in the new rows", float((off[known] < 0.01).float().mean()) > 0.97 and float(known.float().mean()) > 0.5 and float(old.rel[ATTACKS:FIRST_SHAPE].abs().sum()) > 0,
-          f"{float((off[known] < 0.01).float().mean()):.1%} of the values are the same where all windows have a row, which holds for {float(known.float().mean()):.0%} of the positions, and {float(off[~known].mean()):.1f} centipawns away in the others")
+          f"{float((off[known] < 0.01).float().mean()):.1%} of the values are the same where all windows have a row, which holds for {float(known.float().mean()):.0%} of the positions, and {float(off[~known].mean()):.1f} centipawns away in the others, {float(near[~known].mean()):.1f} once the coarse rows begin as means")
+    check("the coarse rows' first values", float(near[~known].mean()) < float(off[~known].mean()) and float((near - off)[known].abs().max()) < 0.01)
     for i, record in enumerate(some.cpu().numpy()):
         wrong += sum(want != sorted(rel[v, :cnt[v]].tolist()) for v, want in zip((i, len(some) + i), plain_relations(record, *words, rows.attack_table)))
-    told = (rel >= first[3]) & (rel < first[4]) & (torch.arange(rel.shape[1]).numpy() < cnt[:, None])
-    check("the rows by their definitions", wrong == 0 and told.sum() > 5 * len(rel), f"{wrong} of {len(rel):,} views differ, {told.sum() / len(rel):.2f} of 7 windows of two files have a row")
+    told = ((rel >= first[3]) & (rel < first[4]) | (rel >= first[5]) & (rel < first[6])) & (torch.arange(rel.shape[1]).numpy() < cnt[:, None])
+    check("the rows by their definitions", wrong == 0 and told.sum() == 7 * len(rel), f"{wrong} of {len(rel):,} views differ, {told.sum() / len(rel):.2f} rows a view for the seven windows of two files")
 if counts:
     raw = torch.cat((sets["TREE"][:2000], sets["DISJOINT"][:2000]))
     board, raw, wrong = rows(raw)[0].cpu().numpy(), raw.cpu().numpy(), 0
@@ -220,7 +223,7 @@ for name, rec in batches.items():
     slot = order(rec, key).view_slot
     has = lambda a, b: float(((rel >= a) & (rel < b) & on).any(1).view(2, -1).any(0).float().mean())   # noqa: E731, B023   the share of positions with such a row
     print(f"{name}: {float(cnt.float().mean()):.1f} relation rows a view, {float((cnt > 32).float().mean()):.1%} of the views have more than 32. Positions with a coarse shape "
-          f"{has(first[-5], first[-4]):.1%}, with a coarse balance or the last one {has(first[-3], first[-1]):.1%}, with a passed pawn's row {has(first[-1], NREL):.1%}")
+          f"{has(first[coarse], first[coarse + 1]):.1%}" + (f", on two files {has(first[coarse + 1], first[coarse + 2]):.1%}" if two else "") + f", with a coarse balance or the last one {has(first[-3], first[-1]):.1%}, with a passed pawn's row {has(first[-1], NREL):.1%}")
     whole = milliseconds(L, rec, slot, 200)
     card = subprocess.run(["nvidia-smi", "--query-gpu=clocks.sm,power.draw,clocks_throttle_reasons.active", "--format=csv,noheader,nounits"], capture_output=True, text=True)
     print(f"TIME {name}, all of it: {whole:.3f} ms | clock, watts, limits: {card.stdout.strip()}", flush=True)
