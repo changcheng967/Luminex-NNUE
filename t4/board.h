@@ -107,13 +107,14 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #define SAYS 0
 #endif
 // With COMMON a block's rows are its own plus one or two parts that it shares with others and that learn from the views of all of these, so that a rare place of the king learns from the usual ones. 1: a part
-// that all 96 blocks share. 3: one for each number of men, that its 32 places of the king share. 4: both, the one for all behind the three. The training alone knows of it: a network's file has the sums.
-// The trainers of shogi networks have done so from the start (Nasu 2018), sums of offsets along a tree are Ahmed and others 2013
+// that all 96 blocks share. 3: one for each number of men, that its 32 places of the king share. 4: both, the one for all behind the three. 12: a third part behind them for each neighbourhood of the king,
+// two by two squares. 21: and a fourth one, for each number of men, whose rows are the men by their way from the king and not by their squares, 165 ways for each kind of man in the room of three blocks.
+// The training alone knows of it: a network's file has the sums. The trainers of shogi networks have done so from the start (Nasu 2018), men by their way from the king there too (HalfRelativeKP), sums of
+// offsets along a tree are Ahmed and others 2013
 #ifndef COMMON
 #define COMMON 0
 #endif
-#define SHARED_PARTS (COMMON == 4 ? 2 : 1)
-#define SHARED_BY(b, k) (COMMON == 1 ? 0 : (k) ? 3 : (b) >> 5)
+#define SHARED_PARTS (COMMON == 21 ? 4 : COMMON == 12 ? 3 : COMMON == 4 ? 2 : 1)
 // What the second layer reads then is a lane times itself, shifted down by three bits, from 33 steps on by four, from 46 on by five, from 64 on by six and from 91 on by seven, halves upward: from 0
 // to LEVELS, at most 127 (128 with 32 steps). With SAYS always by seven, since a turn has 128 steps on either side of its middle and a sign needs half of the room
 #define LEVELS (SAYS == 1 ? 128.f : (float)(BYTES * BYTES) / (SAYS || BYTES > 90 ? 128.f : BYTES > 63 ? 64.f : BYTES > 45 ? 32.f : BYTES > 32 ? 16.f : 8.f))
@@ -121,6 +122,18 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #define KING_ROW(b) (640 + ((31 - ((b) & 31)) >> 2) * 8 + 4 + ((31 - ((b) & 31)) & 3))   // the view's own king stands on this one square of its block, in every view
 DEV int imin(int a, int b) { return a < b ? a : b; }
 DEV int imax(int a, int b) { return a > b ? a : b; }
+
+// Where row `row` of block b has its k-th shared part: a shared block, and by `row` the row in it
+DEV int shared_by(int b, int k, int& row) {
+    if (COMMON == 1) return 0;
+    if (k < 2) return k ? 3 : b >> 5;
+    const int place = 31 - (b & 31), up = place >> 2, file = place & 3;   // the king's rank and its file, 0 for the e file
+    if (k == 2) return 4 + (up >> 1) * 2 + (file >> 1);
+    row = (row >> 6) * 165 + ((row >> 3 & 7) - up + 7) * 11 + (row & 7) - file + 3;
+    const int more = row >= 2 * ROWS ? 2 : row >= ROWS;
+    row -= more * ROWS;
+    return 12 + 3 * (b >> 5) + more;
+}
 
 // d += a * b on the tensor cores: a has 16 rows (views) and 8 columns, b 8 rows and 8 columns. With q = lane / 4 and s = lane % 4 a thread holds
 // of a the places (q, 2s), (q, 2s + 1) in a0 and (q + 8, the same) in a1, of b (2s, q), (2s + 1, q), of d (q, 2s), (q, 2s + 1), (q + 8, 2s), (q + 8, 2s + 1).
@@ -310,7 +323,11 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
 #if COMMON
             uint4 x = src[i];
 #pragma unroll
-            for (int k = 0; k < SHARED_PARTS; ++k) add4(x, common[(size_t)(SHARED_BY(b, k) * TILES + t) * (ROWS * 4) + i]);
+            for (int k = 0; k < SHARED_PARTS; ++k) {
+                int row = i >> 2;
+                const int from = shared_by(b, k, row);
+                add4(x, common[(size_t)(from * TILES + t) * (ROWS * 4) + row * 4 + (i & 3)]);
+            }
 #else
             const uint4 x = src[i];
 #endif
@@ -844,7 +861,9 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
 #if COMMON
 #pragma unroll
             for (int k = 0; k < SHARED_PARTS; ++k) {
-                float* const all = dcommon + (((size_t)(SHARED_BY(b, k) * TILES + t) * ROWS + row) * 32 + (i & 3) * 8 + 2 * j);
+                int its = row;
+                const int to = shared_by(b, k, its);
+                float* const all = dcommon + (((size_t)(to * TILES + t) * ROWS + its) * 32 + (i & 3) * 8 + 2 * j);
                 if (x != 0.f) atomicAdd(all, x * gn[0]);
                 if (y != 0.f) atomicAdd(all + 1, y * gn[1]);
             }

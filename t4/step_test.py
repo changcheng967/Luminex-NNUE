@@ -116,9 +116,11 @@ def compare(S, net, least=50, tag="", none=None, room=1):
     if none is not None:
         G = G.masked_fill(none.repeat(BLOCKS, 1), 0)
     if S.board.common:
-        got, by_men = S.board.dcommon.transpose(1, 2).reshape(-1, ROWS, LANES), G.view(3, BLOCKS // 3, ROWS, LANES).sum(1)
-        want = {1: by_men.sum(0, keepdim=True), 3: by_men, 4: torch.cat((by_men, by_men.sum(0, keepdim=True)))}[len(got)]
-        check(tag + "the shared parts' gradient", got.shape == want.shape and near(got, want) < 0.08 and float((got != 0).float().mean()) > 0.5, f"{near(got, want):.1e}, the rounding's own noise")
+        got = S.board.dcommon.transpose(1, 2).reshape(-1, LANES)
+        want = torch.zeros_like(got)
+        for part in Board.shared_rows(len(S.board.dcommon), "cuda"):
+            want.index_add_(0, part.view(-1), G)
+        check(tag + "the shared parts' gradient", near(got, want) < 0.08 and float((got != 0).float().mean()) > 0.4, f"{near(got, want):.1e}, the rounding's own noise. {float((got != 0).float().mean()):.0%} of them have one")
         S.board.dcommon.zero_()
     w1 = own()
     moved = (w0 - w1).float() / 2 ** 27
@@ -186,7 +188,7 @@ if sys.argv[2:] == ["counts"]:
 if sys.argv[2:] == ["common"]:
     batch = sample.batch(N)
     del S
-    for how, kind in ((None, "both"), ("bytes", "both"), ("bytes", "all"), ("bytes", "men")):
+    for how, kind in ((None, "both"), (None, "ways"), ("bytes", "both"), ("bytes", "all"), ("bytes", "men"), ("bytes", "near"), ("bytes", "ways")):
         tag = f"shared by {kind}, " + ("bytes, " if how else "")
         if how:
             T = in_bytes(net, 90, (1.3, 125 / 90), common=kind)

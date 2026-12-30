@@ -1,0 +1,7 @@
+{
+  "like": "Z43",
+  "name": "Z46",
+  "what": "Z43 with two shared parts more: one for each neighbourhood of the king, two by two squares, and one for each number of men in which a man has its row by its way from the king and not by its square, so that what stands beside a king in the middle of the board learns from all kings. After 5, 10 and 15 thousand steps Z43 stood 6.4, 6.0 and 5.0 percent under Z19 on the calm positions",
+  "common": "ways",
+  "bars": [[10000, 5.07], [20000, 5.02], [40000, 0]]
+}

@@ -51,7 +51,7 @@ GATES = {None: 0, "pairs": 1, "pawns": 1, "fours": 2}   # a network's `gates`, w
 
 
 SAYS = {None: 0, "turn": 1, "signed": 2}   # what a lane in a byte says to the second layer, see SAYS in board.h
-COMMON = {None: 0, "all": 1, "men": 3, "both": 4}   # which parts the blocks of the board table share while they learn, see COMMON there
+COMMON = {None: 0, "all": 1, "men": 3, "both": 4, "near": 12, "ways": 21}   # which parts the blocks of the board table share while they learn, see COMMON there
 
 
 def levels(one, says=None):
@@ -162,10 +162,22 @@ class Board:
         return (((w + 32768 >> 16).view(BLOCKS, ROWS, LANES) + c) << 16).view(BLOCKS * ROWS, LANES)
 
     @staticmethod
+    def shared_rows(blocks, dev="cpu"):
+        """Which rows of the so many shared blocks a row of the table has as its parts, [parts, 96, 768], numbered through"""
+        men, place, row = (x.to(dev) for x in torch.meshgrid(torch.arange(3), torch.arange(32), torch.arange(ROWS), indexing="ij"))
+        rank, file = (31 - place) // 4, 4 + (31 - place) % 4   # the king's square, as KING_ROW in board.h has it
+        kind, up, side = row // 64, row % 64 // 8 - rank, row % 8 - file   # what stands how many ranks above it and how many files to its right, -7 to 3
+        parts = [0 * men if blocks == 1 else men, 0 * men + 3, 4 + rank // 2 * 2 + (file >= 6), 12 + 3 * men][:{1: 1, 3: 1, 4: 2, 12: 3, 21: 4}[blocks]]
+        rows = [row, row, row, kind * 165 + (up + 7) * 11 + side + 7]
+        return torch.stack([p * ROWS + r for p, r in zip(parts, rows)]).view(-1, BLOCKS, ROWS)
+
+    @staticmethod
     def to_blocks(common):
-        """What the shared parts [1, 3 or 4, 32, 768, 32] come to for each block: [96 or 1, 768, 1024]"""
-        c = common.transpose(1, 2).reshape(len(common), ROWS, LANES)
-        return c if len(c) == 1 else c[:3].repeat_interleave(BLOCKS // 3, 0) + c[3:].sum(0, keepdim=True, dtype=c.dtype)
+        """What the shared parts [1, 3, 4, 12 or 21, 32, 768, 32] come to for each block: [96, 768, 1024]"""
+        c, out = common.transpose(1, 2).reshape(-1, LANES), None
+        for rows in Board.shared_rows(len(common), common.device):
+            out = c[rows.view(-1)] if out is None else out.add_(c[rows.view(-1)])
+        return out.view(BLOCKS, ROWS, LANES)
 
     def second_layer(self, W2, draw):
         """W2 [8, 8, 2048] and the draw head [8, 2048], half as many inputs with pairs, as forward()'s tensor cores want them, in half precision"""
