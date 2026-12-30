@@ -50,9 +50,9 @@ few = rec[:20000]
 w = torch.rand(len(few), device="cuda", generator=torch.Generator("cuda").manual_seed(5)) + 0.5   # the size of the noise below hangs on the draw: 0.05 to 0.07 in eight runs, 0.10 in one
 
 
-def compare(S, net, least=50, tag="", none=None):
+def compare(S, net, least=50, tag="", none=None, room=1):
     """The values of a few positions and one step's gradients against the reference. least: how far the values are from nought in the mean, so that a dead network does not pass. none: weights of
-    a block that must not move"""
+    a block that must not move. room: how many times the usual error the small layers' gradients may have, for networks that nobody has trained as they are"""
     R, n, read = Reference(net, bytes=(S.bytes["one"], *S.windows()) if S.bytes else None), len(few), len(S.board.read)
     v, want = S.values(few), R.values(few)
     off = (v - want).abs()
@@ -68,9 +68,10 @@ def compare(S, net, least=50, tag="", none=None):
         for k in QUICK:
             check(f"{tag}gradient of its {k}", near(S.first[4][k], g["quick." + k]) < 3e-3, f"{near(S.first[4][k], g['quick.' + k]):.1e}")
     check(tag + "loss", abs(float(l1.sum() + l2.sum()) / loss - 1) < 1e-4, f"{float(l1.sum() + l2.sum()):.9f} and {loss:.9f}")
-    check(tag + "dL/dz", near(gz, g["z"]) < 1e-2, f"{near(gz, g['z']):.1e}")
+    best = (gz - g["z"]).norm(dim=1).argsort()[:-5]   # a unit that crosses its limit by a rounding changes a position's whole gradient
+    check(tag + "dL/dz", near(gz, g["z"]) < 1e-2 * room and near(gz[best], g["z"][best]) < 5e-3, f"{near(gz, g['z']):.1e}, without the five worst positions {near(gz[best], g['z'][best]):.1e}")
     for k, k2 in dict(b2="b2", W3="W3", b3="b3", Wo="Wo", bo="bo", draw_b="bd", draw_p="pd").items():
-        check(f"{tag}gradient of {k}", near(small[k], g[k2]) < 3e-3, f"{near(small[k], g[k2]):.1e}")
+        check(f"{tag}gradient of {k}", near(small[k], g[k2]) < 3e-3 * room, f"{near(small[k], g[k2]):.1e}")
     w0, _ = S.tables()
     S.board.scales(gz, (few[:, 27].long() - 1) >> 2, first)
     of_rel = g["x"]   # what the relation rows learn from
@@ -91,8 +92,8 @@ def compare(S, net, least=50, tag="", none=None):
     rate, root = 4.4e-4 / (1 - BETAS[0]), (1 - BETAS[1]) ** -0.5
     dw2, dbias = S.board.backward(o, S.lists.lists, gz, o.view_slot.view(2, n), rate, *BETAS, EPS, root, 99, first=first)
     W2 = torch.cat((dw2[:8], dw2[8:]), 1)
-    check(tag + "gradient of W2", W2.shape == (8, 2 * read, 9) and near(W2[:, :, :8].transpose(1, 2), g["W2"]) < 1e-2, f"{near(W2[:, :, :8].transpose(1, 2), g['W2']):.1e}")
-    check(tag + "gradient of the draw head", near(W2[:, :, 8], g["Wd"]) < 1e-2, f"{near(W2[:, :, 8], g['Wd']):.1e}")
+    check(tag + "gradient of W2", W2.shape == (8, 2 * read, 9) and near(W2[:, :, :8].transpose(1, 2), g["W2"]) < 1e-2 * room, f"{near(W2[:, :, :8].transpose(1, 2), g['W2']):.1e}")
+    check(tag + "gradient of the draw head", near(W2[:, :, 8], g["Wd"]) < 1e-2 * room, f"{near(W2[:, :, 8], g['Wd']):.1e}")
     check(tag + "gradient of the bias", near(dbias, g["x"].sum(0)) < 3e-2, f"{near(dbias, g['x'].sum(0)):.1e}")
     low = lambda p: ((p & 0xFFFF) ^ 0x8000) - 0x8000   # noqa: E731
     gx = torch.stack((low(S.board.gx), (S.board.gx - low(S.board.gx)) >> 16), -1).flatten(2)[:, o.view_slot.long()].transpose(0, 1).reshape(2 * n, 256).float() * S.board.gain[S.board.shared]
@@ -149,6 +150,7 @@ if sys.argv[2:] == ["counts"]:
     table, batch, usual = [0, [b for _ in range(3) for b in range(32)]], sample.batch(N), (90, (1.3, 125 / 90))
     del S
     T = in_bytes(net, *usual)
+    compare(T, net, 20, tag="bytes, ")
     timed(T, batch, ", lanes in bytes")
     for tag, start in (("men that are gone, ", files.with_counts(net)), ("one table, ", files.joined(net, table, rec)), ("one table and men that are gone, ", files.with_counts(files.joined(net, table, rec)))):
         if getattr(start, "counts", False):   # so that these rows say something
@@ -157,9 +159,12 @@ if sys.argv[2:] == ["counts"]:
             start.board.view(-1, 768, LANES)[:, [64 * s + q for s in (0, 1) for q in (*range(1, 8), *range(56, 64))]] = draw.to(some.dtype)
         T = Step(start, N)
         T.choose(rec)
-        compare(T, start, tag=tag)
+        compare(T, start, tag=tag, room=2)
         T = in_bytes(start, *usual)
-        compare(T, start, 20, tag=tag + "bytes, ")
+        compare(T, start, 20, tag=tag + "bytes, ", room=3)   # a lane near its window's edge has a mark in the place of its number
+        T = in_bytes(start, *usual)
+        T.board.push, T.board.margin = 0.0, -1e9
+        compare(T, start, 20, tag=tag + "bytes without marks, ")
         del T.windows
         timed(T, batch, f", lanes in bytes, {tag[:-2]}")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)

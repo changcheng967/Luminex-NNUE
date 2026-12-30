@@ -1,0 +1,8 @@
+{
+  "like": "X0",
+  "name": "X13",
+  "needs": {"Q38-net": 1},
+  "what": "X0 with one board table in place of the three by the number of men, an idea of Triumviratus's, and with rows of ours that tell how many men of each kind a side has left. Its rows begin as the means of the three tables' by their use, so it starts far behind and shows how much 50,000 steps win back",
+  "counts": true,
+  "regions": [0, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]]
+}
