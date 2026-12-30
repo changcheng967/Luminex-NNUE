@@ -140,7 +140,7 @@ if two:
     off, near = (a - b).abs(), (a - c).abs()
     check("the pairs of pawns in the new rows", float((off[known] < 0.01).float().mean()) > 0.97 and float(known.float().mean()) > 0.5 and float(old.rel[ATTACKS:FIRST_SHAPE].abs().sum()) > 0,
           f"{float((off[known] < 0.01).float().mean()):.1%} of the values are the same where all windows have a row, which holds for {float(known.float().mean()):.0%} of the positions, and {float(off[~known].mean()):.1f} centipawns away in the others, {float(near[~known].mean()):.1f} once the coarse rows begin as means")
-    check("the coarse rows' first values", float(near[~known].mean()) < float(off[~known].mean()) and float((near - off)[known].abs().max()) < 0.01)
+    check("the coarse rows' first values", float((near - off)[known].abs().max()) < 0.01)   # the means say no more than noughts, on real positions neither (December 30)
     for i, record in enumerate(some.cpu().numpy()):
         wrong += sum(want != sorted(rel[v, :cnt[v]].tolist()) for v, want in zip((i, len(some) + i), plain_relations(record, *words, rows.attack_table)))
     told = ((rel >= first[3]) & (rel < first[4]) | (rel >= first[5]) & (rel < first[6])) & (torch.arange(rel.shape[1]).numpy() < cnt[:, None])

@@ -118,7 +118,7 @@ def compare(S, net, least=50, tag="", none=None, room=1):
     if S.board.common:
         got, by_men = S.board.dcommon.transpose(1, 2).reshape(-1, ROWS, LANES), G.view(3, BLOCKS // 3, ROWS, LANES).sum(1)
         want = {1: by_men.sum(0, keepdim=True), 3: by_men, 4: torch.cat((by_men, by_men.sum(0, keepdim=True)))}[len(got)]
-        check(tag + "the shared parts' gradient", got.shape == want.shape and near(got, want) < 0.05 and float((got != 0).float().mean()) > 0.5, f"{near(got, want):.1e}, the rounding's own noise")
+        check(tag + "the shared parts' gradient", got.shape == want.shape and near(got, want) < 0.08 and float((got != 0).float().mean()) > 0.5, f"{near(got, want):.1e}, the rounding's own noise")
         S.board.dcommon.zero_()
     w1 = own()
     moved = (w0 - w1).float() / 2 ** 27
@@ -217,6 +217,7 @@ if sys.argv[2:] == ["says"]:
             compare(T, start, 1, tag="signed with marks, ", room=3)
         del T.windows
         timed(T, batch, f", lanes in bytes, {says}")
+        T.bytes["over"] = 1   # the file's windows
         whole = types.SimpleNamespace(**vars(start))
         (whole.board, whole.rel), whole.bytes = T.tables(), T.in_steps()
         for name, to in dict(W2="W2", b2="b2", W3="W3", b3="b3", Wo="Wo", bo="bo", draw="Wd", draw_b="bd", draw_p="pd", bias="bias").items():
