@@ -1,15 +1,18 @@
 {
   "like": "W13",
   "name": "W12",
-  "what": "W13's hot run from its newest state on, with our finished network Q4 as a teacher beside Leela, three quarters of the way, see teach.py, and with an epsilon for its smaller gradients",
+  "what": "W13's hot run from its newest state on, with the mean M4 of four finished networks of ours as a teacher beside Leela, three quarters of the way, see teach.py, and with an epsilon for its smaller gradients",
   "seed": 567,
   "teacher": [
-    "Q4",
+    "M4",
     0.75
   ],
   "eps": 5e-08,
   "start": {
     "run": "W13",
     "from": 50000
+  },
+  "needs": {
+    "M4-net": 1
   }
 }
