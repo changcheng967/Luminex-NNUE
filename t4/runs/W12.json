@@ -5,5 +5,5 @@
   "seed": 564,
   "without": ["pairs"],
   "shapes": "pawns-two-files",
-  "start": {"run": "W9", "from": 550000}
+  "start": {"run": "W9", "from": 500000}
 }

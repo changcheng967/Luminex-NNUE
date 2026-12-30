@@ -8,6 +8,7 @@ k=$1
 minutes() { echo $((($(date +%s) - $(date -d "$CI_JOB_STARTED_AT" +%s)) / 60)); }   # of this job so far
 # what waits on branch t4-check goes first, once: the first card whose job begins after its push runs the t4/ci/look.sh that it finds there. Whatever comes of it, the card goes on
 if python t4/look.py /tmp/look; then (cd /tmp/look/* && timeout 60m bash t4/ci/look.sh) || echo "the look has failed, the card goes on"; fi
+[ "$k" != 1 ] || bash t4/ci/benches.sh || echo "a bench has failed, the card goes on"   # card one alone, whose hot run has no end
 code=0
 while [ $code = 0 ] && [ "$(minutes)" -lt 140 ]; do bash t4/ci/newest.sh t4-v9 t4/ci/train.sh "card$k"; code=$?; done
 [ $code = 3 ] || [ "$(minutes)" -lt 150 ] || exit 0   # else a run has failed early, or none is left, and the card scores in the meantime
