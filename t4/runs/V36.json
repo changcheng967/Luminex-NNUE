@@ -1,9 +1,9 @@
 {
   "like": "V35",
   "name": "V36",
-  "what": "The third cooling of V9's hot run, V35's recipe from W12's newest state twelve hours later",
+  "what": "The third cooling of V9's hot run, V35's recipe from W12's newest state after the one before it",
   "start": {
     "run": "W12",
-    "from": 1200000
+    "from": 500000
   }
 }
