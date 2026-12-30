@@ -1,7 +1,7 @@
 {
   "like": "V33",
   "name": "X22",
-  "what": "The first 50,000 steps of V33's cooling, which the last bar ends, with our finished network Q4 as a teacher beside Leela, three quarters of the way at the beginning and less as the rate falls. V33's own gates are what it is held against",
+  "what": "The first 50,000 steps of V33's cooling, which the last bar ends, with our finished network Q4 as a teacher beside Leela, three quarters of the way at the beginning and less as the rate falls. V33's own gates are what it is held against. The errors that are left are half as large, so the cube's gradients are about a fifth, and epsilon is a quarter of V33's, or rare rows would stand still",
   "teacher": [
     "Q4",
     0.75
@@ -11,5 +11,6 @@
       50000,
       0
     ]
-  ]
+  ],
+  "eps": 5e-08
 }
