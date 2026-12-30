@@ -76,10 +76,12 @@ def plain_steps(x):
     return through(a, (a.detach() + 0.5).floor().clamp(max=127))
 
 
-def byte_steps(x, most):
-    """The activation in steps of 1 / most, halves upward: a lane in a byte times itself, shifted down"""
-    a = square(x) * most
-    return through(a, (a.detach() + 0.5).floor())
+def byte_steps(x, most, one, says=None):
+    """What a lane in a byte with so many steps to 1.0 says to the second layer in steps of 1 / most, halves away from nought, see SAYS in board.h"""
+    c = x * one / 128 if says == "turn" else x.clamp(-1, 1) if says else x.clamp(0, 1)
+    a = c * (c.abs() if says == "signed" else c) * most
+    b = a.detach()
+    return through(a, (b.abs() + 0.5).floor() * b.sign())
 
 
 def one_rounding(product, factor, bias):
@@ -125,9 +127,9 @@ def terms(p, draw, rec):
 
 
 class Reference:
-    def __init__(self, net, device="cuda", rows=None, plain=False, bytes=None):
+    def __init__(self, net, device="cuda", rows=None, plain=False, bytes=None, says=None):
         """rows: another reference's rows for the same vocabularies, which saves compiling their kernel again. plain: the second layer reads plain_steps(). bytes: (steps to 1.0, the window
-        of the board's sums as its upper end and its width, that of the relation table's), see BYTES in board.h"""
+        of the board's sums as its upper end and its width, that of the relation table's), see BYTES in board.h, and says SAYS there"""
         def table(t, one):   # in fp32 with 1.0 at the top of the activation. Sums of whole steps are exact there. one: how many of the engine's steps that is
             t = t.to(device)
             if t.dtype == torch.int32:   # the trainer's weights, of which a forward pass reads the engine's steps
@@ -136,10 +138,11 @@ class Reference:
         self.board, self.rel = table(net.board, 2048), table(net.rel, 128)
         self.bias = net.bias.to(device).float() / (1 if net.bias.is_floating_point() else 2048)
         if not bytes and getattr(net, "bytes", None):   # a file says it itself
-            bytes = (net.bytes[0], *(((top - 0.5) / net.bytes[0], 256 / net.bytes[0]) for top in net.bytes[1:]))
-        self.bytes = bytes
+            bytes = (net.bytes[0], *(((abs(top) - 0.5) / net.bytes[0], 256 / net.bytes[0]) for top in net.bytes[1:]))
+            says = "turn" if not net.bytes[1] else "signed" if net.bytes[2] < 0 else None
+        self.bytes, self.says = bytes, says
         if bytes:
-            one, self.levels = bytes[0], levels(bytes[0])
+            one, self.levels = bytes[0], levels(bytes[0], says)
             self.board, self.rel = ((x * one + 0.5).floor().clamp(-127, 127) / one for x in (self.board, self.rel))
             self.bias = (self.bias.abs() * one + 0.5).floor() * self.bias.sign() / one
         self.P = {k: getattr(net, k).detach().to(device).float() for k in READOUTS}
@@ -162,6 +165,9 @@ class Reference:
             both = torch.zeros_like(x)
             both[:, self.shared] = r
             self.straight = x, both
+            if self.says == "turn":
+                x, turn = x + both, 256 / self.bytes[0]
+                return x - turn * (x / turn).round()
             x, r = (y - wide * (((y - top) / wide).floor() + 1) for y, (top, wide) in zip((x, r), self.bytes[1:]))
         x[:, self.shared] += r
         return x
@@ -175,7 +181,7 @@ class Reference:
         P, n = P or self.P, len(rec)
         white, bucket = (rec[:, 26] & 1).bool(), ((rec[:, 27].long() - 1) >> 2).repeat(2)
         half = torch.cat((~white, white)).long()   # 0 for the side to move's view
-        h, most = (byte_steps(x, self.levels), self.levels) if self.bytes else (pairs(x), 64) if GATES[self.gates] == 1 else (fours(x), 128) if self.gates else (plain_steps(x), 128) if self.plain else (steps(x), 127)
+        h, most = (byte_steps(x, self.levels, self.bytes[0], self.says), self.levels) if self.bytes else (pairs(x), 64) if GATES[self.gates] == 1 else (fours(x), 128) if self.gates else (plain_steps(x), 128) if self.plain else (steps(x), 127)
         each = h.shape[1]
         if rounding == "engine":
             h, W2, Wd = h.double(), self.eight("W2", P), P["Wd"].double() / most

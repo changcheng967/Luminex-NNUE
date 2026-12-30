@@ -38,7 +38,7 @@ alone, under BT4's labels ("bt4") or the values of Leela's own search ("search")
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
-18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `bars`: [[step, limit], ...], the run ends by itself where the mean of its calm rulers stands above the newest of these limits. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "from": STEP} too, but no earlier one, and {"run": NAME, "at": STEP} a certain one, which store.forget() has to
 be told to keep."""
 import argparse
@@ -74,7 +74,7 @@ START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two l
 BATCHES = 160   # from which the curves of a loss are read
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts")
+MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars")
 
 
 def usual(rec, value, quick):
@@ -90,6 +90,10 @@ def usual(rec, value, quick):
 
 class Broken(Exception):
     """The run is no use any more. Nothing is saved"""
+
+
+class Behind(Broken):
+    """It stands over one of its bars, so the card takes its next run"""
 
 
 def say(text):
@@ -356,7 +360,8 @@ class Job:
 
     def ruled(self):
         """What heldout.ruler() says of the network on our own held-out positions"""
-        return "the logarithm of the mean square on our own held-out positions: " + (", ".join(f"{tag} {heldout.ruler(rec, self.S.values(rec)):.4f}" for tag, rec in self.ours.items()) or "not read")
+        self.rulers = {tag: heldout.ruler(rec, self.S.values(rec)) for tag, rec in self.ours.items()}
+        return "the logarithm of the mean square on our own held-out positions: " + (", ".join(f"{tag} {x:.4f}" for tag, x in self.rulers.items()) or "not read")
 
     def look(self):
         """The held-out losses. They end the run when they are far worse than at its start"""
@@ -376,7 +381,7 @@ class Job:
                       f"{float(-off[off < 0].mean()):.0f} in the others", flush=True)
             if self.run.get("gates") == "fours":
                 print(f"[{tag} step {self.S.done}] {self.S.opened(rec):.1%} of the gates are open", flush=True)
-        if self.S.bytes:
+        if self.S.bytes and self.S.bytes.get("says") != "turn":
             print(f"[BYTES step {self.S.done}] the windows end at " + " and ".join(f"{top - wide:.2f}, {top:.2f}" for top, wide in self.S.windows()) + ". Sums of a view outside the last ones, the board's and the relation table's: "
                   + ", ".join("{} {:.4f} {:.4f}".format(tag, *self.S.beyond(rec)) for tag, rec in {**self.sets, **self.ours}.items()), flush=True)
         print(f"[RULER step {self.S.done}] {self.ruled()}", flush=True)
@@ -387,6 +392,10 @@ class Job:
             limit = self.run["worst"] * self.first[tag] if self.first else math.inf
             if not x < limit:
                 raise Broken(f"{tag} is at {x:.9f} after {self.S.done:,} steps, the limit is {limit:.9f}")
+        bars = [limit for step, limit in self.run.get("bars", ()) if step <= self.S.done]
+        calm = [self.rulers[tag] for tag in ("off", "own", "tree") if tag in self.rulers]
+        if bars and calm and sum(calm) / len(calm) > bars[-1]:
+            raise Behind(f"the mean of its calm rulers is {sum(calm) / len(calm):.4f} after {self.S.done:,} steps, the bar is {bars[-1]:.4f}")
         self.told_at = time.time()
         return self.last
 
@@ -586,7 +595,7 @@ def main():
             raise
         say(f"THE RUN ENDS: {e}. This state is not saved")
         job.note("broken.txt", str(e))
-        return 1
+        return 0 if isinstance(e, Behind) else 1
     if test:
         parts = job.S.timer.report()
         job.S.timer.on = False

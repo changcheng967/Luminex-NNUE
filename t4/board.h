@@ -100,9 +100,15 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #ifndef INWARD
 #define INWARD 0
 #endif
+// With BYTES, what a lane says to the second layer. 0: its square, cut off at 0 and 1. 1: the square of the place that its whole sum has in a turn of 256 steps, counted from -1 to 1. A turn ends as the
+// next one begins, so a sum that comes round is no error, there are no windows, and every lane speaks and learns in every position. 2: its square with its own sign, cut off at -1 and 1. With both the
+// roots' bytes are 128 and about 127 times that number. Activations with a period: Ni and others 2021 again, Sitzmann and others 2020 (SIREN)
+#ifndef SAYS
+#define SAYS 0
+#endif
 // What the second layer reads then is a lane times itself, shifted down by three bits, from 33 steps on by four, from 46 on by five, from 64 on by six and from 91 on by seven, halves upward: from 0
-// to LEVELS, at most 127 (128 with 32 steps)
-#define LEVELS ((float)(BYTES * BYTES) / (BYTES > 90 ? 128.f : BYTES > 63 ? 64.f : BYTES > 45 ? 32.f : BYTES > 32 ? 16.f : 8.f))
+// to LEVELS, at most 127 (128 with 32 steps). With SAYS always by seven, since a turn has 128 steps on either side of its middle and a sign needs half of the room
+#define LEVELS (SAYS == 1 ? 128.f : (float)(BYTES * BYTES) / (SAYS || BYTES > 90 ? 128.f : BYTES > 63 ? 64.f : BYTES > 45 ? 32.f : BYTES > 32 ? 16.f : 8.f))
 #define MOST_BYTE (int)(127LL * (1 << 27) / (BYTES ? BYTES : 1))   // the largest weight that a byte holds, in steps of 2^-27
 #define KING_ROW(b) (640 + ((31 - ((b) & 31)) >> 2) * 8 + 4 + ((31 - ((b) & 31)) & 3))   // the view's own king stands on this one square of its block, in every view
 DEV int imin(int a, int b) { return a < b ? a : b; }
@@ -140,8 +146,9 @@ DEV u32 coarse(u32 v) { return word((low(v) * BYTES + 1024 >> 11) * 32, (high(v)
 DEV u32 squares(float a, float b) {   // c * c in whole steps, two half floats. The sums leave 1024 + n in 16 bits, which is a half float's own pattern
     const float k = BYTES ? LEVELS * 1.0000002f : PLAIN ? 128.000015f : 127.f;   // the float after 128, so that a half goes upward and nothing else changes
     if (PLAIN) { a = fminf(a, 2043.f / 2048.f); b = fminf(b, 2043.f / 2048.f); }   // 127 steps
-    const u32 x = __float_as_uint(fmaf(a * a, k, 8388608.f + 25600.f)), y = __float_as_uint(fmaf(b * b, k, 8388608.f + 6400.f));
-    return add2((y << 16) + x, 0xE400E400u);
+    const float more = SAYS == 2 ? 512.f : 0.f;   // 1536 + n is right for numbers below 0 too
+    const u32 x = __float_as_uint(fmaf(SAYS == 2 ? a * fabsf(a) : a * a, k, 8388608.f + 25600.f + more)), y = __float_as_uint(fmaf(SAYS == 2 ? b * fabsf(b) : b * b, k, 8388608.f + 6400.f + more));
+    return add2((y << 16) + x, SAYS == 2 ? 0xE600E600u : 0xE400E400u);
 }
 
 DEV u32 codes(float a, float b, float c, float d) {   // four roots in steps of 1/255, a byte each. 0 for a lane that is off, 255 for one at its limit
@@ -173,14 +180,20 @@ DEV u32 turned(u32 u, u32 v, u32 ru, u32 rv, const float* d, const Window& w, co
     u32 all = 0u;
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-        const float x = s[j] * one, y = o[j] * one;
-        c[j] = __saturatef(inside_of(x, w) + inside_of(y, wr));
-        int k = (int)(c[j] * 255.f + 0.5f);
-        k = k < 3 ? leak : k < 5 ? 5 : k > 250 && k < 255 ? 250 : k;   // what lies between is for marks
+        if (SAYS == 1) {
+            const float t = (s[j] + o[j]) * 0.25f;   // in turns, since 64 steps are 1.0 here
+            c[j] = 2.f * (t - rintf(t));
+            all |= (u32)(int)(c[j] * 127.f + 128.5f) << (8 * j);
+            continue;
+        }
+        const float x = s[j] * one, y = o[j] * one, in = inside_of(x, w) + inside_of(y, wr);
+        c[j] = SAYS ? fminf(fmaxf(in, -1.f), 1.f) : __saturatef(in);
+        int k = SAYS ? (int)(c[j] * 127.5f + 128.f) : (int)(c[j] * 255.f + 0.5f);
+        k = k < (SAYS ? 1 : 3) ? leak : k < 5 ? 5 : k > 250 && k < 255 ? 250 : k;   // what lies between is for marks
         const float dx = x - w.top + w.half, dy = y - wr.top + wr.half;                  // how far each sum lies from the middle of its window,
         const float ex = fabsf(dx) - w.half, ey = fabsf(dy) - wr.half;                   // and how far outside. The one that is farther out counts
         const bool other = ey > ex;
-        if (fmaxf(ex, ey) > -margin && !((j < 2 ? m0 : m1) & 0x8000u)) k = (c[j] > 0.5f ? 251 : 1) + (other ? 2 : 0) + ((other ? dy : dx) > 0.f);
+        if (fmaxf(ex, ey) > -margin && !((j < 2 ? m0 : m1) & 0x8000u)) k = (c[j] > (SAYS ? 0.f : 0.5f) ? 251 : 1) + (other ? 2 : 0) + ((other ? dy : dx) > 0.f);
         all |= (u32)k << (8 * j);
     }
     hu = squares(c[0], c[1]);
@@ -510,13 +523,22 @@ DEV void put_w2(float* o, float* d, int q, int s) {   // one warp's share of a k
         }
 }
 
+DEV u32 inside(u32 byte) { return mul2(sub2_unit(byte, 0u), sub2_unit(0x5BF85BF8u, byte)); }   // half floats: 1.0 between the limits, 0.0 at 0 and at 255
+
 // Two lanes (2w and 2w + 1) of two views on their way back. x: the four roots' bytes as forward() left them. f: the second layer's weights of these lanes, z0 and z1: the
 // gradient at its outputs 0 to 7 and 8, all as the tensor cores want them, so that f * z times a root is the gradient in the lane's units over 1024. t0 and t1: the
 // same gradient turned round for the second layer's own weights, whose sums are d. a and b: the two views' words. n0, n1: the same numbers as half floats, a lane's for both views.
 DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1, float push, float rise, float fall, bool shared, u32& ra, u32& rb) {
     const u32 y0 = (x & 0x00FF00FFu) | 0x64006400u, y1 = ((x >> 8) & 0x00FF00FFu) | 0x64006400u;   // 1024 + root, lane 2w of both views and lane 2w + 1
-    const u32 k0 = add2(y0, 0xE400E400u), k1 = add2(y1, 0xE400E400u);
-    const u32 s0 = mul2(k0, sub2_unit(0x64FF64FFu, y0)), s1 = mul2(k1, sub2_unit(0x64FF64FFu, y1));   // a lane at its limit, root 255, has no slope
+    u32 k0 = add2(y0, 0xE400E400u), k1 = add2(y1, 0xE400E400u);
+    u32 s0 = mul2(k0, sub2_unit(0x64FF64FFu, y0)), s1 = mul2(k1, sub2_unit(0x64FF64FFu, y1));   // a lane at its limit, root 255, has no slope
+    if (SAYS) {   // the bytes less 128, times 2.0078 or 1.9922, are roots from -255 to 255
+        const u32 i0 = inside(k0), i1 = inside(k1), all = SAYS == 1 ? 0x40044004u : 0x3FF83FF8u;
+        k0 = mul2(add2(k0, 0xD800D800u), all);
+        k1 = mul2(add2(k1, 0xD800D800u), all);
+        s0 = SAYS == 1 ? k0 : mul2(k0 & 0x7FFF7FFFu, i0);
+        s1 = SAYS == 1 ? k1 : mul2(k1 & 0x7FFF7FFFu, i1);
+    }
     float e0 = 0.f, e1 = 0.f, e2 = 0.f, e3 = 0.f;
     mma8(e0, e1, e2, e3, f.x, f.y, z0);
     mma8(e0, e1, e2, e3, f.z, f.w, z1);
@@ -526,7 +548,8 @@ DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float*
     float g0 = 0.f, g1 = 0.f, g2 = 0.f, g3 = 0.f;
     if (BYTES) {   // a marked lane has the push alone, for the rows of one of its two sums. folded: 251 to 254 become 4 to 1. shared: a lane of the relation table, whose words are ra and rb
         const u32 folded = x ^ ((x >> 7 & 0x01010101u) * 255u), marked = (folded + 0x7F7F7F7Fu) & ~(folded + 0x7B7B7B7Bu) & 0x80808080u;
-        float g[4] = {e0 * lower(s0), e2 * lower(s1), e1 * upper(s0), e3 * upper(s1)};   // in the order of the bytes
+        const float per = SAYS == 1 ? BYTES / 128.f : 1.f;   // half a turn has 128 steps
+        float g[4] = {e0 * lower(s0) * per, e2 * lower(s1) * per, e1 * upper(s0) * per, e3 * upper(s1) * per};   // in the order of the bytes
         if (INWARD) {
             const float e[4] = {e0, e2, e1, e3};
 #pragma unroll
@@ -536,7 +559,7 @@ DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float*
             }
         }
         float o[4] = {g[0], g[1], g[2], g[3]};
-        if (marked)
+        if (SAYS != 1 && marked)
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 if (!(marked >> (8 * j) & 0x80u)) continue;
@@ -559,7 +582,7 @@ DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float*
     b = (v3 << 16) + v1 - 0x48000200u;
     n0 = add2((v1 << 16) + v0 + 0x1E006400u, 0xE600E600u);   // 1536 + n as the pattern of a half float, less 1536
     n1 = add2((v3 << 16) + v2 + 0x1E006400u, 0xE600E600u);
-    const u32 h0 = mul2(k0, k0), h1 = mul2(k1, k1);
+    const u32 h0 = mul2(k0, SAYS == 2 ? k0 & 0x7FFF7FFFu : k0), h1 = mul2(k1, SAYS == 2 ? k1 & 0x7FFF7FFFu : k1);
     mma8(d[0], d[1], d[2], d[3], h0, h1, t0);
     mma8(d[4], d[5], d[6], d[7], h0, h1, t1);
 }
@@ -577,7 +600,6 @@ DEV void rounded(float a, float b, float c, float e, u32& r, u32& one, u32& othe
 }
 
 DEV u32 plain(u32 x) { return add2((x & 0x00FF00FFu) | 0x64006400u, 0xE400E400u); }              // bytes 0 and 2 as half floats: one lane of both views
-DEV u32 inside(u32 byte) { return mul2(sub2_unit(byte, 0u), sub2_unit(0x5BF85BF8u, byte)); }   // half floats: 1.0 between the limits, 0.0 at 0 and at 255
 
 // The same as two_lanes() with GATED 1: two values and their two gates of two views. x, y: their bytes. A product's gradient times the gate is the value's, and times the value the gate's, as long
 // as they are not at a limit. a and b are the views' words of the values, ga and gb those of the gates

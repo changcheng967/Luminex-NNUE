@@ -1,10 +1,12 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
-    python t4/step_test.py FOLDER [bytes | counts]        the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone. counts:
-                                                          rows for the men that are gone, and one block for all numbers of men, alone"""
+    python t4/step_test.py FOLDER [bytes | counts | says] the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone. counts:
+                                                          rows for the men that are gone, and one block for all numbers of men, alone. says: what else a lane in a byte can say, alone"""
 import json
 import math
 import os
 import sys
+import tempfile
+import types
 
 import torch
 
@@ -53,7 +55,8 @@ w = torch.rand(len(few), device="cuda", generator=torch.Generator("cuda").manual
 def compare(S, net, least=50, tag="", none=None, room=1):
     """The values of a few positions and one step's gradients against the reference. least: how far the values are from nought in the mean, so that a dead network does not pass. none: weights of
     a block that must not move. room: how many times the usual error the small layers' gradients may have, for networks that nobody has trained as they are"""
-    R, n, read = Reference(net, bytes=(S.bytes["one"], *S.windows()) if S.bytes else None), len(few), len(S.board.read)
+    says = S.bytes and S.bytes.get("says")
+    R, n, read = Reference(net, bytes=(S.bytes["one"], *S.windows()) if S.bytes else None, says=says), len(few), len(S.board.read)
     v, want = S.values(few), R.values(few)
     off = (v - want).abs()
     size = float(want.abs().mean())
@@ -75,7 +78,7 @@ def compare(S, net, least=50, tag="", none=None, room=1):
     w0, _ = S.tables()
     S.board.scales(gz, (few[:, 27].long() - 1) >> 2, first)
     of_rel = g["x"]   # what the relation rows learn from
-    if S.bytes:   # a sum beyond the edge is pushed back, and the lane's rows hear nothing else
+    if S.bytes and says != "turn":   # a sum beyond the edge is pushed back, and the lane's rows hear nothing else
         R.lanes(few)
         def out(windows, margin):   # which sum of a lane lies farther out, whether it lies out at all, and on which side
             (x1, x0), (y1, y0) = ((y - top, top - wide - y) for y, (top, wide) in zip(R.straight, windows))
@@ -139,8 +142,8 @@ def timed(S, batch, name):
     print(f"milliseconds on a training batch{name}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second", flush=True)
 
 
-def in_bytes(net, one, tops):   # windows half as wide again as the engine's, so that some sums come round and most do not
-    T = Step(net, N, bytes=dict(one=one, tops=tops, margin=0.25, push=4, over=1000))
+def in_bytes(net, one, tops, says=None):   # windows half as wide again as the engine's, so that some sums come round and most do not
+    T = Step(net, N, bytes=dict(one=one, tops=tops, margin=0.25, push=4, over=1000, says=says))
     T.windows = lambda last=False: tuple(((round(top * one) if last else top * one * 3 // 2) / one - 0.5 / one, 256 / one * (1 if last else 1.5)) for top in tops)
     T.choose(rec)
     return T
@@ -167,6 +170,29 @@ if sys.argv[2:] == ["counts"]:
         compare(T, start, 20, tag=tag + "bytes without marks, ")
         del T.windows
         timed(T, batch, f", lanes in bytes, {tag[:-2]}")
+    raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
+if sys.argv[2:] == ["says"]:
+    batch, start = sample.batch(N), files.drawn(net, seed=1, alike=True)   # what a run from nothing begins with, and relation rows that say something
+    start.rel = torch.randn(net.rel.shape, generator=torch.Generator().manual_seed(2)) * 0.1
+    del S
+    for says, tops in (("turn", (0, 0)), ("signed", (128 / 90, 128 / 90))):
+        T = in_bytes(start, 90, tops, says)
+        T.board.push, T.board.margin = 0.0, -1e9
+        compare(T, start, 1, tag=says + ", ")
+        if says == "signed":
+            T = in_bytes(start, 90, tops, says)
+            compare(T, start, 1, tag="signed with marks, ", room=3)
+        del T.windows
+        timed(T, batch, f", lanes in bytes, {says}")
+        whole = types.SimpleNamespace(**vars(start))
+        (whole.board, whole.rel), whole.bytes = T.tables(), T.in_steps()
+        for name, to in dict(W2="W2", b2="b2", W3="W3", b3="b3", Wo="Wo", bo="bo", draw="Wd", draw_b="bd", draw_p="pd", bias="bias").items():
+            setattr(whole, to, T.tail.state()[name].cpu())
+        path = os.path.join(tempfile.mkdtemp(), "says.nnue")
+        files.write(path, whole)
+        there = Reference(files.read(path))
+        off = (T.values(few) - there.values(few, "engine")).abs()
+        check(f"{says}, the file", there.says == says and float(off.max()) < 5, f"it says {there.says}, its values lie at most {float(off.max()):.2f} centipawns from the trainer's, {float(off.mean()):.3f} in the mean")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 compare(S, net)
 for one, tops in ((90, (1.3, 125 / 90)), (63, (95 / 63, 104 / 63)), (40, (1.5, 2.5))):

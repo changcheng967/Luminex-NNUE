@@ -15,7 +15,8 @@ gates, as net.gated() makes one, and one with regions of the king's places, as n
 
 bytes={"one": 64, "tops": [2, 2], "margin": 0.25, "push": 4, "over": 20000} is for an engine that keeps its lanes in bytes with so many steps to 1.0, see BYTES in board.h. tops: the upper ends
 of the windows of the board's sums and of the relation table's. A network that has never known them has many a sum outside. So the windows reach from -16 to 16 in the beginning, get to their places
-after so many steps, and in between each end moves by the same factor in every step. leak: a lane that is off counts on the way back as one that is on by so many 255ths, fewer as the rate falls. inward: (16, 255) does that for wishes upward alone, and a lane at its limit hears wishes downward. A run with engine=True has them at their places from the start and pushes nothing"""
+after so many steps, and in between each end moves by the same factor in every step. leak: a lane that is off counts on the way back as one that is on by so many 255ths, fewer as the rate falls. inward: (16, 255) does that for wishes upward alone, and a lane at its limit hears wishes downward. A run with engine=True has them at their places from the start and pushes nothing.
+says: what a lane tells the second layer in place of its square between 0 and 1, see SAYS in board.h: "turn", which needs no windows (tops 0 and 0), or "signed", whose windows lie evenly about 0"""
 import copy
 import math
 import os
@@ -65,9 +66,9 @@ class Step:
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts)
         mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
-        self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power, read=levels(bytes["one"]) if bytes else None)
+        self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power, read=levels(bytes["one"], bytes.get("says")) if bytes else None)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None
         if nest:
             self.quick.W2 = self.tail.W2   # for the scales of its whole numbers
@@ -113,7 +114,10 @@ class Step:
 
     def in_steps(self):
         """With bytes: what a network's file says of them, see net.py. None without"""
-        return self.bytes and tuple(round(x) for x in (self.bytes["one"], *(top * self.bytes["one"] for top in self.bytes["tops"])))
+        if not self.bytes:
+            return self.bytes
+        one, top, other = (round(x) for x in (self.bytes["one"], *(top * self.bytes["one"] for top in self.bytes["tops"])))
+        return one, top, -other if self.bytes.get("says") == "signed" else other
 
     def settle(self):
         """Every row of the board table as if it had been moved in each step. Before anybody reads the whole table"""
@@ -261,6 +265,8 @@ class Step:
 
     def beyond(self, rec):
         """With bytes: how many lanes of a view have a sum of board rows outside its last window, and how many one of relation rows"""
+        if self.bytes.get("says") == "turn":
+            return 0.0, 0.0
         x, kept = rec[:self.N], (self.at_last, self.board.margin)
         self.at_last, self.board.margin = True, 0.0
         o = self.forward(x, torch.ones(x.shape[0], device=self.dev))[1]

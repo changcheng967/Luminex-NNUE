@@ -1,0 +1,7 @@
+{
+  "like": "Z19",
+  "name": "Z41",
+  "what": "A first look of 40,000 steps, which the last bar ends: Z19 with lanes that say their square with its own sign, cut off at -1 and 1, ours: a lane below nought says how far, where it says nothing today. Both windows go from -1.42 to 1.42",
+  "bytes": {"one": 90, "tops": [1.4222222222222223, 1.4222222222222223], "margin": 0.25, "push": 4, "over": 1, "says": "signed"},
+  "bars": [[10000, 5.14], [20000, 5.07], [40000, 0]]
+}
