@@ -1,0 +1,23 @@
+{
+  "like": "Z19",
+  "name": "Z45",
+  "what": "A first look of 40,000 steps, which the last bar ends: Z19 with a teacher beside Leela, our own finished network Q4 (gen1024w_05q). The labels lie three quarters of the way from her score to that network's. What no look at rest can know is noise for a network that learns, and it makes most of the gradient's, see teach.py",
+  "teacher": [
+    "Q4",
+    0.75
+  ],
+  "bars": [
+    [
+      10000,
+      5.14
+    ],
+    [
+      20000,
+      5.07
+    ],
+    [
+      40000,
+      0
+    ]
+  ]
+}

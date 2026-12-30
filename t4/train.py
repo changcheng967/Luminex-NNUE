@@ -38,7 +38,7 @@ alone, under BT4's labels ("bt4") or the values of Leela's own search ("search")
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
-18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `draw`: so many times as often a game's position of each of these bands is drawn, while they count as before. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `bars`: [[step, limit], ...], the run ends by itself where the mean of its calm rulers stands above the newest of these limits. `common`: the blocks of the board table learn with parts that they share, all of them ("all"), those of a number of men ("men") or "both", see step.py. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `draw`: so many times as often a game's position of each of these bands is drawn, while they count as before. `teacher` (a finished run and a share): the labels lie so much of the way from Leela's score to that network's, and a cooling run takes the share down with its rate, see teach.py. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `bars`: [[step, limit], ...], the run ends by itself where the mean of its calm rulers stands above the newest of these limits. `common`: the blocks of the board table learn with parts that they share, all of them ("all"), those of a number of men ("men") or "both", see step.py. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "from": STEP} too, but no earlier one, and {"run": NAME, "at": STEP} a certain one, which store.forget() has to
 be told to keep."""
 import argparse
@@ -68,13 +68,14 @@ from rows import attack_table
 from state import held, load_state, network, read, save, state
 from step import Step
 from tail import QUICK
+from teach import Teacher
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two lines of the log, the only places where the loop waits for the card
 BATCHES = 160   # from which the curves of a loss are read
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw")
+MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher")
 
 
 def usual(rec, value, quick):
@@ -193,7 +194,7 @@ class Job:
     def __init__(self, run, data, work, minutes):
         self.run, self.data, self.work, self.minutes, self.until = run, data, work, minutes, store.began() + 60 * run["minutes"]
         self.name, self.steps, self.recipe, self.shares = run["name"], run["steps"], recipe(run), shares(run)
-        self.saver = self.trouble = self.feed = self.rings = self.first = self.last = self.dead = self.curve = None
+        self.saver = self.trouble = self.feed = self.rings = self.first = self.last = self.dead = self.curve = self.teacher = None
         self.path = lambda name: os.path.join(work, name)
         os.makedirs(work, exist_ok=True)
         self.sets = heldout.load(data)
@@ -283,6 +284,12 @@ class Job:
                 self.S.tail.from_one(self.run["origin"])
                 self.S.refresh()
             self.first = self.look()
+        if self.run.get("teacher"):
+            name, share = self.run["teacher"]
+            them, step = read_run(file_of(name)), store.steps(f"{name}-net")[0][0]
+            net = files.read(store.get(f"{name}-net", step, f"{name}.nnue", self.path("teacher.nnue")))
+            self.teacher = Teacher(net, share, self.run["positions"], bytes=them.get("bytes"), without=them.get("without", ()))
+            say(f"{name} teaches with {share:.0%} of the way, itself at " + ", ".join(f"{tag} {heldout.measure(rec, self.teacher.step.values(rec))['loss']:.9f}" for tag, rec in self.sets.items()))
         say(f"{self.name} begins at step {done:,} of {self.steps:,}, the trainer is ready after {time.time() - START:.0f} s, {torch.cuda.memory_allocated() / 1e9:.1f} GB of the card are in use")
 
     def weigh(self):
@@ -327,7 +334,12 @@ class Job:
             rec = rings.batch()
             if S.done == begun or S.done - chosen >= run["choose"]:
                 S.choose(rec)
+                if self.teacher:
+                    self.teacher.arrange(rec)
                 chosen = S.done
+            if self.teacher:
+                with S.timer("teacher"):
+                    rec = self.teacher(rec, S.factor())
             self.sum += S.train(rec, rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each, run["seed"])
             if S.done % TELL == 0:
                 self.tell()
