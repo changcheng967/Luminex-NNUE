@@ -1,9 +1,15 @@
 {
-  "like": "X19",
+  "like": "V33",
   "name": "X22",
-  "what": "X19 with our finished network Q4 as a teacher beside Leela, three quarters of the way at the beginning and none at the end, as the rate falls",
+  "what": "The first 50,000 steps of V33's cooling, which the last bar ends, with our finished network Q4 as a teacher beside Leela, three quarters of the way at the beginning and less as the rate falls. V33's own gates are what it is held against",
   "teacher": [
     "Q4",
     0.75
+  ],
+  "bars": [
+    [
+      50000,
+      0
+    ]
   ]
 }
