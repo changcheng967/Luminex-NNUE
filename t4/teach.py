@@ -14,7 +14,8 @@ Several finished networks take turns, a step each. What one of them has by chanc
 `labels` is the older way: the labels themselves lie so much of the way from Leela's score to the teacher's. It takes out less noise and changes what each kind of position counts.
 
 Known: a number of the same kind whose mean is nought, taken off to calm an estimate (control variates), for gradients with an older state of the same network (Johnson and Zhang 2013), and that a teacher's
-outputs do something like it (Safaryan and others 2023). A new network that a finished one starts off: Schmitt and others 2018 (kickstarting), and Hinton and others 2015 for a network's outputs as goals"""
+outputs do something like it (Safaryan and others 2023). A new network that a finished one starts off: Schmitt and others 2018 (kickstarting), and Hinton and others 2015 for a network's outputs as goals. Several teachers
+that take turns, a batch each: Fukuda and others 2017, for speech"""
 import math
 
 import torch
