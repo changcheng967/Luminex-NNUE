@@ -116,8 +116,9 @@ def compare(S, net, least=50, tag="", none=None, room=1):
     if none is not None:
         G = G.masked_fill(none.repeat(BLOCKS, 1), 0)
     if S.board.common:
-        got = S.board.dcommon.transpose(0, 1).reshape(ROWS, LANES)
-        check(tag + "the common rows' gradient", near(got, G.view(BLOCKS, ROWS, LANES).sum(0)) < 0.05 and float((got != 0).float().mean()) > 0.5, f"{near(got, G.view(BLOCKS, ROWS, LANES).sum(0)):.1e}, the rounding's own noise")
+        got, by_men = S.board.dcommon.transpose(1, 2).reshape(-1, ROWS, LANES), G.view(3, BLOCKS // 3, ROWS, LANES).sum(1)
+        want = {1: by_men.sum(0, keepdim=True), 3: by_men, 4: torch.cat((by_men, by_men.sum(0, keepdim=True)))}[len(got)]
+        check(tag + "the shared parts' gradient", got.shape == want.shape and near(got, want) < 0.05 and float((got != 0).float().mean()) > 0.5, f"{near(got, want):.1e}, the rounding's own noise")
         S.board.dcommon.zero_()
     w1 = own()
     moved = (w0 - w1).float() / 2 ** 27
@@ -153,7 +154,7 @@ def timed(S, batch, name):
     print(f"milliseconds on a training batch{name}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second", flush=True)
 
 
-def in_bytes(net, one, tops, says=None, common=False):   # windows half as wide again as the engine's, so that some sums come round and most do not
+def in_bytes(net, one, tops, says=None, common=None):   # windows half as wide again as the engine's, so that some sums come round and most do not
     T = Step(net, N, bytes=dict(one=one, tops=tops, margin=0.25, push=4, over=1000, says=says), common=common)
     T.windows = lambda last=False: tuple(((round(top * one) if last else top * one * 3 // 2) / one - 0.5 / one, 256 / one * (1 if last else 1.5)) for top in tops)
     T.choose(rec)
@@ -185,12 +186,13 @@ if sys.argv[2:] == ["counts"]:
 if sys.argv[2:] == ["common"]:
     batch = sample.batch(N)
     del S
-    for tag in ("common rows, ", "common rows, bytes, "):
-        if "bytes" in tag:
-            T = in_bytes(net, 90, (1.3, 125 / 90), common=True)
+    for how, kind in ((None, "both"), ("bytes", "both"), ("bytes", "all"), ("bytes", "men")):
+        tag = f"shared by {kind}, " + ("bytes, " if how else "")
+        if how:
+            T = in_bytes(net, 90, (1.3, 125 / 90), common=kind)
             T.board.push, T.board.margin = 0.0, -1e9
         else:
-            T = Step(net, N, common=True)
+            T = Step(net, N, common=kind)
             T.choose(rec)
         T.board.common["w"].copy_(torch.randn(T.board.common["w"].shape, device="cuda", generator=torch.Generator("cuda").manual_seed(6)) * 0.03)
         T.board.renew_common()

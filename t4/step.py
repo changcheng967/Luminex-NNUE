@@ -18,7 +18,7 @@ of the windows of the board's sums and of the relation table's. A network that h
 after so many steps, and in between each end moves by the same factor in every step. leak: a lane that is off counts on the way back as one that is on by so many 255ths, fewer as the rate falls. inward: (16, 255) does that for wishes upward alone, and a lane at its limit hears wishes downward. A run with engine=True has them at their places from the start and pushes nothing.
 says: what a lane tells the second layer in place of its square between 0 and 1, see SAYS in board.h: "turn", which needs no windows (tops 0 and 0), or "signed", whose windows lie evenly about 0.
 
-Step(net, 131072, common=True): every block of the board table has rows of its own and a part that all blocks share, see COMMON in board.h. tables() gives the sums"""
+Step(net, 131072, common="both"): a block of the board table has rows of its own and parts that it shares with others, see COMMON in board.h. tables() gives the sums"""
 import copy
 import math
 import os
@@ -58,7 +58,7 @@ def both_tables(hi, lo, rhi, rlo, rows):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=False):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
@@ -68,7 +68,7 @@ class Step:
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts)
         mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=common and not engine, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=None if engine else common, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power, read=levels(bytes["one"], bytes.get("says")) if bytes else None)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None

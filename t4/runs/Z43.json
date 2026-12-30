@@ -1,7 +1,7 @@
 {
   "like": "Z19",
   "name": "Z43",
-  "what": "A first look of 40,000 steps, which the last bar ends: Z19, but every block of the board table learns with a part that all 96 share, so that a rare place of the king learns from the usual ones. The file has the sums, so the engine knows nothing of it. The trainers of shogi networks have done so from the start (Nasu 2018)",
-  "common": true,
+  "what": "A first look of 40,000 steps, which the last bar ends: Z19, but every block of the board table learns with two parts that it shares, one with the other 31 places of the king for the same number of men and one with all 96, so that a rare place of the king learns from the usual ones. The file has the sums, so the engine knows nothing of it. The trainers of shogi networks have done so from the start (Nasu 2018)",
+  "common": "both",
   "bars": [[10000, 5.14], [20000, 5.07], [40000, 0]]
 }
