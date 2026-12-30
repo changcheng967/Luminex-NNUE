@@ -16,7 +16,9 @@ gates, as net.gated() makes one, and one with regions of the king's places, as n
 bytes={"one": 64, "tops": [2, 2], "margin": 0.25, "push": 4, "over": 20000} is for an engine that keeps its lanes in bytes with so many steps to 1.0, see BYTES in board.h. tops: the upper ends
 of the windows of the board's sums and of the relation table's. A network that has never known them has many a sum outside. So the windows reach from -16 to 16 in the beginning, get to their places
 after so many steps, and in between each end moves by the same factor in every step. leak: a lane that is off counts on the way back as one that is on by so many 255ths, fewer as the rate falls. inward: (16, 255) does that for wishes upward alone, and a lane at its limit hears wishes downward. A run with engine=True has them at their places from the start and pushes nothing.
-says: what a lane tells the second layer in place of its square between 0 and 1, see SAYS in board.h: "turn", which needs no windows (tops 0 and 0), or "signed", whose windows lie evenly about 0"""
+says: what a lane tells the second layer in place of its square between 0 and 1, see SAYS in board.h: "turn", which needs no windows (tops 0 and 0), or "signed", whose windows lie evenly about 0.
+
+Step(net, 131072, common=True): every block of the board table has rows of its own and a part that all blocks share, see COMMON in board.h. tables() gives the sums"""
 import copy
 import math
 import os
@@ -56,7 +58,7 @@ def both_tables(hi, lo, rhi, rlo, rows):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=False):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
@@ -66,7 +68,7 @@ class Step:
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts)
         mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=common and not engine, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power, read=levels(bytes["one"], bytes.get("says")) if bytes else None)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None
@@ -95,7 +97,7 @@ class Step:
         hi, lo = Board.pack(w.clamp(-most, most) if self.bytes else w)
         for part, x in ((self.board.hi, hi), (self.board.lo, lo)):
             part.copy_(x.view(BLOCKS, ROWS, TILES, 16).transpose(1, 2).reshape(BLOCKS * TILES, ROWS, 16))
-        for part in (self.board.mo, self.board.ve, self.board.mx, self.board.last):
+        for part in (self.board.mo, self.board.ve, self.board.mx, self.board.last, *((*self.board.common.values(), self.board.common_words, self.board.dcommon) if self.board.common else ())):
             part.zero_()
         self.behind = False
         self.relation.load(fine(net.rel.to(self.dev), 16 * 65536).index_fill(0, self.lists.none, 0))   # the file's step is 1/128
@@ -110,7 +112,8 @@ class Step:
     def tables(self):
         """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [rows.many, 256]"""
         self.settle()
-        return both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo), self.rows.many)
+        w, rel = both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo), self.rows.many)
+        return Board.folded(w, self.board.common["w"]) if self.board.common else w, rel
 
     def in_steps(self):
         """With bytes: what a network's file says of them, see net.py. None without"""
@@ -322,6 +325,8 @@ class Step:
             lazy = self.done >= max(FULL, self.warm) and not self.engine   # catch_up() knows the rate of the cosine alone
             dw2, dbias = self.board.backward(o, self.lists.lists, gz, o.view_slot.view(2, n), rate, *how, root, seed * 1000003 + t, self.done, lazy, first)
             self.behind = self.behind or lazy
+            if self.board.common:
+                self.board.step_common(rate, *how, root)
         if not self.engine:
             self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[self.board.shared], rate * self.rel_mult, *how, root, seed * 1000003 + t)
         with T("small layers"):

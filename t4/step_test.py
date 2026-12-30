@@ -1,6 +1,8 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
-    python t4/step_test.py FOLDER [bytes | counts | says] the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone. counts:
-                                                          rows for the men that are gone, and one block for all numbers of men, alone. says: what else a lane in a byte can say, alone"""
+    python t4/step_test.py FOLDER [bytes | counts | says | common]
+                                                          the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone. counts:
+                                                          rows for the men that are gone, and one block for all numbers of men, alone. says: what else a lane in a byte can say, alone. common: rows
+                                                          that all blocks of the board table share, alone"""
 import json
 import math
 import os
@@ -75,7 +77,12 @@ def compare(S, net, least=50, tag="", none=None, room=1):
     check(tag + "dL/dz", near(gz, g["z"]) < 1e-2 * room and near(gz[best], g["z"][best]) < 5e-3, f"{near(gz, g['z']):.1e}, without the five worst positions {near(gz[best], g['z'][best]):.1e}")
     for k, k2 in dict(b2="b2", W3="W3", b3="b3", Wo="Wo", bo="bo", draw_b="bd", draw_p="pd").items():
         check(f"{tag}gradient of {k}", near(small[k], g[k2]) < 3e-3 * room, f"{near(small[k], g[k2]):.1e}")
-    w0, _ = S.tables()
+    def own():   # the board table without the rows that all blocks share, whose sums tables() rounds
+        kept, S.board.common = S.board.common, None
+        w = S.tables()[0]
+        S.board.common = kept
+        return w
+    w0 = own()
     S.board.scales(gz, (few[:, 27].long() - 1) >> 2, first)
     of_rel = g["x"]   # what the relation rows learn from
     if S.bytes and says != "turn":   # a sum beyond the edge is pushed back, and the lane's rows hear nothing else
@@ -108,7 +115,11 @@ def compare(S, net, least=50, tag="", none=None, room=1):
     G = G[:-1]
     if none is not None:
         G = G.masked_fill(none.repeat(BLOCKS, 1), 0)
-    w1, _ = S.tables()
+    if S.board.common:
+        got = S.board.dcommon.transpose(0, 1).reshape(ROWS, LANES)
+        check(tag + "the common rows' gradient", near(got, G.view(BLOCKS, ROWS, LANES).sum(0)) < 0.05 and float((got != 0).float().mean()) > 0.5, f"{near(got, G.view(BLOCKS, ROWS, LANES).sum(0)):.1e}, the rounding's own noise")
+        S.board.dcommon.zero_()
+    w1 = own()
     moved = (w0 - w1).float() / 2 ** 27
     m, v2 = (1 - BETAS[0]) * G, (1 - BETAS[1]) * G * G
     step = m * rate / (v2.sqrt() * root + EPS)
@@ -142,8 +153,8 @@ def timed(S, batch, name):
     print(f"milliseconds on a training batch{name}: " + ", ".join(f"{k} {v:.2f}" for k, v in t.items()) + f" | {1000 / t['a step']:.1f} steps a second", flush=True)
 
 
-def in_bytes(net, one, tops, says=None):   # windows half as wide again as the engine's, so that some sums come round and most do not
-    T = Step(net, N, bytes=dict(one=one, tops=tops, margin=0.25, push=4, over=1000, says=says))
+def in_bytes(net, one, tops, says=None, common=False):   # windows half as wide again as the engine's, so that some sums come round and most do not
+    T = Step(net, N, bytes=dict(one=one, tops=tops, margin=0.25, push=4, over=1000, says=says), common=common)
     T.windows = lambda last=False: tuple(((round(top * one) if last else top * one * 3 // 2) / one - 0.5 / one, 256 / one * (1 if last else 1.5)) for top in tops)
     T.choose(rec)
     return T
@@ -170,6 +181,26 @@ if sys.argv[2:] == ["counts"]:
         compare(T, start, 20, tag=tag + "bytes without marks, ")
         del T.windows
         timed(T, batch, f", lanes in bytes, {tag[:-2]}")
+    raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
+if sys.argv[2:] == ["common"]:
+    batch = sample.batch(N)
+    del S
+    for tag in ("common rows, ", "common rows, bytes, "):
+        if "bytes" in tag:
+            T = in_bytes(net, 90, (1.3, 125 / 90), common=True)
+            T.board.push, T.board.margin = 0.0, -1e9
+        else:
+            T = Step(net, N, common=True)
+            T.choose(rec)
+        T.board.common["w"].copy_(torch.randn(T.board.common["w"].shape, device="cuda", generator=torch.Generator("cuda").manual_seed(6)) * 0.03)
+        T.board.renew_common()
+        both = types.SimpleNamespace(**vars(net))
+        both.board = T.tables()[0].cpu()
+        check(tag + "they change the table", float((both.board / 2.0 ** 27 - net.board / 2048.0).abs().mean()) > 0.02)
+        compare(T, both, 20, tag=tag, room=2)
+        if T.bytes:
+            del T.windows
+        timed(T, batch, f", {tag[:-2]}")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 if sys.argv[2:] == ["says"]:
     batch, start = sample.batch(N), files.drawn(net, seed=1, alike=True)   # what a run from nothing begins with, and relation rows that say something

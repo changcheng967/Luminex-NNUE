@@ -64,7 +64,8 @@ net, sets, two, counts = files.read(files.fetch("/tmp/net")), heldout.load(sys.a
 if two:
     from shapes import MANY, Shapes, keys
     shapes = Shapes()
-    shapes.add(sets["TREE"])
+    everything = torch.cat((sets["TREE"], sets["DISJOINT"]))   # the shapes without a row are the rare ones of the positions that are read below
+    shapes.add(everything)
     old, best = net, shapes.best(MANY)
     net = files.with_shapes(net, keys(best).cpu())
 rows = Rows(net.pawn, net.baln, counts=counts)
@@ -130,7 +131,7 @@ def compare(rec, place):
 
 
 if two:
-    some, wrong = torch.cat((sets["TREE"][:400], sets["DISJOINT"][:400])), 0
+    some, wrong = everything[torch.randperm(len(everything), device=dev, generator=torch.Generator(dev).manual_seed(12))[:800]], 0
     _, rel, cnt, _ = (t.cpu().numpy() for t in rows(some))
     words = [{k: i for i, k in enumerate(v.tolist())} for v in (net.pawn, net.baln)]
     from ref import Reference

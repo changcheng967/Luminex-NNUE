@@ -106,6 +106,11 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #ifndef SAYS
 #define SAYS 0
 #endif
+// With COMMON a block's rows are its own plus a row that all 96 blocks have in common, which learns from the views of all of them, so that a rare place of the king learns from the usual ones. The training
+// alone knows of it: a network's file has the sums. The trainers of shogi networks have done so from the start (Nasu 2018), sums of offsets along a tree are Ahmed and others 2013
+#ifndef COMMON
+#define COMMON 0
+#endif
 // What the second layer reads then is a lane times itself, shifted down by three bits, from 33 steps on by four, from 46 on by five, from 64 on by six and from 91 on by seven, halves upward: from 0
 // to LEVELS, at most 127 (128 with 32 steps). With SAYS always by seven, since a turn has 128 steps on either side of its middle and a sign needs half of the room
 #define LEVELS (SAYS == 1 ? 128.f : (float)(BYTES * BYTES) / (SAYS || BYTES > 90 ? 128.f : BYTES > 63 ? 64.f : BYTES > 45 ? 32.f : BYTES > 32 ? 16.f : 8.f))
@@ -141,7 +146,8 @@ DEV u32 word(int a, int b) { return ((u32)b << 16) + (u32)a; }
 // The activation c = clamp(x / 2048, 0, 1). u is a word plus 0x80008000, so its halves are two sums counted from -32768. As the low bits of a float of 6144 they are steps of 1/2048,
 // so an addition gives them as floats without an error.
 // The two weights of a word in steps of 1 / BYTES, halves upward, each step as 32 of the sums' units: with BYTES 64 of these make 1.0 as ever, and turned() knows of the others
-DEV u32 coarse(u32 v) { return word((low(v) * BYTES + 1024 >> 11) * 32, (high(v) * BYTES + 1024 >> 11) * 32); }
+DEV int whole_steps(int v) { const int n = v * BYTES + 1024 >> 11; return COMMON ? imin(imax(n, -127), 127) : n; }   // no weight is larger than a byte, and a sum of two could be
+DEV u32 coarse(u32 v) { return word(whole_steps(low(v)) * 32, whole_steps(high(v)) * 32); }
 
 DEV u32 squares(float a, float b) {   // c * c in whole steps, two half floats. The sums leave 1024 + n in 16 bits, which is a half float's own pattern
     const float k = BYTES ? LEVELS * 1.0000002f : PLAIN ? 128.000015f : 127.f;   // the float after 128, so that a half goes upward and nothing else changes
@@ -276,7 +282,11 @@ DEV void put_shares(float2* zs, const float (&z)[4][8], int first, int end, int 
 //   cc [32][SLOTS / 16][8][16] words out: the roots' bytes, a word holds two lanes of view q in its lower half and those of view q + 8 in the upper one,
 //   zs [SLOTS][16] out: a view's share of the second layer's sums, the steps of its numbers already taken out. early, with NEST: the part that its tiles have in it.
 extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi, const uint4* xr, const uint4* bias, const int* ustart, const int* bg, const int* most,
-                                                              const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early, float top, float wide, float rel_top, float rel_wide, float margin, int leak) {
+                                                              const int* gkind, const uint4* lists, const int* dense, const int* sets, const u32* mask, const uint4* w2f, uint4* cc, float2* zs, float2* early, float top, float wide, float rel_top, float rel_wide, float margin, int leak
+#if COMMON
+                                                              , const uint4* common
+#endif
+                                                              ) {
     const Window win = window(top, wide), rel_win = window(rel_top, rel_wide);
     int unit = blockIdx.x;
     if (unit >= ustart[BLOCKS]) return;
@@ -294,7 +304,12 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
     for (int t = 0; t < TILES; ++t) {
         const uint4* src = hi + (size_t)(b * TILES + t) * (ROWS * 4);
         for (int i = tid; i < ROWS * 4; i += FW * 32) {
+#if COMMON
+            uint4 x = src[i];
+            add4(x, common[(size_t)t * (ROWS * 4) + i]);
+#else
             const uint4 x = src[i];
+#endif
             shared4[i] = BYTES ? make_uint4(coarse(x.x), coarse(x.y), coarse(x.z), coarse(x.w)) : x;
         }
         if (tid < 4) shared4[tid] = make_uint4(0u, 0u, 0u, 0u);   // row 0, a pawn on the first rank, stands for "no man"
@@ -659,11 +674,15 @@ DEV void add_two(char* sum, u32 o, u32 p, u32 first, u32 second) {   // a view's
 //   lo, mo, ve, mx: the other parts of the table, laid out like hi. used: the rows to step, as mark_rows() has them, or all if lazy is 0. last: gets this step's number for them, done + 1.
 //   big [96 * 32][768 * 32]: 32-bit sums for blocks with more than WIN groups. order: the units, large ones first.
 //   gzh [SLOTS][16] half floats: the gradient of the second layer's sums times a factor S. With NEST the same behind it for its tiles, whose lanes both answers teach. w2b [16][32][32][8]: its weights times what turns a lane's gradient into the lane's units,
-//   gain [1024]: a lane's unit. gx [GT][SLOTS][16] words out: gradients for the relation table. dw2 [16][1024][9] out, dbias [1024] out in units.
+//   dcommon [32][768][32], with COMMON: the gradient of the common rows is added to it. gain [1024]: a lane's unit. gx [GT][SLOTS][16] words out: gradients for the relation table. dw2 [16][1024][9] out, dbias [1024] out in units.
 // A warp takes a group, eight views at a time. A thread has four lanes of two of them, so a warp has two sets of 16 lanes and every product has lanes for its rows and views for its columns.
 extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uint4* lo, uint4* mo, uint4* ve, uint4* mx, int* big, const int* order, const int* bg, const int* most, const int* gkind,
                                                                const uint4* lists, const int* dense, const int* sets, const u32* mask, const u32* cc, const u32* gzh, const uint4* w2b, const float* gain, u32* gx,
-                                                               float* dw2, int* dbias, const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed, float push, float rise, float fall) {
+                                                               float* dw2, int* dbias, const u32* used, int* last, int lazy, int done, float rate, float b1, float b2, float eps, float root, int seed, float push, float rise, float fall
+#if COMMON
+                                                               , float* dcommon
+#endif
+                                                               ) {
     const int unit = order[blockIdx.x], b = unit >> 5, t = unit & 31, king = JOINED ? 64 : KING_ROW(b);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q = lane >> 2, s = lane & 3;
     for (int i = tid; i < (int)(sizeof(Room) / 16); i += BW * 32) ((uint4*)room)[i] = make_uint4(0u, 0u, 0u, 0u);
@@ -818,6 +837,11 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
             int wa = (low(hw[j]) << 16) + low(lw[j]), wb = (high(hw[j]) << 16) + ((int)lw[j] >> 16);
             u32 ma = mw[j] & 0xFFFFu, mb = mw[j] >> 16, va = vw[j] & 0xFFFFu, vb = vw[j] >> 16, xa = xw[j] & 0xFFFFu, xb = xw[j] >> 16;
             const float* gn = gain + t * 32 + (i & 3) * 8 + 2 * j;
+#if COMMON
+            float* const all = dcommon + (((size_t)t * ROWS + row) * 32 + (i & 3) * 8 + 2 * j);
+            if (x != 0.f) atomicAdd(all, x * gn[0]);
+            if (y != 0.f) atomicAdd(all + 1, y * gn[1]);
+#endif
             wa = step(wa, ma, va, xa, x * gn[0], A, next(r));
             wb = step(wb, mb, vb, xb, y * gn[1], A, next(r));
             split(wa, wb, hw[j], lw[j]);

@@ -55,7 +55,7 @@ SAYS = {None: 0, "turn": 1, "signed": 2}   # what a lane in a byte says to the s
 
 def levels(one, says=None):
     """How many steps the second layer's inputs have when the engine keeps its lanes in bytes with so many steps to 1.0, LEVELS in board.h"""
-    return 128 if says == "turn" else one * one / (128 if says or one > 90 else 64 if one > 63 else 32 if one > 45 else 16 if one > 32 else 8)
+    return 128.0 if says == "turn" else one * one / (128 if says or one > 90 else 64 if one > 63 else 32 if one > 45 else 16 if one > 32 else 8)
 
 
 def shut(dev):
@@ -87,10 +87,10 @@ def _tensor_core_index(dev, pairs):
 
 class Board:
     """The board table in 16-bit parts and the kernels of board.h. hi and lo hold a weight as board.h says, mo, ve and mx the optimizer's moments.
-    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gates: what the second layer reads, see GATED in board.h, and plain, joined, mixed, counts and bytes, see PLAIN, JOINED, MIXED, COUNTS and BYTES there. says: a name in SAYS. nest: (from, to), the
+    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gates: what the second layer reads, see GATED in board.h, and plain, joined, mixed, counts and bytes, see PLAIN, JOINED, MIXED, COUNTS and BYTES there. says: a name in SAYS. common: whether every block's rows have a part that all blocks share, see COMMON there. nest: (from, to), the
     lanes that give a quick look."""
 
-    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None, plain=False, joined=False, bytes=0, inward=False, counts=False, mixed=False, says=None):
+    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None, plain=False, joined=False, bytes=0, inward=False, counts=False, mixed=False, says=None, common=False):
         self.windows, self.margin, self.push, self.leak, self.inward = ((2.0, 4.0), (2.0, 4.0)), 0.25, 0.0, 0, (0.0, 0.0)   # with bytes: the windows of the board's sums and of the relation table's, see BYTES in board.h
         win = 256 if bytes else win   # groups of 16 views between two moves of the sums out of 16 bits. The pushes of a lane that lies beyond its edge in most views go one way, 4 units each
         self.N, self.dev, self.fw, self.bw, self.gates, self.nest = positions, dev, fw, bw, gates, nest
@@ -98,7 +98,7 @@ class Board:
         self.shared = relation_lanes(gates, dev)
         self.slots = slots_for(positions)
         self.chunks = self.slots // 16 // CHUNK + BLOCKS
-        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], PLAIN=int(plain), JOINED=int(joined), MIXED=int(mixed), COUNTS=int(counts), BYTES=int(bytes), INWARD=int(inward), SAYS=SAYS[says], SPLIT=int(gates == "pawns"), **(dict(NEST0=nest[0] // 32, NEST=nest[1] // 32) if nest else {})), "board.h", options)
+        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], PLAIN=int(plain), JOINED=int(joined), MIXED=int(mixed), COUNTS=int(counts), BYTES=int(bytes), INWARD=int(inward), SAYS=SAYS[says], COMMON=int(common), SPLIT=int(gates == "pawns"), **(dict(NEST0=nest[0] // 32, NEST=nest[1] // 32) if nest else {})), "board.h", options)
         self.k_sort, self.k_catch = self.mod.kernel("sort_out"), self.mod.kernel("catch_up")
         self.kf = self.mod.kernel("forward", (ROWS * 16 + DENSE * 16) * 4, "shared")
         self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")
@@ -116,6 +116,8 @@ class Board:
         self.early = torch.empty((self.slots if nest else 1, 16), dtype=torch.float32, device=dev)   # the shares of the lanes of `nest` alone
         self.xr, self.gx = i32(8, self.slots, 16), i32(out, self.slots, 16)
         self.tiles = torch.arange(TILES, dtype=torch.int32, device=dev)
+        self.common = {k: zero(torch.float32, TILES, ROWS, 32) for k in ("w", "m", "v", "x")} if common else None   # the common rows, their two moments and the second one's largest value
+        self.common_words, self.dcommon = (zero(torch.int32, TILES, ROWS, 16), zero(torch.float32, TILES, ROWS, 32)) if common else (None, None)
         self.xf, self.xb = _tensor_core_index(dev, GATES[gates] == 1)
 
     # weights: fp32 [blocks * rows, lanes] and back
@@ -136,6 +138,27 @@ class Board:
         c = ((lo & 0xFFFF) ^ 0x8000) - 0x8000
         d = lo >> 16
         return torch.stack((a * 65536 + c, b * 65536 + d), -1).flatten(-2)
+
+    def renew_common(self):
+        """What forward() reads of the common rows, whole steps of 1/2048 in summable words"""
+        w = (self.common["w"] * 2048).round().int()
+        self.common_words.copy_((w[..., 1::2] << 16) + w[..., 0::2])
+
+    def step_common(self, rate, b1, b2, eps, root):
+        """The common rows' own step from what backward() has added up, by the rule of the others"""
+        c, g = self.common, self.dcommon
+        c["m"].mul_(b1).add_(g, alpha=1 - b1)
+        c["v"].mul_(b2).addcmul_(g, g, value=1 - b2)
+        torch.maximum(c["x"], c["v"], out=c["x"])
+        c["w"].addcdiv_(c["m"], c["x"].sqrt().mul_(root).add_(eps), value=-rate)
+        self.renew_common()
+        g.zero_()
+
+    @staticmethod
+    def folded(w, common):
+        """The board table [96 * 768, 1024] in steps of 1 / 2^27 with the common rows [32, 768, 32] added as forward() adds them"""
+        c = (common * 2048).round().int().transpose(0, 1).reshape(1, ROWS, LANES)
+        return (((w + 32768 >> 16).view(BLOCKS, ROWS, LANES) + c.to(w.device)) << 16).view(BLOCKS * ROWS, LANES)
 
     def second_layer(self, W2, draw):
         """W2 [8, 8, 2048] and the draw head [8, 2048], half as many inputs with pairs, as forward()'s tensor cores want them, in half precision"""
@@ -169,7 +192,7 @@ class Board:
 
     def forward(self, o, lists):
         """Fills zs, a view's share of the nine sums, and cc. xr has the sums of the relation rows"""
-        self.kf(self.hi, self.xr, self.bias, o.ustart, o.bg, self.most, o.gkind, lists, self.dense, self.sets, self.mask, self.w2f, self.cc, self.zs, self.early, *(float(x) for w in self.windows for x in w), float(self.margin), int(self.leak), grid=self.chunks, block=32 * self.fw)
+        self.kf(self.hi, self.xr, self.bias, o.ustart, o.bg, self.most, o.gkind, lists, self.dense, self.sets, self.mask, self.w2f, self.cc, self.zs, self.early, *(float(x) for w in self.windows for x in w), float(self.margin), int(self.leak), *((self.common_words,) if self.common else ()), grid=self.chunks, block=32 * self.fw)
 
     def roots(self):
         """What forward() left for backward(): the activations' roots in steps of 1/255, uint8 [slots, lanes]"""
@@ -212,5 +235,5 @@ class Board:
         order = (large.view(-1, 1) * TILES + self.tiles).view(-1).contiguous()
         self.gzh = gzh
         self.kb(self.hi, self.lo, self.mo, self.ve, self.mx, self.big, order, o.bg, self.most, o.gkind, lists, self.dense, self.sets, self.mask, self.cc, gzh, w2b, self.gain, self.gx, dw2, dbias,
-                self.used, self.last, int(lazy), int(done), float(rate), float(b1), float(b2), float(eps), float(root), int(seed), float(self.push) / 1024.0, *(float(x) for x in self.inward), grid=BLOCKS * TILES, block=self.bw * 32)
+                self.used, self.last, int(lazy), int(done), float(rate), float(b1), float(b2), float(eps), float(root), int(seed), float(self.push) / 1024.0, *(float(x) for x in self.inward), *((self.dcommon,) if self.common else ()), grid=BLOCKS * TILES, block=self.bw * 32)
         return dw2[:, self.read] / (LIMIT * self.S), dbias.float() * self.gain
