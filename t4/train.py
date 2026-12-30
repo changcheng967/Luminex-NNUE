@@ -38,7 +38,7 @@ alone, under BT4's labels ("bt4") or the values of Leela's own search ("search")
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
-18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `draw`: so many times as often a game's position of each of these bands is drawn, while they count as before. `teacher` (a finished run, a share and perhaps how epsilon shrinks with it): the labels lie so much of the way from Leela's score to that network's, and a cooling run takes the share down with its rate, see teach.py. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `bars`: [[step, limit], ...], the run ends by itself where the mean of its calm rulers stands above the newest of these limits. `common`: the blocks of the board table learn with parts that they share, all of them ("all"), those of a number of men ("men") or "both", see step.py. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `touch`: rows for the exact pawns on two by two squares in which pawns touch in the place of the pairs, see TOUCH in rows.h, which begin in the same way. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `draw`: so many times as often a game's position of each of these bands is drawn, while they count as before. `teacher` (a finished run, a share and "slopes"): so much of the slope that a position's loss has at that network's value is taken off its slope here, and a cooling run takes the share down with its rate, see teach.py. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `bars`: [[step, limit], ...], the run ends by itself where the mean of its calm rulers stands above the newest of these limits. `common`: the blocks of the board table learn with parts that they share, all of them ("all"), those of a number of men ("men") or "both", see step.py. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `touch`: rows for the exact pawns on two by two squares in which pawns touch in the place of the pairs, see TOUCH in rows.h, which begin in the same way. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "from": STEP} too, but no earlier one, and {"run": NAME, "at": STEP} a certain one, which store.forget() has to
 be told to keep."""
 import argparse
@@ -227,7 +227,7 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"), nest=run.get("nest"), uneven=run.get("uneven", 0), level=run.get("level"), seam=run.get("seam", 0.0), plain=run.get("plain", False), held=run.get("held", 0), power=run.get("power", 3), bytes=run.get("bytes"), common=run.get("common"))
+        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"), nest=run.get("nest"), uneven=run.get("uneven", 0), level=run.get("level"), seam=run.get("seam", 0.0), plain=run.get("plain", False), held=run.get("held", 0), power=run.get("power", 3), bytes=run.get("bytes"), common=run.get("common"), spared=run.get("teacher", [])[2:] == ["slopes"])
         S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done, warm=run.get("warm", 0), betas=run["betas"],
                    eps=run["eps"])
         if run.get("loud"):
@@ -289,13 +289,13 @@ class Job:
                 self.S.refresh()
             self.first = self.look()
         if self.run.get("teacher"):
-            name, share, shrink = (*self.run["teacher"], 0.0)[:3]
+            name, share, way = (*self.run["teacher"], "labels")[:3]
             them, step = read_run(file_of(name)), store.steps(f"{name}-net")[0][0]
             with open(store.get(f"{name}-net", step, "heldout.txt", self.path("teacher.txt")), encoding="utf-8") as f:
                 size = float(f.read().split("its values times ")[1].split()[0])   # that file's values have the shipped network's size, see finish()
             net = files.scale(files.read(store.get(f"{name}-net", step, f"{name}.nnue", self.path("teacher.nnue"))), 1 / size)
             same = not self.run.get("seam") and all(self.run.get(k) == them.get(k) for k in ("without", "shapes", "regions", "counts", "touch"))
-            self.teacher = Teacher(net, share, self.S, same, bytes=them.get("bytes"), without=them.get("without", ()), shrink=shrink)
+            self.teacher = Teacher(net, share, self.S, same, way, bytes=them.get("bytes"), without=them.get("without", ()))
             say(f"{name} teaches with {share:.0%} of the way, itself at " + ", ".join(f"{tag} {heldout.measure(rec, self.teacher.step.values(rec))['loss']:.9f}" for tag, rec in self.sets.items()))
         say(f"{self.name} begins at step {done:,} of {self.steps:,}, the trainer is ready after {time.time() - START:.0f} s, {torch.cuda.memory_allocated() / 1e9:.1f} GB of the card are in use")
 
@@ -344,11 +344,11 @@ class Job:
                 if self.teacher:
                     self.teacher.arrange(rec, many)
                 chosen = S.done
-            laid = None
+            weight, laid, spared = rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each, None, None
             if self.teacher:
                 with S.timer("teacher"):
-                    rec, laid = self.teacher(rec, S.factor())
-            self.sum += S.train(rec, rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each, run["seed"], laid)
+                    laid, spared = self.teacher(rec, weight, S.factor())
+            self.sum += S.train(rec, weight, run["seed"], laid, spared)
             if S.done % TELL == 0:
                 self.tell()
             if S.done % run["look"] == 0 and S.done < self.steps:
@@ -376,6 +376,10 @@ class Job:
             say(f"the last save failed, the run goes on: {self.trouble}")
             self.trouble = None
         self.sum.zero_()
+        if self.teacher and self.teacher.way == "slopes":
+            left = self.teacher.follow()
+            if S.done // TELL % 25 in (0, 1):
+                say(f"the teacher leaves {left:.1%} of the gradients' size, epsilon is {S.eps:.3g}")
         self.fed, self.told, self.told_at = fed, S.done, time.time()
 
     def ruled(self):

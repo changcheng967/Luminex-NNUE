@@ -1,15 +1,15 @@
 {
   "like": "V33",
   "name": "V35",
-  "what": "The second cooling of V9's hot run, V33's recipe in 600,000 steps from W14's newest state from step 200,000 on, with our finished network Q4 as a teacher beside Leela, three quarters of the way, see teach.py, and with an epsilon that follows the size of the gradients",
+  "what": "The second cooling of V9's hot run, V33's recipe in 600,000 steps from W14's newest state from step 200,000 on, with our finished network Q4 as a teacher beside Leela: the slope that a position's loss has at its value is taken off, all of it at the beginning and none at the end, see teach.py",
   "start": {
     "run": "W14",
     "from": 200000
   },
   "teacher": [
     "Q4",
-    0.75,
-    2.1
+    1.0,
+    "slopes"
   ],
   "steps": 600000
 }

@@ -1,0 +1,16 @@
+{
+  "like": "W14",
+  "name": "W16",
+  "what": "W14's hot run from its newest state on, whose teacher takes four fifths of its own slope off each position's in place of mixing the labels, see teach.py",
+  "seed": 569,
+  "eps": 2e-07,
+  "teacher": [
+    "Q4",
+    0.8,
+    "slopes"
+  ],
+  "start": {
+    "run": "W14",
+    "from": 50000
+  }
+}

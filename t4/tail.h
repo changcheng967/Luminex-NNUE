@@ -72,6 +72,10 @@ typedef unsigned int u32;
 #define FLOOR 0.f
 #endif
 #define NEAR 0.01f
+// 1: from the slope of each position's loss a number of its own is taken off, see teach.py
+#ifndef SPARED
+#define SPARED 0
+#endif
 #ifndef THREADS
 #define THREADS 512   // of a block, 96 or more
 #endif
@@ -110,9 +114,13 @@ extern __shared__ float room[];   // ROOM floats: the numbers, the gradients of 
 
 // rec [n][4] records, view_slot [2n], zs [slots][16] each view's share of the nine sums, par [PARAMS], wn [n] the position's weight over the sum of all,
 // kn [n] the draw head's weight of the position (0 where the result is unknown). Out: gz [n][9] = dL/dz, value [n] in centipawns, loss [n] and
-// loss2 [n] the value's and the draw head's share of the loss, grad [8 * TAUGHT + FEW * 8] added to, in par's order.
+// loss2 [n] the value's and the draw head's share of the loss, grad [8 * TAUGHT + FEW * 8] added to, in par's order. spared [n], with SPARED: what is taken off the slope at the value's score.
 extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const int* view_slot, const float* zs, const float* par, const float* wn, const float* kn, float clip,
-                                float* gz, float* value, float* loss, float* loss2, float* grad, int n) {
+                                float* gz, float* value, float* loss, float* loss2, float* grad, int n
+#if SPARED
+                                , const float* spared
+#endif
+                                ) {
     float *d = room + PARAMS, *few = d + BUCKETS * TAUGHT;
     const int T = blockDim.x, tid = threadIdx.x, lane = tid & 31;
     for (int i = tid; i < ROOM; i += T) room[i] = i < PARAMS ? par[i] : 0.f;
@@ -153,7 +161,11 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         const float side = e > 0.f ? 1.f - FLOOR : FLOOR;
         const float far = HELD > 0.f ? fminf(ae, HELD) : ae, pull = POWER == 3.f ? 3.f * far * far : POWER * powf(far, POWER - 1.f);
         loss[p] = (FLOOR > 0.f ? side * (ae < NEAR ? ae * ae / (2.f * NEAR) : ae - NEAR / 2.f) : (POWER == 3.f ? far * far * far : powf(far, POWER)) + pull * (ae - far)) * w;
+#if SPARED
+        float dy = ((e > 0.f ? pull : -pull) - spared[p]) * up * w;
+#else
         float dy = (FLOOR > 0.f ? side * fminf(fmaxf(e / NEAR, -1.f), 1.f) : e > 0.f ? pull : -pull) * up * w;
+#endif
         // the draw head: a logit from the lanes and from the size of the value, which it does not teach
         float size = fabsf(cp) * (1.f / 400.f), l = zo[8] + zt[8] + single[BUCKETS * S_DB] + single[BUCKETS * S_DP] * size, drawn = ((flags >> 4) & 3) == 1 ? 1.f : 0.f;
         float q = logistic(l), dl = (q - drawn) * kn[p];

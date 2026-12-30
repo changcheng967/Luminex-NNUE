@@ -26,13 +26,15 @@ class Tail:
     """W2 [8, 8, 2048], b2, W3 [8, 32, 8], b3, Wo [8, 32], bo, the draw head (draw [8, 2048], draw_b, draw_p [8]) and the first layer's bias [1024], all fp32.
     engine: the kernel computes with whole() of the weights as the engine does, and then the zs that run() gets must be sums with whole(W2)'s numbers too. The optimizer moves the
     fp32 weights all the same, with the gradient of what the whole numbers stand for. plain: PLAIN in board.h, whose activations have 128 steps. read: how many steps those that the second layer reads have elsewhere. decided: (centipawns, share), see DECIDED in tail.h, and so is level, see LEVEL there. inputs: how many numbers the second layer reads. floor
-    and uneven: see FLOOR and UNEVEN there. held and power: see HELD and POWER there."""
+    and uneven: see FLOOR and UNEVEN there. held, power and spared: see HELD, POWER and SPARED there."""
 
     NAMES = ("W2", "W3", "Wo", "b2", "b3", "bo", "draw", "draw_b", "draw_p", "bias")
 
-    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0, uneven=0, level=None, plain=False, held=0, power=3, read=None):
-        self.dev, self.engine, self.read = dev, engine, read or (128.0 if plain else 127.0)
+    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0, uneven=0, level=None, plain=False, held=0, power=3, read=None, spared=False):
+        self.dev, self.engine, self.read, self.spared = dev, engine, read or (128.0 if plain else 127.0), spared
         defines = dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS, STEPS=f"{self.read}f")
+        if spared:
+            defines["SPARED"] = 1
         if decided:
             defines.update(DECIDED=decided[0], LESS=f"{decided[1]}f")
         if level:
@@ -68,13 +70,14 @@ class Tail:
         single = torch.cat((self.bo.view(B, 1), self.b2, self.draw_b.view(B, 1), self.draw_p.view(B, 1), *single), 1)
         return torch.cat((units.view(-1), single.t().reshape(-1)))
 
-    def run(self, rec, view_slot, zs, wn, kn, clip=1500.0):
-        """rec int64 [n, 4], wn and kn fp32 [n]. Gives dL/dz [n, 9], the values in centipawns, both parts of the loss a position and the gradients by name."""
+    def run(self, rec, view_slot, zs, wn, kn, clip=1500.0, spared=None):
+        """rec int64 [n, 4], wn, kn and spared fp32 [n], see SPARED in tail.h, none of it without. Gives dL/dz [n, 9], the values in centipawns, both parts of the loss a position and the gradients by name."""
         n = rec.shape[0]
         gz = torch.empty((n, 9), dtype=torch.float32, device=self.dev)
         value, loss, loss2 = (torch.empty(n, dtype=torch.float32, device=self.dev) for _ in range(3))
         d = torch.zeros(B * (TAUGHT + FEW), dtype=torch.float32, device=self.dev)
-        self.k(rec, view_slot, zs, self.pack(), wn, kn, float(clip), gz, value, loss, loss2, d, n, grid=min(BLOCKS, math.ceil(n / THREADS)), block=THREADS)
+        more = (torch.zeros_like(value) if spared is None else spared.contiguous(),) if self.spared else ()
+        self.k(rec, view_slot, zs, self.pack(), wn, kn, float(clip), gz, value, loss, loss2, d, n, *more, grid=min(BLOCKS, math.ceil(n / THREADS)), block=THREADS)
         units, single = d[:B * TAUGHT].view(B, L2 + 2, L3), d[B * TAUGHT:].view(FEW, B).t()
         g = dict(W3=units[:, :L2].transpose(1, 2), b3=units[:, L2], Wo=units[:, L2 + 1], bo=single[:, 0], b2=single[:, 1:1 + L2], draw_b=single[:, 1 + L2], draw_p=single[:, 2 + L2])
         return gz, value, loss, loss2, {k: v.contiguous() for k, v in g.items()}

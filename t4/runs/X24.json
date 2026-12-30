@@ -1,0 +1,16 @@
+{
+  "like": "V33",
+  "name": "X24",
+  "what": "The first 50,000 steps of V33's cooling, which the last bar ends, with our finished network Q4 as a teacher beside Leela: the slope that a position's loss has at its value is taken off, so the loss and what each kind of position counts in it stay as they are, see teach.py. V33's own gates and X22's, whose labels were mixed, are what it is held against",
+  "teacher": [
+    "Q4",
+    1.0,
+    "slopes"
+  ],
+  "bars": [
+    [
+      50000,
+      0
+    ]
+  ]
+}
