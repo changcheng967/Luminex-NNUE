@@ -48,6 +48,7 @@ SHA256 = "f1a2ec1d80676988938382e289589e70d247cff8c63b046e90ce33b4b5f73cec"
 L1, L2, L3, BUCKETS = 1024, 8, 32, 8
 LANES = 256                                        # the lanes that the relation table feeds
 BOARD_ROWS = 96 * 768
+ONE = [0, [*range(32)] * 3]                        # the regions of a network with one board table for all numbers of men, see REGIONS in rows.h. Its file has that table alone
 ATTACK_ROWS, COARSE_SHAPES, PASSED_ROWS = 55960, 1296, 10368
 LAYERS = (("W2", "b2", L2, 2 * L1), ("W3", "b3", L3, L2), ("Wo", "bo", 1, L3))   # weights, bias, outputs, inputs
 STEPS = {("rel", torch.int16): 2.0 ** -4, ("board", torch.int32): 2.0 ** -16, ("rel", torch.int32): 2.0 ** -20}   # one step of the trainer's forms of a table in the file's steps
@@ -82,8 +83,8 @@ def fetch(folder, url=URL, sha256=SHA256, tries=5):
     raise ValueError(f"{url} did not come whole in {tries} tries")
 
 
-def header(rows, layout=2, bytes=None):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
-    return (b"LNY8" if bytes else b"LNT8", L1, L2, L3, BOARD_ROWS, BUCKETS, LANES, rows, *(bytes or (11, 4, 0)), layout)
+def header(rows, layout=2, bytes=None, board=BOARD_ROWS):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
+    return (b"LNY8" if bytes else b"LNT8", L1, L2, L3, board, BUCKETS, LANES, rows, *(bytes or (11, 4, 0)), layout)
 
 
 def read(path):
@@ -105,15 +106,18 @@ def read(path):
             return torch.from_numpy(a.reshape(shape))
 
         head = numbers("<4s11i")
-        rows = head[7]
+        board, rows = head[4], head[7]
         net.bytes = head[8:11] if head[0] == b"LNY8" else None
-        if head[:11] not in (header(rows)[:11], header(rows, 2, net.bytes)[:11]) or head[11] not in (2, 3, 4):
+        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or head[:11] != header(rows, 2, net.bytes, board)[:11] or head[11] not in (2, 3, 4):
             raise ValueError(f"{path} is no network of this shape: {head}")
         net.counts = head[11] == 4   # layout 4 is layout 3 for a network that has rows for the men that are gone
-        if head[11] > 2:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
+        if board < BOARD_ROWS:
+            net.regions = copy.deepcopy(ONE)
+        elif head[11] > 2:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
             fact, classes = numbers("<2i")
             net.regions = [fact, list(numbers(f"<{96 * classes}B"))]
-        net.board, net.bias, net.rel = block(np.int8 if net.bytes else np.int16, BOARD_ROWS, L1), block(np.int32, L1), block(np.int8, rows, LANES)
+        net.board, net.bias, net.rel = block(np.int8 if net.bytes else np.int16, board, L1), block(np.int32, L1), block(np.int8, rows, LANES)
+        net.board = torch.cat((net.board, net.board.new_zeros(BOARD_ROWS - board, L1)))
         if net.bytes:
             net.board, net.bias, net.rel = (t.float() / net.bytes[0] for t in (net.board, net.bias, net.rel))
         if numbers("<i") != (3,):
@@ -352,11 +356,13 @@ def pieces(net, clipped=None):
     clipped, rows = {} if clipped is None else clipped, table_rows(net)
     counts = getattr(net, "counts", False)
     regions = getattr(net, "regions", None) or ([0, list(range(96))] if counts else None)
-    yield "header", struct.pack("<4s11i", *header(rows, 4 if counts else 3 if regions else 2, getattr(net, "bytes", None))) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
+    board, regions = (BOARD_ROWS // 3, None) if regions == ONE else (BOARD_ROWS, regions)
+    yield "header", struct.pack("<4s11i", *header(rows, 4 if counts else 3 if regions else 2, getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
     for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
         if tuple(getattr(net, name).shape) != shape:
             raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")
         q, clipped[name] = in_file(net, name)
+        q = q[:board] if name == "board" else q
         yield name, count(q.numel()) + q.numpy().tobytes()
     yield "families", count(3)
     for tag, keys, rest in ((b"PAWN", net.pawn, COARSE_SHAPES), (b"BALN", net.baln, 1), (b"PASS", net.pawn[:0], PASSED_ROWS)):
