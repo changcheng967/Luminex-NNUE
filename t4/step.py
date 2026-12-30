@@ -26,7 +26,6 @@ from board import BLOCKS, LANES, OUTS, ROWS, TILES, Board, Order, levels
 from cuda import Module, Timer
 from lists import Lists
 from net import rounded
-from pairs import ROWS as NREL
 from pairs import USES, Pairs
 from rows import FAMILIES, SOURCE, Rows
 from smalls import Small
@@ -49,10 +48,10 @@ def fine(t, step):
     return torch.round(t * 2.0 ** 27).int() if t.is_floating_point() else t if t.dtype == torch.int32 else t.int() * step
 
 
-def both_tables(hi, lo, rhi, rlo):
-    """The board table [73728, 1024] and the relation table [121724, 256] as int32 in steps of 1 / 2^27 out of the 16-bit parts that the kernels work on"""
+def both_tables(hi, lo, rhi, rlo, rows):
+    """The board table [73728, 1024] and the relation table [rows, 256] as int32 in steps of 1 / 2^27 out of the 16-bit parts that the kernels work on"""
     w = Board.unpack(hi, lo).view(BLOCKS, TILES, ROWS, 32).transpose(1, 2).reshape(BLOCKS * ROWS, LANES)
-    return w, Board.unpack(rhi[:NREL], rlo[:NREL])
+    return w, Board.unpack(rhi[:rows], rlo[:rows])
 
 
 class Step:
@@ -72,7 +71,7 @@ class Step:
         if nest:
             self.quick.W2 = self.tail.W2   # for the scales of its whole numbers
         S = self.board.slots
-        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer, bytes=bytes["one"] if bytes else 0)
+        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer, bytes=bytes["one"] if bytes else 0, rows=rows.many)
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
         self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind, self.open = 0, True, False, None
@@ -107,9 +106,9 @@ class Step:
         self.quick_new = bool(self.quick) and not known   # the first forward pass finds where it begins
 
     def tables(self):
-        """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [121724, 256]"""
+        """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [rows.many, 256]"""
         self.settle()
-        return both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo))
+        return both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo), self.rows.many)
 
     def in_steps(self):
         """With bytes: what a network's file says of them, see net.py. None without"""
@@ -193,7 +192,7 @@ class Step:
             self.board.choose(many, torch.bincount(block, minlength=BLOCKS))
         e, c, j = L.uses[at].int() & 0xFFFF, L.counts[at].view(-1, 1), torch.arange(USES, device=self.dev)
         place = torch.where(j < (c & 255), e >> 6, torch.where(j < (c >> 16 & 255), e, torch.where(j < (c >> 24 & 255), e + 65536, 0)))
-        many = torch.bincount(place.view(-1), minlength=NREL + 1)[self.relation.place.long()]
+        many = torch.bincount(place.view(-1), minlength=self.rows.many + 1)[self.relation.place.long()]
         self.relation.arrange(many)
         L.arrange(self.relation.place)
         return many

@@ -1,0 +1,8 @@
+{
+  "like": "Z19",
+  "name": "Z33",
+  "what": "Z19 without the rows for pairs of pawns in contact, and nothing in their place. What Z32 is held against",
+  "without": [
+    "pairs"
+  ]
+}

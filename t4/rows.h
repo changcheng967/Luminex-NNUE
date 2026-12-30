@@ -4,7 +4,7 @@
 // a to d, so that a view's own king is always on files e to h. Every row is named by squares of the view and by own and other side.
 // The board table has 96 blocks of 768 rows: a view uses one row for each man on the board (view_key gives the block, view_planes the rest).
 // The relation table has 121,724 rows: attacks between men and pairs of pawns (attack_rows), then the pawn shapes, the balance of material and
-// the passed pawns (own_rows). A view uses 26 or 27 of them on average.
+// the passed pawns (own_rows). A view uses 26 or 27 of them on average. More pawn shapes in the vocabulary are more rows.
 //
 // Known ideas in it: men by square and king place (HalfKA of shogi, then Stockfish's HalfKAv2_hm), blocks by the number of men (Triumviratus), attacks
 // as inputs (Stockfish's threat inputs, which credit Monty, Yukari and PlentyChess), pairs of pawns (Pawnocchio, then Stockfish), one row for a
@@ -46,6 +46,9 @@ HD u64 reverse64(u64 x) {
 #define BALANCE_KEYS 16278
 #define BALANCE_MUL 0x9E3779B97F4A7C15ull
 #define BALANCE_SHIFT 48
+#endif
+#ifndef DOUBLE_FILES
+#define DOUBLE_FILES 0   // 1: the vocabulary of shapes has keys for windows of two files as well, those from 8 << 36 on
 #endif
 // The relation table's parts: 54,472 attacks and 1,488 pairs of pawns, the pawn shapes (a row for each key, then 1,296 coarse ones), the balance
 // (a row for each key, then one for every other balance), the passed pawns (the view's own ones, then the other side's)
@@ -249,6 +252,14 @@ HD u64 window18(u64 x, int w) {   // files w to w + 2 of ranks 2 to 7 as eightee
     return (x & 0x3F) | ((x >> 10) & 0xFC0) | ((x >> 20) & 0x3F000);
 }
 
+HD u64 window12(u64 x, int w) {   // files w and w + 1 of the same ranks as twelve bits
+    x = (x >> (8 + w)) & 0x0000030303030303ull;
+    x = (x | (x >> 6)) & 0x0000000F000F000Full;
+    return (x & 0xF) | ((x >> 12) & 0xF0) | ((x >> 24) & 0xF00);
+}
+
+HD u64 two_files(u64 own, u64 other, int w) { return (u64)(8 + w) << 36 | window12(own, w) << 18 | window12(other, w); }   // the key of a window of two files
+
 // What pawns do on a file: 0 none, 1 own ones alone, 2 the other side's alone, 3 a pair locked head on, 4 some still to meet, 5 all past each other
 HD int file_kind(u32 own, u32 other, u32 locked, u32 facing, int f) {
     int o = (own >> f) & 1, e = (other >> f) & 1;
@@ -280,6 +291,10 @@ HD void own_rows(const Board& r, const u64* shapes, const u64* balances, List& w
             int at = find(shapes, SHAPE_MUL, SHAPE_SHIFT, (u64)w << 36 | window18(own, w) << 18 | window18(other, w));
             if (at < 0) at = SHAPE_KEYS + w * 216 + file_kind(fo, fe, fl, ff, w) * 36 + file_kind(fo, fe, fl, ff, w + 1) * 6 + file_kind(fo, fe, fl, ff, w + 2);
             out.put(FIRST_SHAPE + at);
+        }
+        for (int w = 0; DOUBLE_FILES && w < 7; ++w) {   // seven windows of two files. A shape that is not in the vocabulary has no row
+            int at = find(shapes, SHAPE_MUL, SHAPE_SHIFT, two_files(own, other, w));
+            if (at >= 0) out.put(FIRST_SHAPE + at);
         }
 
         // the balance: the pieces, each side's pawns on either half of the board up to four and its passed pawns up to two, else the pieces with the

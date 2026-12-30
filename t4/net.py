@@ -5,6 +5,7 @@
     write(path, net)           the object as a file that the engine takes
     net = scale(net, k)        a network whose every value is k times the given one's
     net = rounded(net)         the same network with its two tables as write() would write them
+    net = with_shapes(net, k)  the same network with more pawn shapes in its vocabulary
 
 What the object holds after read(), all of it in the processor's memory:
     board   int16 [73728, 1024]      the board table by block, man (type, then own or other side) and square, in steps of 1/2048
@@ -146,6 +147,15 @@ def read(path):
 
 def table_rows(net):
     return ATTACK_ROWS + len(net.pawn) + COARSE_SHAPES + len(net.baln) + 1 + PASSED_ROWS
+
+
+def with_shapes(net, keys):
+    """The network with more keys behind those of its pawn shapes, see two_files() in rows.h. Their rows are nought, so it says what it said before"""
+    if not int(keys[0]) > int(net.pawn[-1]) or not bool((keys[1:] > keys[:-1]).all()):
+        raise ValueError("new shapes have to stand behind the old ones, in ascending order")
+    new, at = copy.copy(net), ATTACK_ROWS + len(net.pawn)
+    new.pawn, new.rel = torch.cat((net.pawn, keys)), torch.cat((net.rel[:at], net.rel.new_zeros(len(keys), LANES), net.rel[at:]))
+    return new
 
 
 def tail8(net):

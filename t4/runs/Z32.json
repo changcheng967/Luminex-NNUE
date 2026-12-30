@@ -1,0 +1,9 @@
+{
+  "like": "Z19",
+  "name": "Z32",
+  "what": "Z19 without the rows for pairs of pawns in contact, an idea of Pawnocchio's, and with the exact pawns on two neighbouring files in their place, ours: seven windows a view, a row for each of the 9,344 most frequent shapes. Each pair lies in one of these windows, so they can say all that the pairs say, and what three pawns and more say together",
+  "without": [
+    "pairs"
+  ],
+  "shapes": "pawns-two-files"
+}

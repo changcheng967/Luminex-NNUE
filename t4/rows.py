@@ -21,6 +21,7 @@ SOURCE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rows.h")
 CAP = 96   # places for a view's relation rows, 67 are the most seen so far
 ATTACKS, PAIRS, COARSE_SHAPES, PASSED_ONE_SIDE = 54472, 1488, 1296, 5184
 FIRST_SHAPE = ATTACKS + PAIRS
+TWO_FILES = 8 << 36   # the vocabulary's keys from here on are windows of two files, see two_files() in rows.h
 FAMILIES = {"attacks": (0, ATTACKS), "pairs": (ATTACKS, FIRST_SHAPE)}   # rows of the relation table by what they tell
 
 PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = range(6)
@@ -117,7 +118,8 @@ class Rows:
         """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h"""
         shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
         balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
-        self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift,
+        self.many = FIRST_SHAPE + len(pawn) + COARSE_SHAPES + len(baln) + 1 + 2 * PASSED_ONE_SIDE   # rows of the relation table
+        self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift, DOUBLE_FILES=int(int(pawn[-1]) >= TWO_FILES),
                             BALANCE_KEYS=len(baln), BALANCE_MUL=f"{balance_mul:#x}ull", BALANCE_SHIFT=balance_shift)
         if regions:
             fact, table = regions
@@ -192,6 +194,11 @@ def plain_relations(record, shapes, balances, attacks):
                     place = 6 * place + kind
                 place += len(shapes)
             rows.append(FIRST_SHAPE + place)
+        for w in range(7):
+            own, other = (sum(1 << (2 * (r - 1) + f - w) for f in (w, w + 1) for r in pawns[s][f]) for s in (0, 1))
+            place = shapes.get(TWO_FILES + (w << 36) | own << 18 | other)
+            if place is not None:
+                rows.append(FIRST_SHAPE + place)
         # the balance
         many = lambda s, t, top: min(top, sum(m == (s, t) for m in here.values()))   # noqa: E731
         pieces = sum((many(s, KNIGHT, 2) + 4 * many(s, BISHOP, 2) + 16 * many(s, ROOK, 2) + 64 * many(s, QUEEN, 1)) << (7 * s) for s in (0, 1))

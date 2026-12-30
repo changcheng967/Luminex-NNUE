@@ -1,7 +1,7 @@
 """The lists that the kernels of both tables read, straight from a batch of records: lists.h's kernel and the tables it looks things up in.
 
     L = Lists(rows, slots)          rows.Rows of the network, the board's number of places for views
-    L.arrange(place, mid)           int32 [NREL] and a number, place and mid of pairs.Pairs: where each relation row lies in the table. Again after every new order
+    L.arrange(place, mid)           int32 [rows.many] and a number, place and mid of pairs.Pairs: where each relation row lies in the table. Again after every new order
     L.none = rows                   int64: rows that no view has from the next arrange() on
     L(rec, view_slot)               fills L.lists int16 [slots, 32], L.uses int16 [slots, 96] and L.counts int32 [slots], see lists.h. Nothing waits for the card"""
 import os
@@ -11,7 +11,6 @@ import torch
 
 from cuda import Module
 from pairs import HOT, MID, USES
-from pairs import ROWS as NREL
 from rows import BISHOP, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PASSED_ONE_SIDE, PAWN, QUEEN, ROOK, STEPS, seen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,19 +43,18 @@ def small_tables():
 
 
 def row_numbers(attacks, shapes, balances):
-    """int64: the relation row that each place of codes stands for, NREL for none. attacks: rows.attack_table(), shapes and balances: how many keys the vocabularies have"""
+    """int64: the relation row that each place of codes stands for, the number of all rows for none. attacks: rows.attack_table(), shapes and balances: how many keys the vocabularies have"""
     t = attacks.transpose(1, 0, 2, 4, 3, 5).reshape(768, 768)   # by the rows of the board table: type, side, square
     if ((t >= 0) & (t.T >= 0) & (t != t.T)).any():
         raise ValueError("two men have a row for each telling of their attack")
     t = np.where(t >= 0, t, t.T)
-    out = np.full(LAST_BALANCE + 1, NREL, np.int64)
-    out[:FIRST_PASSED].reshape(768, 1024)[:, :768] = np.where(t >= 0, t, NREL)
     first_balance = FIRST_SHAPE + shapes + COARSE_SHAPES
+    none = first_balance + balances + 1 + 2 * PASSED_ONE_SIDE
+    out = np.full(LAST_BALANCE + 1, none, np.int64)
+    out[:FIRST_PASSED].reshape(768, 1024)[:, :768] = np.where(t >= 0, t, none)
     out[FIRST_PASSED:FIRST_COARSE] = first_balance + balances + 1 + np.arange(2 * PASSED_ONE_SIDE)
     out[FIRST_COARSE:LAST_BALANCE] = FIRST_SHAPE + shapes + np.arange(COARSE_SHAPES)
     out[LAST_BALANCE] = first_balance + balances
-    if out[FIRST_COARSE - 1] != NREL - 1:
-        raise ValueError(f"the relation table has {out[FIRST_COARSE - 1] + 1} rows instead of {NREL}")
     return out
 
 
@@ -119,21 +117,23 @@ class Lists:
         row = np.concatenate((FIRST_SHAPE + shapes[1], FIRST_SHAPE + len(shapes[0]) + COARSE_SHAPES + balances[1]))
         constants, moves, at = book_of(lo, hi)
         size = 1 << constants["BOOK_BITS"]
-        book, self.book_row = np.zeros((size, 2), np.uint32), torch.full((size,), NREL, dtype=torch.int64, device=dev)
-        book[:, 1] = 0x80   # no key's upper bits
+        book, self.book_row = np.zeros((size, 2), np.uint32), torch.full((size,), rows.many, dtype=torch.int64, device=dev)
+        book[:, 1] = 0xFF   # no key's upper bits
         book[at] = np.stack((lo, hi), 1)
         self.book, self.book_row[to(at)] = to(book.view(np.int32)), to(row)
         self.book_hi = self.book[:, 1].clone()
         self.moves, self.small = to(moves.view(np.int16)), to(small_tables().view(np.int32))
         self.row = to(row_numbers(rows.attack_table, len(shapes[0]), len(balances[0])))
-        self.defines = dict(constants, WARPS=16, SHARE=256, JOINED=int(joined))   # warps in a block, positions a block takes
+        if rows.many > 131071:
+            raise ValueError(f"a list can name 131,071 rows, and there are {rows.many:,}")
+        self.defines = dict(constants, WARPS=16, SHARE=256, JOINED=int(joined), DOUBLE_FILES=rows.defines["DOUBLE_FILES"])   # warps in a block, positions a block takes
         with open(os.path.join(HERE, "lists.h"), encoding="utf-8") as f:
             self.mod = Module(f.read(), self.defines, "lists.h")
         self.k = self.mod.kernel("make_lists", carveout="shared")
         zero = lambda t, *s: torch.zeros(s, dtype=t, device=dev)   # noqa: E731
         self.lists, self.uses, self.counts = zero(torch.int16, slots, 32), zero(torch.int16, slots, USES), zero(torch.int32, slots)
         self.none = zero(torch.int64, 0)
-        self.arrange(torch.arange(1, NREL + 1, dtype=torch.int32, device=dev))
+        self.arrange(torch.arange(1, rows.many + 1, dtype=torch.int32, device=dev))
 
     def arrange(self, place, mid=MID):
         p = torch.cat((place.int(), place.new_zeros(1).int()))   # the last one for no row

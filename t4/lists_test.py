@@ -1,5 +1,5 @@
 """lists.h against rows.h, which was compared with plain Python before, on all positions of the two held-out sets and on made up boards. Then its time, stage by stage.
-    python t4/lists_test.py FOLDER        the folder with the two held-out sets"""
+    python t4/lists_test.py FOLDER [two]        the folder with the two held-out sets. two: the vocabulary has shapes of pawns on two files as well, whose rows are held against plain Python first"""
 import collections
 import os
 import subprocess
@@ -15,8 +15,7 @@ from board import Order, slots_for   # noqa: E402
 from cuda import Module, Timer   # noqa: E402
 from lists import HERE, Lists, vocabulary   # noqa: E402
 from pairs import HOT, MID, USES   # noqa: E402
-from pairs import ROWS as NREL   # noqa: E402
-from rows import ATTACKS, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PAWN, Rows   # noqa: E402
+from rows import ATTACKS, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PAWN, TWO_FILES, Rows, plain_relations   # noqa: E402
 
 N, dev, bad = 131072, "cuda", []
 
@@ -58,15 +57,22 @@ def order(rec, key):
     return Order((key * 4 + ((rec[:, 27].int() - 1) & 3).repeat(2)).to(torch.int16), S)
 
 
-net = files.read(files.fetch("/tmp/net"))
+net, sets, two = files.read(files.fetch("/tmp/net")), heldout.load(sys.argv[1]), sys.argv[2:] == ["two"]
+if two:
+    from shapes import Shapes, keys
+    shapes = Shapes()
+    shapes.add(sets["TREE"])
+    net = files.with_shapes(net, keys(shapes.best(9344)).cpu())
 rows = Rows(net.pawn, net.baln)
+NREL = rows.many
 S = slots_for(N)
 L = Lists(rows, S)
 print(L.k, f"| compiled in {L.mod.seconds:.1f} s", flush=True)
 exact = int((vocabulary(rows.balances)[0] < 1 << 40).sum())
-first = [0, ATTACKS, FIRST_SHAPE, FIRST_SHAPE + len(net.pawn), FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES]
+threes = int((net.pawn < TWO_FILES).sum())
+first = [0, ATTACKS, FIRST_SHAPE, *([FIRST_SHAPE + threes] if two else []), FIRST_SHAPE + len(net.pawn), FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES]
 first += [first[-1] + exact, first[-1] + len(net.baln), first[-1] + len(net.baln) + 1]
-FAMILIES = ("attacks", "pairs of pawns", "shapes", "coarse shapes", "balances", "coarse balances", "the last balance", "passed pawns")
+FAMILIES = ("attacks", "pairs of pawns", "shapes", *(["shapes on two files"] if two else []), "coarse shapes", "balances", "coarse balances", "the last balance", "passed pawns")
 first_t, seen = torch.tensor(first, device=dev), torch.zeros(len(FAMILIES), dtype=torch.int64, device=dev)
 
 
@@ -118,7 +124,14 @@ def compare(rec, place):
     return int(off_board.sum()), int(off_rel.sum())
 
 
-sets = heldout.load(sys.argv[1])
+if two:
+    some, wrong = torch.cat((sets["TREE"][:400], sets["DISJOINT"][:400])), 0
+    _, rel, cnt, _ = (t.cpu().numpy() for t in rows(some))
+    words = [{k: i for i, k in enumerate(v.tolist())} for v in (net.pawn, net.baln)]
+    for i, record in enumerate(some.cpu().numpy()):
+        wrong += sum(want != sorted(rel[v, :cnt[v]].tolist()) for v, want in zip((i, len(some) + i), plain_relations(record, *words, rows.attack_table)))
+    told = (rel >= first[3]) & (rel < first[4]) & (torch.arange(rel.shape[1]).numpy() < cnt[:, None])
+    check("the rows by their definitions", wrong == 0 and told.sum() > 5 * len(rel), f"{wrong} of {len(rel):,} views differ, {told.sum() / len(rel):.2f} of 7 windows of two files have a row")
 _, rel, cnt, _ = rows(sets["DISJOINT"][:N])
 on = torch.arange(rel.shape[1], device=dev) < cnt.view(-1, 1)
 place = by_use(torch.bincount(rel[on], minlength=NREL))
@@ -185,7 +198,7 @@ for name, rec in batches.items():
     slot = order(rec, key).view_slot
     has = lambda a, b: float(((rel >= a) & (rel < b) & on).any(1).view(2, -1).any(0).float().mean())   # noqa: E731, B023   the share of positions with such a row
     print(f"{name}: {float(cnt.float().mean()):.1f} relation rows a view, {float((cnt > 32).float().mean()):.1%} of the views have more than 32. Positions with a coarse shape "
-          f"{has(first[3], first[4]):.1%}, with a coarse balance or the last one {has(first[5], first[7]):.1%}, with a passed pawn's row {has(first[7], NREL):.1%}")
+          f"{has(first[-5], first[-4]):.1%}, with a coarse balance or the last one {has(first[-3], first[-1]):.1%}, with a passed pawn's row {has(first[-1], NREL):.1%}")
     whole = milliseconds(L, rec, slot, 200)
     card = subprocess.run(["nvidia-smi", "--query-gpu=clocks.sm,power.draw,clocks_throttle_reasons.active", "--format=csv,noheader,nounits"], capture_output=True, text=True)
     print(f"TIME {name}, all of it: {whole:.3f} ms | clock, watts, limits: {card.stdout.strip()}", flush=True)

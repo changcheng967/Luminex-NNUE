@@ -5,7 +5,8 @@
 // Attacks. A row tells of two men one of which attacks the other, and there is never more than one row for such a pair in a view. So each man looks for the nearest
 // man below himself on his file, both diagonals and to the left on his rank, each knight looks at his eight jumps, and every pair found that way is told once. codes
 // holds what such a pair stands for, by the two men's rows of the board table, whichever of them comes first.
-// Pawn shapes and the balance. Eight lanes a view work out one key each, and all keys are looked up at once in one book, where every key has a place of its own.
+// Pawn shapes and the balance. Eight lanes a view work out one key each, and all keys are looked up at once in one book, where every key has a place of its own. The other sixteen lanes do the same
+// for windows of two files where the vocabulary has them.
 typedef unsigned long long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -24,7 +25,11 @@ typedef unsigned char u8;
 #ifndef JOINED
 #define JOINED 0          // 1: the view's own king has a row in the list as everybody has, since his region has several squares, see REGIONS in rows.h
 #endif
-#define PAIRS 80          // pairs of men that are told, about 60 are the most seen. With the seven other rows and nine zeros they fill a list of 96
+#ifndef DOUBLE_FILES
+#define DOUBLE_FILES 0    // 1: the book has windows of two files, see rows.h
+#endif
+#define FROM_BOOK (DOUBLE_FILES ? 14 : 7)   // a view's rows that come out of the book
+#define PAIRS (87 - FROM_BOOK)              // pairs of men that are told, about 60 are the most seen. With the rows from the book and nine zeros they fill a list of 96
 
 // The bits of a man's word: his row of the board table in White's view (0 to 9) and in Black's (16 to 25), his square (26 to 31) and what he does
 #define FAR_LINE (1u << 10)    // attacks along files and ranks
@@ -110,6 +115,13 @@ DEV u32 three_files(u32 lo, u32 hi, int shift) {   // the pawns of three neighbo
     x = (x | (x >> 10)) & 0xFFFu;
     y = (y | (y >> 5)) & 0x3Fu;
     return x | (y << 12);
+}
+
+DEV u32 two_files(u32 lo, u32 hi, int shift, bool turned) {   // the pawns of two neighbouring files as twelve bits, turned: the files change places
+    u32 x = (u32)((((u64)hi << 32) | lo) >> shift) & 0x03030303u, y = (hi >> shift) & 0x0303u;
+    x = (x | (x >> 6)) & 0x000F000Fu;
+    x = ((x | (x >> 12)) & 0xFFu) | (((y | (y >> 6)) & 0xFu) << 8);
+    return turned ? ((x & 0x555u) << 1) | ((x >> 1) & 0x555u) : x;
 }
 
 DEV u32 mirrored(u32 x) { return ((x & 0x9249u) << 2) | ((x >> 2) & 0x9249u) | (x & 0x12492u); }   // the first and third of those files change places
@@ -256,15 +268,22 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             if (item == 6) { key_lo = exact; key_hi = 0x60u | rest; }
             if (item == 7) { key_lo = coarse; key_hi = 0x70u | rest; }
         }
+        const bool two = DOUBLE_FILES && (lane & 16) && item < 7;   // lanes 16 to 22 have the windows of two files of White's view, 24 to 30 those of Black's
+        if (two) {
+            const int at = 8 + (m ? 6 - item : item);
+            key_lo = (two_files(__byte_perm(v ? bh : wl, 0u, order), __byte_perm(v ? bl : wh, 0u, order), at, m) << 18) | two_files(__byte_perm(v ? wh : bl, 0u, order), __byte_perm(v ? wl : bh, 0u, order), at, m);
+            key_hi = 0x80u | ((u32)item << 4);
+        }
 
-        // ---- the book. A shape that is not in it has a coarse row by what the pawns do on each file, a balance the coarse one or the last
+        // ---- the book. A shape of three files that is not in it has a coarse row by what the pawns do on each file, a balance the coarse one or the last
         const u32 h = key_lo * BOOK_A + key_hi * BOOK_B;
         const uint2 e = book[((h * BOOK_C >> (32 - BOOK_BITS)) + moves[h >> (32 - MOVE_BITS)]) & ((1u << BOOK_BITS) - 1u)];
         u32 found = e.x == key_lo && (e.y & 255u) == key_hi ? e.y >> 8 : 0u;
-        if (those(!found && item < 7)) {
+        const bool must = item < 7 && !two;
+        if (those(!found && must)) {
             const u32 second = of_partner(found, 1);
             const u32 file = file_kind(a, b, 0) * 36 + file_kind(a, b, 1) * 6 + file_kind(a, b, 2);
-            if (!found && item < 7) found = item == 6 && second ? second : codes[item == 6 ? LAST_BALANCE : FIRST_COARSE + item * 216 + file];
+            if (!found && must) found = item == 6 && second ? second : codes[item == 6 ? LAST_BALANCE : FIRST_COARSE + item * 216 + file];
         }
 
         // ---- passed pawns from their fifth rank on: two of them at a time, eight lanes for each of the squares before it and at the end of its file
@@ -301,19 +320,19 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
         together();
 
         // ---- the relation table's rows. Four sums run over the lanes at once, a byte each, and give every row its place in its part
-        const int rounds = (int)(np + 38) >> 5;   // of 32 rows, the first one with the seven rows from the book
+        const int rounds = (int)(np + FROM_BOOK + 31) >> 5;   // of 32 rows, the first one with the rows from the book
         u32 entry[2][3] = {{0, 0, 0}, {0, 0, 0}}, sum[2][3], all[2] = {0, 0};
-        const u32 of_black = of_partner(found, 8);
+        const u32 of_black = of_partner(found, 8), two_white = DOUBLE_FILES ? of_lane(found, (lane + 9) & 31) : 0u, two_black = DOUBLE_FILES ? of_lane(found, (lane + 17) & 31) : 0u;
 #pragma unroll
         for (int k = 0; k < 3; ++k) {
             if (k >= rounds) break;
-            const u32 x = (u32)(k * 32 + lane - 7);
+            const u32 x = (u32)(k * 32 + lane - FROM_BOOK);
             if (x < np) {
                 const uint2 p = W.pair[x];
                 entry[0][k] = codes[((p.x << 10) & 0xFFC00u) | (p.y & 1023u)];
                 entry[1][k] = codes[((p.x >> 6) & 0xFFC00u) | ((p.y >> 16) & 1023u)];
             }
-            if (k == 0 && lane < 7) { entry[0][0] = found; entry[1][0] = of_black; }
+            if (k == 0 && lane < FROM_BOOK) { entry[0][0] = lane < 7 ? found : two_white; entry[1][0] = lane < 7 ? of_black : two_black; }
 #pragma unroll
             for (int w = 0; w < 2; ++w) {
                 const u32 t = up_to_here((entry[w][k] >> COUNTED) << (entry[w][k] >> 16 & 31u));

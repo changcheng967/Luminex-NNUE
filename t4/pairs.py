@@ -1,6 +1,6 @@
 """The relation table on the card in the order of use: pairs.h's kernels, the arrays they work on, and the way between that order and the rows' own numbers.
 
-    p = Pairs(slots)                      slots: the board's number of places for views
+    p = Pairs(slots, rows=ROWS)           slots: the board's number of places for views, rows: the table's rows, ROWS unless the vocabularies say otherwise
     p.load(w)                             weights int32 [ROWS, 256] in 1 / 2^27 by row, moments at zero
     p.arrange(many)                       a new order by how often each row was used, int [ROWS]. Any order gives the same results, only the time depends on it
     p.place                               int32 [ROWS]: a row's place, 1 for the most used one. What lists the views' rows needs it
@@ -15,52 +15,52 @@ import torch
 from cuda import Module, Timer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROWS, TILES, HOT, MID, USES, SMS = 121724, 8, 1016, 32768, 96, 40
+ROWS, TILES, HOT, MID, USES, SMS = 121724, 8, 1016, 32768, 96, 40   # ROWS as V8 has them, a larger vocabulary has more
 RARE = 1 << 21   # places for the uses of rows from MID on, four times what a batch of 131,072 has
 PARTS = ("hi", "lo", "mo", "ve", "mx")
 
 
 class Pairs:
-    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID, bytes=0):
-        self.slots, self.dev, self.sw, self.aw, self.mid, self.bytes = slots, dev, sw, aw, mid, bytes
+    def __init__(self, slots, timer=None, dev="cuda", sw=32, aw=32, mid=MID, bytes=0, rows=ROWS):
+        self.slots, self.dev, self.sw, self.aw, self.mid, self.bytes, self.rows = slots, dev, sw, aw, mid, bytes, rows
         if timer is None:
             timer = Timer()
             timer.on = False
         self.timer = timer
-        self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=ROWS, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw, BYTES=int(bytes)), "pairs.h")
+        self.mod = Module(open(os.path.join(HERE, "pairs.h"), encoding="utf-8").read(), dict(SLOTS=slots, NREL=self.rows, HOT=HOT, MID=mid, SMS=SMS, SW=sw, AW=aw, BYTES=int(bytes)), "pairs.h")
         self.k_sums, self.k_add, self.k_step = self.mod.kernel("sums", HOT * 32, "cache"), self.mod.kernel("add_uses", HOT * 64, "shared"), self.mod.kernel("step_rows", carveout="cache")
         self.k_rare = self.mod.kernel("rare_uses", carveout="cache")
         zero = lambda *s: torch.zeros(s, dtype=torch.int32, device=dev)   # noqa: E731
-        self.hi, self.lo, self.mo, self.ve, self.mx = (zero(TILES, ROWS + 1, 16) for _ in range(5))
-        self.eight = zero(TILES, ROWS + 1, 8)
+        self.hi, self.lo, self.mo, self.ve, self.mx = (zero(TILES, self.rows + 1, 16) for _ in range(5))
+        self.eight = zero(TILES, self.rows + 1, 8)
         self.far = zero(TILES, mid, 16)
-        self.users, self.start, self.ent = zero(ROWS + 2 - mid), zero(ROWS + 2 - mid), zero(RARE)
+        self.users, self.start, self.ent = zero(self.rows + 2 - mid), zero(self.rows + 2 - mid), zero(RARE)
         self.near = zero(TILES, HOT, 32)
-        self.place = torch.arange(1, ROWS + 1, dtype=torch.int32, device=dev)
+        self.place = torch.arange(1, self.rows + 1, dtype=torch.int32, device=dev)
 
     # ---- the order
     def arrange(self, many):
-        rank = torch.argsort(many[:ROWS], descending=True, stable=True)
+        rank = torch.argsort(many[:self.rows], descending=True, stable=True)
         old = torch.cat((rank.new_zeros(1), self.place[rank].long()))   # where the row of each new place lies now
         for k in (*PARTS, "eight"):
             getattr(self, k).copy_(getattr(self, k)[:, old])
         self.place = torch.empty_like(self.place)
-        self.place[rank] = torch.arange(1, ROWS + 1, dtype=torch.int32, device=self.dev)
+        self.place[rank] = torch.arange(1, self.rows + 1, dtype=torch.int32, device=self.dev)
 
     def by_row(self, part):
-        """A part of the table by the rows' own numbers, words [ROWS, 128]"""
-        return part[:, self.place.long()].transpose(0, 1).reshape(ROWS, 128)
+        """A part of the table by the rows' own numbers, words [rows, 128]"""
+        return part[:, self.place.long()].transpose(0, 1).reshape(self.rows, 128)
 
     def by_place(self, words):
-        out = torch.zeros((TILES, ROWS + 1, words.shape[1] // TILES), dtype=torch.int32, device=self.dev)
-        out[:, self.place.long()] = words.to(self.dev).view(ROWS, TILES, -1).transpose(0, 1)
+        out = torch.zeros((TILES, self.rows + 1, words.shape[1] // TILES), dtype=torch.int32, device=self.dev)
+        out[:, self.place.long()] = words.to(self.dev).view(self.rows, TILES, -1).transpose(0, 1)
         return out
 
     def round(self):
         """What the forward pass reads, made from the weights"""
         w = self.weights()
-        b = (((w.long() * self.bytes + (1 << 26) >> 27).clamp(-127, 127) if self.bytes else (w + (1 << 19)) >> 20) + 128).to(torch.uint8).view(ROWS, 64, 4)[:, :, [0, 2, 1, 3]]
-        self.eight.copy_(self.by_place(b.contiguous().view(torch.int32).view(ROWS, 64)))
+        b = (((w.long() * self.bytes + (1 << 26) >> 27).clamp(-127, 127) if self.bytes else (w + (1 << 19)) >> 20) + 128).to(torch.uint8).view(self.rows, 64, 4)[:, :, [0, 2, 1, 3]]
+        self.eight.copy_(self.by_place(b.contiguous().view(torch.int32).view(self.rows, 64)))
         self.eight[:, 0] = -0x7F7F7F80   # a row of zeros is a row of bytes 128
 
     # ---- weights
@@ -78,7 +78,7 @@ class Pairs:
             t.zero_()
 
     def weights(self):
-        """int32 [ROWS, 256] in 1 / 2^27 by row"""
+        """int32 [rows, 256] in 1 / 2^27 by row"""
         hi, lo = self.by_row(self.hi), self.by_row(self.lo)
         low = lambda x: x << 16 >> 16   # noqa: E731
         a, b = low(hi), (hi - low(hi)) >> 16
@@ -90,7 +90,7 @@ class Pairs:
     def load_state(self, d):
         self.forget()
         for k in PARTS:
-            getattr(self, k).copy_(self.by_place(d[k][:ROWS]))
+            getattr(self, k).copy_(self.by_place(d[k][:self.rows]))
         self.round()
 
     # ---- a step

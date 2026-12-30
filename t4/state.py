@@ -22,6 +22,7 @@ import types
 import numpy as np
 import torch
 
+from net import table_rows
 from step import both_tables
 from tail import QUICK
 
@@ -40,7 +41,7 @@ def network(net, board, rel, tail):
 
 def held(arrays, net):
     """The network that a state's arrays make"""
-    tables = [arrays["board"], arrays["rel"]] if "board" in arrays else both_tables(*(arrays[k] for k in ("board.hi", "board.lo", "relation.hi", "relation.lo")))
+    tables = [arrays["board"], arrays["rel"]] if "board" in arrays else both_tables(*(arrays[k] for k in ("board.hi", "board.lo", "relation.hi", "relation.lo")), table_rows(net))
     out = network(net, *tables, {k[5:]: v.clone() for k, v in arrays.items() if k.startswith("tail.")})   # copies, so that the file's memory can go
     out.quick = {k[6:]: v.clone() for k, v in arrays.items() if k.startswith("quick.")}
     return out
