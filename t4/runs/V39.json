@@ -1,0 +1,22 @@
+{
+  "like": "V33",
+  "name": "V39",
+  "what": "V33's cooling from its newest state from step 500,000 on, ended in 140,000 steps with four finished networks as teachers that take turns up to the end, labels three quarters of the way from Leela's score to theirs, as V38 asks it of the network on main. The rate begins a little higher, since the teachers halve the noise, see teach.py",
+  "start": {
+    "run": "V33",
+    "from": 500000
+  },
+  "steps": 140000,
+  "lr": 0.00022,
+  "eps": 5e-08,
+  "teacher": [
+    [
+      "V4",
+      "V7",
+      "V16",
+      "V18"
+    ],
+    0.75,
+    "kept"
+  ]
+}
