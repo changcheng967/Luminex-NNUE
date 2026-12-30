@@ -1,0 +1,9 @@
+{
+  "like": "V35",
+  "name": "V37",
+  "what": "The first cooling with a teacher, V35's recipe from the last state of W13, the hot run that had none",
+  "start": {
+    "run": "W13",
+    "from": 50000
+  }
+}
