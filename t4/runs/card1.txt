@@ -1,2 +1,3 @@
 # card 1, see ci/card.sh. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
+W12
 W13

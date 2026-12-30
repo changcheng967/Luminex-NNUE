@@ -1,0 +1,14 @@
+{
+  "like": "V33",
+  "name": "V35",
+  "what": "The second cooling of V9's hot run, V33's recipe from W12's newest state from step 200,000 on, with our finished network Q4 as a teacher beside Leela, three quarters of the way, see teach.py, and with an epsilon for its smaller gradients",
+  "start": {
+    "run": "W12",
+    "from": 200000
+  },
+  "teacher": [
+    "Q4",
+    0.75
+  ],
+  "eps": 5e-08
+}
