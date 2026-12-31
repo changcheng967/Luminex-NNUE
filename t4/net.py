@@ -42,9 +42,10 @@ import torch
 
 from board import GATES, relation_lanes, shut
 
-# the network that the engine ships: pin_url and pin_sha256 in the engine's .github/scripts/ci.sh
+# V8's first network, where all runs of V8 began
 URL = "https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024w_02q_i8.nnue"
 SHA256 = "f1a2ec1d80676988938382e289589e70d247cff8c63b046e90ce33b4b5f73cec"
+MAIN = (URL.replace("02q", "05q"), "1f6a05a464265c967d8a522885c7633e4d60310f8077c14f819caca64d7a7e42")   # the one whose size a new file's values get, since the search has been tuned with it
 
 L1, L2, L3, BUCKETS = 1024, 8, 32, 8
 LANES = 256                                        # the lanes that the relation table feeds

@@ -506,8 +506,9 @@ class Job:
                  *(heldout.text(f"{tag} the file", r) for tag, r in engine.items()),
                  "the largest distance between a trainer's value and the file's, in centipawns: " + ", ".join(f"{tag} {x:.3g}" for tag, x in apart.items())]
         lines.append(self.ruled())
-        ruler, shipped = heldout.load(self.data, sets=heldout.RULER)["OWN"], files.fetch(self.work)
-        k = heldout.size(ruler, Reference(files.read(shipped)).values(ruler, "engine")) / heldout.size(ruler, E.values(ruler, "engine"))
+        rulers = [self.ours[tag] for tag in ("off", "own", "tree") if tag in self.ours] or [heldout.load(self.data, sets=heldout.RULER)["OWN"]]
+        shipped = Reference(files.read(files.fetch(self.work, *files.MAIN)))
+        k = heldout.as_large(rulers, lambda rec: E.values(rec, "engine"), lambda rec: shipped.values(rec, "engine"))
         files.write(path, files.scale(files.read(path), k))
         lines.append(f"the file for the engine: its values times {k:.5f} have the shipped network's size, sum {files.digest(path)}")
         print("\n".join(lines), flush=True)

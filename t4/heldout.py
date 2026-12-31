@@ -21,7 +21,7 @@ import torch
 
 SETS = {"DISJOINT": ("jantail.000.lcr", 336261, "5acfc7d39cbabda89caaaa28da4b89c9d15e9b80143efa1d9251ade191ebf844"),
         "TREE": ("tree.000.lcr", 585979, "ea4d7eee7154399c8c721e377dcc52462cb0ad7c1eb4b7a2422df108882117ba")}
-RULER = {"OWN": ("own20k.lcr", 20000, "d9ae321d5151b59318cd862291b8e46b49f295d173ccd606a665855cd5a61fc4")}   # ends of our engine's own searches with Leela's values, for size() alone
+RULER = {"OWN": ("own20k.lcr", 20000, "d9ae321d5151b59318cd862291b8e46b49f295d173ccd606a665855cd5a61fc4")}   # ends of our engine's own searches with Leela's values, for as_large() where ours() are missing
 OURS = {"off": ("off-held", 1931957987501, 400000), "own": ("own-held", 1060000, 296005), "tree": ("tree-held", 1060000, 418834),   # packages in the store, their version and rows, see ours()
         "still": ("still-held-luxpack", 1060000, 351608)}
 PHASES = (0.23, 0.54, 0.23)   # what a position with 26 men and more, with 13 to 25 and with fewer counts in our games, by how often a search asks for one and what an error costs there
@@ -215,6 +215,12 @@ def size(rec, p):
     m = (kind == 0) & (q.abs() < 0.6)
     q, v = q[m] - q[m].mean(), p[m].double()
     return float((q * v).sum() / (q * q).sum())
+
+
+def as_large(sets, new, old):
+    """By how much a network's values are to be multiplied to have another one's size, the mean over some sets of positions. new and old give a set's values. A set of 20,000 had called two networks alike
+    that lie 1.4 percent apart on each of the three large ones"""
+    return math.prod(size(rec, old(rec)) / size(rec, new(rec)) for rec in sets) ** (1 / len(sets))
 
 
 @torch.no_grad()
