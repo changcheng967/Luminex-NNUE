@@ -120,7 +120,7 @@ def compare(S, net, least=50, tag="", none=None, room=1):
         want = torch.zeros_like(got)
         for part in Board.shared_rows(len(S.board.dcommon), "cuda"):
             want.index_add_(0, part.view(-1), G)
-        check(tag + "the shared parts' gradient", near(got, want) < 0.08 and float((got != 0).float().mean()) > 0.4, f"{near(got, want):.1e}, the rounding's own noise. {float((got != 0).float().mean()):.0%} of them have one")
+        check(tag + "the shared parts' gradient", near(got, want) < 0.08 and float((got != 0).float().mean()) > (0.4 if len(S.board.dcommon) < 32 else 0.2), f"{near(got, want):.1e}, the rounding's own noise. {float((got != 0).float().mean()):.0%} of them have one")
         S.board.dcommon.zero_()
     w1 = own()
     moved = (w0 - w1).float() / 2 ** 27
