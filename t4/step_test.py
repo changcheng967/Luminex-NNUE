@@ -237,16 +237,17 @@ if sys.argv[2:] == ["wide"]:
     batch, usual = sample.batch(N), (90, (1.3, 125 / 90))
     del S
     plain = in_bytes(net, *usual).values(few)
-    attacks, *own = files.families(net)
-    for wide in (512, 1024, [[attacks], own]):
+    pawns = ["shapes", "balances", "passed"]
+    for wide in (512, 1024, [["attacks"], pawns], [["own attacks"], ["their attacks", "pairs"], pawns]):
         start, lanes = files.wider(net, wide), wide if isinstance(wide, int) else 256 * len(wide)
-        tag = f"{lanes} lanes, " if isinstance(wide, int) else "families apart, "
+        tag = f"{lanes} lanes, " if isinstance(wide, int) else f"families in {len(wide)} blocks, "
         if isinstance(wide, int):
             check(tag + "nothing changes with noughts", torch.equal(in_bytes(start, *usual).values(few), plain))
             start.rel[:, 256:] = torch.randint(-12, 13, start.rel[:, 256:].shape, dtype=start.rel.dtype, generator=torch.Generator().manual_seed(8))   # so that the new lanes say something
         else:
-            first = files.families(net)[attacks][1]
-            start.rel[first:, 256:], start.rel[first:, :256] = net.rel[first:], 0
+            for i, some in enumerate(wide[1:]):
+                for a, b in files.families(net, some).values():
+                    start.rel[a:b, 256 * i + 256:256 * i + 512], start.rel[a:b, :256] = net.rel[a:b], 0
         for marks in (False, True):
             T = in_bytes(start, *usual)
             if not marks:

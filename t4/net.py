@@ -51,7 +51,7 @@ L1, L2, L3, BUCKETS = 1024, 8, 32, 8
 LANES = 256                                        # the lanes that the relation table feeds, or several times as many
 BOARD_ROWS = 96 * 768
 ONE = [0, [*range(32)] * 3]                        # the regions of a network with one board table for all numbers of men, see REGIONS in rows.h. Its file has that table alone
-ATTACK_ROWS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ROWS, TOUCH_ROWS = 55960, 1296, 252, 10368, 1575
+OWN_ATTACKS, ATTACKS, ATTACK_ROWS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ROWS, TOUCH_ROWS = 26832, 54472, 55960, 1296, 252, 10368, 1575   # the attacks of the view's own men come first, then the other side's, then the pairs of pawns
 LAYERS = (("W2", "b2", L2, 2 * L1), ("W3", "b3", L3, L2), ("Wo", "bo", 1, L3))   # weights, bias, outputs, inputs
 STEPS = {("rel", torch.int16): 2.0 ** -4, ("board", torch.int32): 2.0 ** -16, ("rel", torch.int32): 2.0 ** -20}   # one step of the trainer's forms of a table in the file's steps
 # the file's own form of a table: its kind, how many steps make 1.0, the largest number on either side, and whether halves go to the even neighbour or away from zero
@@ -163,12 +163,17 @@ def table_rows(net):
     return ATTACK_ROWS + len(net.pawn) + coarse_rows(net) + len(net.baln) + 1 + PASSED_ROWS + TOUCH_ROWS * bool(getattr(net, "touch", False))
 
 
-def families(net):
-    """The relation rows by what they tell: {name: (first, behind the last)}"""
+def families(net, some=None):
+    """The relation rows by what they tell: {name: (first, behind the last)}. some: those that these names stand for alone, of which "attacks" stands for the first three"""
     out, at = {}, 0
-    for name, many in (("attacks", ATTACK_ROWS), ("shapes", len(net.pawn) + coarse_rows(net)), ("balances", len(net.baln) + 1), ("passed", PASSED_ROWS), ("tiles", TOUCH_ROWS * bool(getattr(net, "touch", False)))):
+    for name, many in (("own attacks", OWN_ATTACKS), ("their attacks", ATTACKS - OWN_ATTACKS), ("pairs", ATTACK_ROWS - ATTACKS), ("shapes", len(net.pawn) + coarse_rows(net)), ("balances", len(net.baln) + 1), ("passed", PASSED_ROWS), ("tiles", TOUCH_ROWS * bool(getattr(net, "touch", False)))):
         out[name], at = (at, at + many), at + many
-    return out
+    if some is None:
+        return out
+    odd = set(some) - {"attacks", *out}
+    if odd:
+        raise ValueError(f"{', '.join(sorted(odd))}: no family of relation rows")
+    return {name: x for name, x in out.items() if name in some or "attacks" in some and x[1] <= ATTACK_ROWS}
 
 
 def coarse_on_two(keys):

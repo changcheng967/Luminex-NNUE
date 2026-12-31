@@ -88,7 +88,7 @@ class Step:
         if hear:
             self.more = [Lists(rows, S, dev, joined) for _ in hear[1:]]
             for lists, own in zip((self.lists, *self.more), hear):
-                lists.none = torch.cat([torch.arange(*at, device=dev) for name, at in families(net).items() if name not in own])
+                lists.none = torch.cat([torch.arange(*at, device=dev) for name, at in families(net).items() if name not in families(net, own)])
         self.relation = Wide(self.relation, [self.lists, *self.more]) if wide > 1 else self.relation[0]
         for lists in (self.lists, *self.more) if without else ():
             lists.none = torch.cat([lists.none, *(torch.arange(*FAMILIES[f], device=dev) for f in without)]).unique()
