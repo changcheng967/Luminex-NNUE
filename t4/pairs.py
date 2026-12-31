@@ -95,14 +95,10 @@ class Pairs:
 
     def weights(self):
         """int32 [rows, 256] in 1 / 2^27 by row"""
-        hi, lo = self.halves()
+        hi, lo = self.by_row(self.hi), self.by_row(self.lo)
         low = lambda x: x << 16 >> 16   # noqa: E731
         a, b = low(hi), (hi - low(hi)) >> 16
         return torch.stack((a * 65536 + low(lo), b * 65536 + (lo >> 16)), -1).flatten(1)
-
-    def halves(self):
-        """The words of the weights' upper and lower halves by row, see weights()"""
-        return self.by_row(self.hi), self.by_row(self.lo)
 
     @staticmethod
     def folded(w, common, parts):
@@ -155,45 +151,3 @@ class Pairs:
         if self.kin:
             with self.timer("shared parts of attacks"):
                 self.move_kin(how[0] * parts, *how[1:5])
-
-
-class Wide:
-    """Relation rows that reach several times 256 lanes: as many tables of Pairs side by side. Its parts come out with all lanes of a row one after the other. lists: the first table's Lists and those of the
-    others, one for each if each hears rows of its own. With a single one all have the same rows in the same order"""
-    def __init__(self, tables, lists):
-        if any(t.kin for t in tables):
-            raise ValueError("shared parts of attacks are made for 256 lanes")
-        self.tables, self.lists, self.kin, self.parts = tables, lists if len(lists) > 1 else lists * len(tables), {}, None
-
-    place = property(lambda self: self.tables[0].place)
-
-    def each(self, x, many):
-        """The tables, their lists and their share of something that has `many` entries for each of them"""
-        return ((t, self.lists[i], x[i * many:(i + 1) * many]) for i, t in enumerate(self.tables))
-
-    def arrange(self, many):   # uses by row, for each table if they hear rows of their own
-        for t, m in zip(self.tables, many if isinstance(many, list) else [many] * len(self.tables)):
-            t.arrange(m)
-
-    def load(self, w32):
-        for t, w in zip(self.tables, w32.split(256, 1)):
-            t.load(w)
-
-    def halves(self):
-        return tuple(torch.cat(x, 1) for x in zip(*(t.halves() for t in self.tables)))
-
-    def state(self):
-        every = [t.state() for t in self.tables]
-        return {k: torch.cat([s[k] for s in every], 1) for k in PARTS}
-
-    def load_state(self, d):
-        for i, t in enumerate(self.tables):
-            t.load_state({k: d[k][:, 128 * i:128 * (i + 1)].contiguous() for k in PARTS})
-
-    def sums(self, o, uses, counts, xr):
-        for t, own, x in self.each(xr, TILES):
-            t.sums(o, own.uses, own.counts, x)
-
-    def step(self, gx, o, uses, counts, gain, *how, parts=1.0):
-        for (t, own, x), (*_, unit) in zip(self.each(gx, TILES), self.each(gain, 256)):
-            t.step(x, o, own.uses, own.counts, unit, *how)

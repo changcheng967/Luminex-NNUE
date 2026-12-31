@@ -76,9 +76,9 @@ def firsts(lanes, tiles, dev):
     return (torch.arange(tiles, device=dev).view(-1, 1) * 32 + torch.arange(lanes, device=dev)).view(-1)
 
 
-def relation_lanes(gates, dev="cuda", many=256):
-    """The lanes to which the relation table's rows go, 256 if there are gates, and then all of them are values"""
-    return firsts(8, 32, dev) if gates == "fours" else firsts(16, 16, dev) if gates else torch.arange(many, device=dev)
+def relation_lanes(gates, dev="cuda"):
+    """The 256 lanes to which the relation table's rows go. With gates all of them are values"""
+    return firsts(8, 32, dev) if gates == "fours" else firsts(16, 16, dev) if gates else torch.arange(256, device=dev)
 
 
 def _tensor_core_index(dev, pairs):
@@ -94,19 +94,18 @@ def _tensor_core_index(dev, pairs):
 
 class Board:
     """The board table in 16-bit parts and the kernels of board.h. hi and lo hold a weight as board.h says, mo, ve and mx the optimizer's moments.
-    relation: tiles whose lanes the relation table shares. out: tiles whose gradients backward() leaves in gx, those same ones if nothing is said. gates: what the second layer reads, see GATED in board.h, and plain, joined, mixed, counts and bytes, see PLAIN, JOINED, MIXED, COUNTS and BYTES there. says: a name in SAYS. common: a name in COMMON. heard: see HEARD there. nest: (from, to), the
+    out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gates: what the second layer reads, see GATED in board.h, and plain, joined, mixed, counts and bytes, see PLAIN, JOINED, MIXED, COUNTS and BYTES there. says: a name in SAYS. common: a name in COMMON. heard: see HEARD there. nest: (from, to), the
     lanes that give a quick look."""
 
-    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=None, options=(), gates=None, nest=None, plain=False, joined=False, bytes=0, inward=False, counts=False, mixed=False, says=None, common=None, heard=0, relation=8):
-        out = relation if out is None else out
+    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None, plain=False, joined=False, bytes=0, inward=False, counts=False, mixed=False, says=None, common=None, heard=0):
         self.windows, self.margin, self.push, self.leak, self.inward = ((2.0, 4.0), (2.0, 4.0)), 0.25, 0.0, 0, (0.0, 0.0)   # with bytes: the windows of the board's sums and of the relation table's, see BYTES in board.h
         win = 256 if bytes else win   # groups of 16 views between two moves of the sums out of 16 bits. The pushes of a lane that lies beyond its edge in most views go one way, 4 units each
         self.N, self.dev, self.fw, self.bw, self.gates, self.nest = positions, dev, fw, bw, gates, nest
         self.read = firsts(16, TILES, dev) if GATES[gates] == 1 else torch.arange(LANES, device=dev)   # the lanes at whose places the second layer's inputs stand
-        self.shared = relation_lanes(gates, dev, 32 * relation)
+        self.shared = relation_lanes(gates, dev)
         self.slots = slots_for(positions)
         self.chunks = self.slots // 16 // CHUNK + BLOCKS
-        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, RT=relation, GT=out, GATED=GATES[gates], PLAIN=int(plain), JOINED=int(joined), MIXED=int(mixed), COUNTS=int(counts), BYTES=int(bytes), INWARD=int(inward), SAYS=SAYS[says], HEARD=quiet(heard)[0], LESS=quiet(heard)[1], COMMON=COMMON[common], SPLIT=int(gates == "pawns"), **(dict(NEST0=nest[0] // 32, NEST=nest[1] // 32) if nest else {})), "board.h", options)
+        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], PLAIN=int(plain), JOINED=int(joined), MIXED=int(mixed), COUNTS=int(counts), BYTES=int(bytes), INWARD=int(inward), SAYS=SAYS[says], HEARD=quiet(heard)[0], LESS=quiet(heard)[1], COMMON=COMMON[common], SPLIT=int(gates == "pawns"), **(dict(NEST0=nest[0] // 32, NEST=nest[1] // 32) if nest else {})), "board.h", options)
         self.k_sort, self.k_catch = self.mod.kernel("sort_out"), self.mod.kernel("catch_up")
         self.kf = self.mod.kernel("forward", (ROWS * 16 + DENSE * 16) * 4, "shared")
         self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")
@@ -122,7 +121,7 @@ class Board:
         self.cc = torch.empty((TILES, self.slots, 32), dtype=torch.uint8, device=dev)
         self.zs = torch.empty((self.slots, 16), dtype=torch.float32, device=dev)
         self.early = torch.empty((self.slots if nest else 1, 16), dtype=torch.float32, device=dev)   # the shares of the lanes of `nest` alone
-        self.xr, self.gx = i32(relation, self.slots, 16), i32(out, self.slots, 16)
+        self.xr, self.gx = i32(8, self.slots, 16), i32(out, self.slots, 16)
         self.tiles = torch.arange(TILES, dtype=torch.int32, device=dev)
         self.common = {k: zero(torch.float32, COMMON[common], TILES, ROWS, 32) for k in ("w", "m", "v", "x")} if common else None   # the shared parts, their two moments and the second one's largest value
         self.common_words, self.dcommon = (zero(torch.int32, COMMON[common], TILES, ROWS, 16), zero(torch.float32, COMMON[common], TILES, ROWS, 32)) if common else (None, None)

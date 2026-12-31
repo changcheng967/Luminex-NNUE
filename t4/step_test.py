@@ -1,9 +1,8 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
-    python t4/step_test.py FOLDER [bytes | counts | says | common | heard | wide]
+    python t4/step_test.py FOLDER [bytes | counts | says | common | heard]
                                                           the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone. counts:
                                                           rows for the men that are gone, and one block for all numbers of men, alone. says: what else a lane in a byte can say, alone. common: rows
-                                                          that all blocks of the board table share, alone. heard: groups of lanes that the second layer passes over, alone. wide: relation rows that reach
-                                                          512 and 1,024 lanes, alone"""
+                                                          that all blocks of the board table share, alone. heard: groups of lanes that the second layer passes over, alone"""
 import json
 import math
 import os
@@ -107,22 +106,8 @@ def compare(S, net, least=50, tag="", none=None, room=1):
     check(tag + "gradient of the draw head", near(W2[:, :, 8], g["Wd"]) < 1e-2 * room, f"{near(W2[:, :, 8], g['Wd']):.1e}")
     check(tag + "gradient of the bias", near(dbias, g["x"].sum(0)) < 3e-2, f"{near(dbias, g['x'].sum(0)):.1e}")
     low = lambda p: ((p & 0xFFFF) ^ 0x8000) - 0x8000   # noqa: E731
-    gx = torch.stack((low(S.board.gx), (S.board.gx - low(S.board.gx)) >> 16), -1).flatten(2)[:, o.view_slot.long()].transpose(0, 1).reshape(2 * n, len(S.board.shared)).float() * S.board.gain[S.board.shared]
+    gx = torch.stack((low(S.board.gx), (S.board.gx - low(S.board.gx)) >> 16), -1).flatten(2)[:, o.view_slot.long()].transpose(0, 1).reshape(2 * n, 256).float() * S.board.gain[S.board.shared]
     check(tag + "the relation table's lanes", near(gx, of_rel[:, S.board.shared]) < 0.12, f"{near(gx, of_rel[:, S.board.shared]):.1e}, the rounding's own noise")
-    if not S.relation.kin:
-        _, rows, cnt, _ = R.rows(few)
-        G, r0 = torch.zeros((S.rows.many + 1, len(S.board.shared)), device="cuda"), S.tables()[1]
-        for j in range(rows.shape[1]):
-            G.index_add_(0, torch.where(j < cnt, rows[:, j], S.rows.many).long(), of_rel[:, S.board.shared])
-        S.relation.step(S.board.gx, o, S.lists.uses, S.lists.counts, S.board.gain[S.board.shared], rate, *BETAS, EPS, root, 99)
-        G, moved = G[:-1], (r0 - S.tables()[1]).float() / 2 ** 27
-        for i, lists in enumerate((S.lists, *S.more) if S.more else ()):   # rows that these lanes do not hear
-            G[lists.none, 256 * i:256 * i + 256] = 0
-            check(f"{tag}rows that lanes from {256 * i} do not hear stay nought", not bool(S.tables()[1][lists.none, 256 * i:256 * i + 256].any()) and len(lists.none) > 1000)
-        step, big = (1 - BETAS[0]) * G * rate / (((1 - BETAS[1]) * G * G).sqrt() * root + EPS), torch.topk(G.abs().view(-1), 50000).indices
-        for part in range(0, len(S.board.shared), 256):
-            some = big[big % len(S.board.shared) // 256 * 256 == part]
-            check(f"{tag}the relation table's step, lanes from {part}", len(some) > 500 and near(moved.view(-1)[some], step.view(-1)[some]) < 0.08, f"{near(moved.view(-1)[some], step.view(-1)[some]):.1e} for {len(some)} of the largest gradients")
     rows = R.rows(few)[0]
     G = torch.zeros((BLOCKS * ROWS + 1, LANES), device="cuda")
     for j in range(rows.shape[1]):
@@ -232,40 +217,6 @@ if sys.argv[2:] == ["heard"]:
         compare(T, both, 20, tag=tag, room=2)
         del T.windows
         timed(T, batch, f", {tag[:-2]}")
-    raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
-if sys.argv[2:] == ["wide"]:
-    net = files.scale(files.read(files.fetch("/tmp/bytes", "https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024y_01q_i8.nnue", "56923e0db3e0cefc4847f9e89bee44fc9d08392598b997d9764466ca09c37037")), 1 / 0.93)   # a network that has grown up in bytes
-    batch, usual = sample.batch(N), (90, (1.3, 125 / 90))
-    del S
-    plain = in_bytes(net, *usual).values(few)
-    pawns = ["shapes", "balances", "passed", "tiles"]
-    for wide in (512, 1024, [["attacks"], pawns], [["own attacks"], ["their attacks", "pairs"], pawns]):
-        start, lanes = files.wider(net, wide), wide if isinstance(wide, int) else 256 * len(wide)
-        tag = f"{lanes} lanes, " if isinstance(wide, int) else f"families in {len(wide)} blocks, "
-        if isinstance(wide, int):
-            check(tag + "nothing changes with noughts", torch.equal(in_bytes(start, *usual).values(few), plain))
-            start.rel[:, 256:] = torch.randint(-12, 13, start.rel[:, 256:].shape, dtype=start.rel.dtype, generator=torch.Generator().manual_seed(8))   # so that the new lanes say something
-        else:
-            for i, some in enumerate(wide[1:]):
-                for a, b in files.families(net, some).values():
-                    start.rel[a:b, 256 * i + 256:256 * i + 512], start.rel[a:b, :256] = net.rel[a:b], 0
-        for marks in (False, True):
-            T = in_bytes(start, *usual)
-            if not marks:
-                T.board.push, T.board.margin = 0.0, -1e9
-            compare(T, start, 20, tag=tag + ("with marks, " if marks else ""), room=3)
-        del T.windows
-        timed(T, batch, f", {tag[:-2]}")
-        T.bytes["over"] = 1   # the file's windows
-        whole = types.SimpleNamespace(**vars(start))
-        (whole.board, whole.rel), whole.bytes = T.tables(), T.in_steps()
-        for name, to in dict(W2="W2", b2="b2", W3="W3", b3="b3", Wo="Wo", bo="bo", draw="Wd", draw_b="bd", draw_p="pd", bias="bias").items():
-            setattr(whole, to, T.tail.state()[name].cpu())
-        path = os.path.join(tempfile.mkdtemp(), "wide.nnue")
-        files.write(path, whole)
-        there = files.read(path)
-        off = (T.values(few) - Reference(there).values(few, "engine")).abs()
-        check(tag + "the file", there.rel.shape[1] == lanes and float(off.mean()) < 2, f"its values lie at most {float(off.max()):.2f} centipawns from the trainer's, {float(off.mean()):.3f} in the mean")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 if sys.argv[2:] == ["says"]:
     batch, start = sample.batch(N), files.drawn(net, seed=1, alike=True)   # what a run from nothing begins with, and relation rows that say something

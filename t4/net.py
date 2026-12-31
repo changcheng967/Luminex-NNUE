@@ -48,10 +48,10 @@ SHA256 = "f1a2ec1d80676988938382e289589e70d247cff8c63b046e90ce33b4b5f73cec"
 MAIN = (URL.replace("02q", "05q"), "1f6a05a464265c967d8a522885c7633e4d60310f8077c14f819caca64d7a7e42")   # the one whose size a new file's values get, since the search has been tuned with it
 
 L1, L2, L3, BUCKETS = 1024, 8, 32, 8
-LANES = 256                                        # the lanes that the relation table feeds, or several times as many
+LANES = 256                                        # the lanes that the relation table feeds
 BOARD_ROWS = 96 * 768
 ONE = [0, [*range(32)] * 3]                        # the regions of a network with one board table for all numbers of men, see REGIONS in rows.h. Its file has that table alone
-OWN_ATTACKS, ATTACKS, ATTACK_ROWS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ROWS, TOUCH_ROWS = 26832, 54472, 55960, 1296, 252, 10368, 1575   # the attacks of the view's own men come first, then the other side's, then the pairs of pawns
+ATTACK_ROWS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ROWS, TOUCH_ROWS = 55960, 1296, 252, 10368, 1575
 LAYERS = (("W2", "b2", L2, 2 * L1), ("W3", "b3", L3, L2), ("Wo", "bo", 1, L3))   # weights, bias, outputs, inputs
 STEPS = {("rel", torch.int16): 2.0 ** -4, ("board", torch.int32): 2.0 ** -16, ("rel", torch.int32): 2.0 ** -20}   # one step of the trainer's forms of a table in the file's steps
 # the file's own form of a table: its kind, how many steps make 1.0, the largest number on either side, and whether halves go to the even neighbour or away from zero
@@ -85,8 +85,8 @@ def fetch(folder, url=URL, sha256=SHA256, tries=5):
     raise ValueError(f"{url} did not come whole in {tries} tries")
 
 
-def header(rows, layout=2, bytes=None, board=BOARD_ROWS, lanes=LANES):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
-    return (b"LNY8" if bytes else b"LNT8", L1, L2, L3, board, BUCKETS, lanes, rows, *(bytes or (11, 4, 0)), layout)
+def header(rows, layout=2, bytes=None, board=BOARD_ROWS):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
+    return (b"LNY8" if bytes else b"LNT8", L1, L2, L3, board, BUCKETS, LANES, rows, *(bytes or (11, 4, 0)), layout)
 
 
 def read(path):
@@ -108,9 +108,9 @@ def read(path):
             return torch.from_numpy(a.reshape(shape))
 
         head = numbers("<4s11i")
-        board, lanes, rows = head[4], head[6], head[7]
+        board, rows = head[4], head[7]
         net.bytes = head[8:11] if head[0] == b"LNY8" else None
-        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or lanes not in (LANES, 2 * LANES, 4 * LANES) or head[:11] != header(rows, 2, net.bytes, board, lanes)[:11] or head[11] not in (2, 3, 4):
+        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or head[:11] != header(rows, 2, net.bytes, board)[:11] or head[11] not in (2, 3, 4):
             raise ValueError(f"{path} is no network of this shape: {head}")
         net.counts = head[11] == 4   # layout 4 is layout 3 for a network that has rows for the men that are gone
         if board < BOARD_ROWS:
@@ -118,7 +118,7 @@ def read(path):
         elif head[11] > 2:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
             fact, classes = numbers("<2i")
             net.regions = [fact, list(numbers(f"<{96 * classes}B"))]
-        net.board, net.bias, net.rel = block(np.int8 if net.bytes else np.int16, board, L1), block(np.int32, L1), block(np.int8, rows, lanes)
+        net.board, net.bias, net.rel = block(np.int8 if net.bytes else np.int16, board, L1), block(np.int32, L1), block(np.int8, rows, LANES)
         net.board = torch.cat((net.board, net.board.new_zeros(BOARD_ROWS - board, L1)))
         if net.bytes:
             net.board, net.bias, net.rel = (t.float() / net.bytes[0] for t in (net.board, net.bias, net.rel))
@@ -161,19 +161,6 @@ def coarse_rows(net):
 
 def table_rows(net):
     return ATTACK_ROWS + len(net.pawn) + coarse_rows(net) + len(net.baln) + 1 + PASSED_ROWS + TOUCH_ROWS * bool(getattr(net, "touch", False))
-
-
-def families(net, some=None):
-    """The relation rows by what they tell: {name: (first, behind the last)}. some: those that these names stand for alone, of which "attacks" stands for the first three"""
-    out, at = {}, 0
-    for name, many in (("own attacks", OWN_ATTACKS), ("their attacks", ATTACKS - OWN_ATTACKS), ("pairs", ATTACK_ROWS - ATTACKS), ("shapes", len(net.pawn) + coarse_rows(net)), ("balances", len(net.baln) + 1), ("passed", PASSED_ROWS), ("tiles", TOUCH_ROWS * bool(getattr(net, "touch", False)))):
-        out[name], at = (at, at + many), at + many
-    if some is None:
-        return out
-    odd = set(some) - {"attacks", *out}
-    if odd:
-        raise ValueError(f"{', '.join(sorted(odd))}: no family of relation rows")
-    return {name: x for name, x in out.items() if name in some or "attacks" in some and x[1] <= ATTACK_ROWS}
 
 
 def coarse_on_two(keys):
@@ -441,8 +428,8 @@ def pieces(net, clipped=None):
     counts = getattr(net, "counts", False)
     regions = getattr(net, "regions", None) or ([0, list(range(96))] if counts else None)
     board, regions = (BOARD_ROWS // 3, None) if regions == ONE else (BOARD_ROWS, regions)
-    yield "header", struct.pack("<4s11i", *header(rows, 4 if counts else 3 if regions else 2, getattr(net, "bytes", None), board, net.rel.shape[1])) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
-    for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, net.rel.shape[1]))):
+    yield "header", struct.pack("<4s11i", *header(rows, 4 if counts else 3 if regions else 2, getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
+    for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
         if tuple(getattr(net, name).shape) != shape:
             raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")
         q, clipped[name] = in_file(net, name)
@@ -470,8 +457,8 @@ def write(path, net):
 def ordered(net, on):
     """The network with its lanes in an order in which those stand together, four by four, that are silent in the same positions, those of the relation table's lanes among themselves. It says the same. on:
     [n, lanes] whether a view hears a lane, bool. Each group begins with the lane that is heard least of those left, and takes the three that wake it least often. See HEARD in board.h"""
-    on, order, reach = on.float(), [], net.rel.shape[1]
-    for low, high in ((0, reach), (reach, L1)):
+    on, order = on.float(), []
+    for low, high in ((0, LANES), (LANES, L1)):
         x = on[:, low:high]
         mean, free = x.mean(0), torch.ones(high - low, dtype=torch.bool, device=x.device)
         for _ in range((high - low) // 4):
@@ -484,16 +471,8 @@ def ordered(net, on):
                 order.append(low + i)
     order = torch.tensor(order)
     both, new = torch.cat((order, L1 + order)), copy.copy(net)
-    new.board, new.rel, new.bias = net.board[:, order.to(net.board.device)], net.rel[:, order[:reach].to(net.rel.device)], net.bias[order.to(net.bias.device)]
+    new.board, new.rel, new.bias = net.board[:, order.to(net.board.device)], net.rel[:, order[:LANES].to(net.rel.device)], net.bias[order.to(net.bias.device)]
     new.W2, new.Wd, new.kept = net.W2[:, :, both.to(net.W2.device)], net.Wd[:, both.to(net.Wd.device)], {}
-    return new
-
-
-def wider(net, wide):
-    """The network whose relation rows reach more lanes, where they begin at nought, so it says the same. wide: how many lanes, or the families of rows that each 256 of them hear, see families()"""
-    new, many = copy.copy(net), wide if isinstance(wide, int) else 256 * len(wide)
-    new.rel = torch.nn.functional.pad(net.rel, (0, many - net.rel.shape[1]))
-    new.hear = None if isinstance(wide, int) else wide
     return new
 
 
