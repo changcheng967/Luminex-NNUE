@@ -1,0 +1,11 @@
+{
+  "like": "W19",
+  "name": "W23",
+  "what": "The hot run of a line whose eight readouts began as one, out of Z56, if that ended under Z52. Its rate is the one that V47, V48 and V49 have chosen",
+  "fold": 8,
+  "seed": 581,
+  "start": {
+    "run": "Z56"
+  },
+  "minutes": 170
+}
