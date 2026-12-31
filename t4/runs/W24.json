@@ -1,7 +1,7 @@
 {
-  "like": "W23",
+  "like": "W19",
   "name": "W24",
-  "what": "The same out of Z57, one board table with our rows for the men that are gone, if that one is the better start",
+  "what": "The hot run of the line with one board table and our rows for the men that are gone, out of Z57, if that is the better start. Its rate is the one that V47, V48 and V49 have chosen",
   "counts": true,
   "regions": [
     0,
@@ -108,5 +108,6 @@
   "seed": 582,
   "start": {
     "run": "Z57"
-  }
+  },
+  "minutes": 170
 }
