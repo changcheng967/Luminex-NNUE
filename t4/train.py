@@ -30,7 +30,7 @@ What it may say: `like` names a run whose entries stand for all that this file l
 small layers for experiments, `decided` a loss that cares less for decided positions, `uneven` how much more a value weighs that is too high for the side to move, `level` (centipawns, weight) how much
 less an even position weighs, `gates` a form of gates for the second layer's inputs, see board.h, `nest` which lanes give a quick
 look of their own, from and to, the share of its loss and perhaps a floor, see step.py. `drawn` lets the run begin from
-nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
+nothing, all weights at random ("alike": with the same rows in every block of the board table, "one": and the same small layers for every number of men), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
 beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`, sharp positions with the worth of their best quiet move `sh`, whose values `lift` raises, and the positions behind these moves `sb`, see feed.py. `needs`: a list leaves the
 run out until each of these packages has so many files. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `loud`, for a finishing run: the small layers learn positions in which the side to move can win something at once,
@@ -183,7 +183,7 @@ def base(run, folder):
     if first.get("touch") and not getattr(net, "touch", False):
         net = files.with_touch(net, attack_table())
     if first.get("drawn"):
-        return files.drawn(net, first.get("gates"), first["seed"], first["drawn"] == "alike")
+        return files.drawn(net, first.get("gates"), first["seed"], first["drawn"] in ("alike", "one"), first["drawn"] == "one")
     return files.gated(net, first["gates"], first["seed"]) if first.get("gates") else net
 
 
