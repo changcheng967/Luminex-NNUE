@@ -51,7 +51,7 @@ GATES = {None: 0, "pairs": 1, "pawns": 1, "fours": 2}   # a network's `gates`, w
 
 
 SAYS = {None: 0, "turn": 1, "signed": 2}   # what a lane in a byte says to the second layer, see SAYS in board.h
-COMMON = {None: 0, "all": 1, "men": 3, "both": 4, "near": 12, "ways": 21, "kings": 32}   # which parts the blocks of the board table share while they learn, see COMMON there
+COMMON = {None: 0, "all": 1, "men": 3, "both": 4, "near": 12, "ways": 21, "kings": 32, "tree": 36}   # which parts the blocks of the board table share while they learn, see COMMON there
 
 
 def levels(one, says=None):
@@ -167,13 +167,13 @@ class Board:
         men, place, row = (x.to(dev) for x in torch.meshgrid(torch.arange(3), torch.arange(32), torch.arange(ROWS), indexing="ij"))
         rank, file = (31 - place) // 4, 4 + (31 - place) % 4   # the king's square, as KING_ROW in board.h has it
         kind, up, side = row // 64, row % 64 // 8 - rank, row % 8 - file   # what stands how many ranks above it and how many files to its right, -7 to 3
-        parts = [place] if blocks == 32 else [0 * men if blocks == 1 else men, 0 * men + 3, 4 + rank // 2 * 2 + (file >= 6), 12 + 3 * men][:{1: 1, 3: 1, 4: 2, 12: 3, 21: 4}[blocks]]
+        parts = [place] if blocks == 32 else [men, 0 * men + 3, 4 + place] if blocks == 36 else [0 * men if blocks == 1 else men, 0 * men + 3, 4 + rank // 2 * 2 + (file >= 6), 12 + 3 * men][:{1: 1, 3: 1, 4: 2, 12: 3, 21: 4}[blocks]]
         rows = [row, row, row, kind * 165 + (up + 7) * 11 + side + 7]
         return torch.stack([p * ROWS + r for p, r in zip(parts, rows)]).view(-1, BLOCKS, ROWS)
 
     @staticmethod
     def to_blocks(common):
-        """What the shared parts [1, 3, 4, 12, 21 or 32, 32, 768, 32] come to for each block: [96, 768, 1024]"""
+        """What the shared parts [1, 3, 4, 12, 21, 32 or 36, 32, 768, 32] come to for each block: [96, 768, 1024]"""
         c, out = common.transpose(1, 2).reshape(-1, LANES), None
         for rows in Board.shared_rows(len(common), common.device):
             out = c[rows.view(-1)] if out is None else out.add_(c[rows.view(-1)])

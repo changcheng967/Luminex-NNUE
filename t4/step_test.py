@@ -188,7 +188,7 @@ if sys.argv[2:] == ["counts"]:
 if sys.argv[2:] == ["common"]:
     batch = sample.batch(N)
     del S
-    for how, kind in ((None, "both"), (None, "ways"), ("bytes", "both"), ("bytes", "all"), ("bytes", "men"), ("bytes", "near"), ("bytes", "ways"), ("bytes", "kings")):
+    for how, kind in ((None, "both"), (None, "ways"), ("bytes", "both"), ("bytes", "all"), ("bytes", "men"), ("bytes", "near"), ("bytes", "ways"), ("bytes", "kings"), ("bytes", "tree")):
         tag = f"shared by {kind}, " + ("bytes, " if how else "")
         if how:
             T = in_bytes(net, 90, (1.3, 125 / 90), common=kind)

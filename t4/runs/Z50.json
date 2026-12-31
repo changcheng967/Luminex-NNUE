@@ -1,0 +1,9 @@
+{
+  "like": "Z19",
+  "name": "Z50",
+  "what": "V9 from nothing once more, with board tables that learn together: every row has a part that all places of the king share with one number of men, one that all 96 blocks share, and one for its place of the king that all three numbers of men share. The rows of V4's tables for 26 men and more and for 13 to 25, which came out of one table, have a correlation of 0.79, those of V33's, which grew up apart, 0.53, and V33 lags behind V4 by 3 to 5 percent right above each change of tables and by one elsewhere. The relation table's rows learn with shared parts too, and our rows for touching pawns stand in the place of the pairs. Schedule, positions and seed are Z19's, which is its control: 5.0859, 5.0354, 4.9922, 4.9485 at 10, 20, 40 and 75 thousand steps, 4.8614 at the end",
+  "common": "tree",
+  "kin": "all",
+  "touch": true,
+  "bars": [[10000, 5.05], [20000, 5.01], [40000, 4.975], [75000, 4.935], [190000, 4.85]]
+}

@@ -109,13 +109,13 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 // With COMMON a block's rows are its own plus one or two parts that it shares with others and that learn from the views of all of these, so that a rare place of the king learns from the usual ones. 1: a part
 // that all 96 blocks share. 3: one for each number of men, that its 32 places of the king share. 4: both, the one for all behind the three. 12: a third part behind them for each neighbourhood of the king,
 // two by two squares. 21: and a fourth one, for each number of men, whose rows are the men by their way from the king and not by their squares, 165 ways for each kind of man in the room of three blocks.
-// 32: a part for each place of the king that the three numbers of men share, so that a row which is rare with one of them learns from the others.
+// 32: a part for each place of the king that the three numbers of men share, so that a row which is rare with one of them learns from the others. 36: those behind the four of 4.
 // The training alone knows of it: a network's file has the sums. The trainers of shogi networks have done so from the start (Nasu 2018), men by their way from the king there too (HalfRelativeKP), sums of
 // offsets along a tree are Ahmed and others 2013
 #ifndef COMMON
 #define COMMON 0
 #endif
-#define SHARED_PARTS (COMMON == 21 ? 4 : COMMON == 12 ? 3 : COMMON == 4 ? 2 : 1)
+#define SHARED_PARTS (COMMON == 21 ? 4 : COMMON == 12 || COMMON == 36 ? 3 : COMMON == 4 ? 2 : 1)
 // What the second layer reads then is a lane times itself, shifted down by three bits, from 33 steps on by four, from 46 on by five, from 64 on by six and from 91 on by seven, halves upward: from 0
 // to LEVELS, at most 127 (128 with 32 steps). With SAYS always by seven, since a turn has 128 steps on either side of its middle and a sign needs half of the room
 #define LEVELS (SAYS == 1 ? 128.f : (float)(BYTES * BYTES) / (SAYS || BYTES > 90 ? 128.f : BYTES > 63 ? 64.f : BYTES > 45 ? 32.f : BYTES > 32 ? 16.f : 8.f))
@@ -129,6 +129,7 @@ DEV int shared_by(int b, int k, int& row) {
     if (COMMON == 1) return 0;
     if (COMMON == 32) return b & 31;
     if (k < 2) return k ? 3 : b >> 5;
+    if (COMMON == 36) return 4 + (b & 31);
     const int place = 31 - (b & 31), up = place >> 2, file = place & 3;   // the king's rank and its file, 0 for the e file
     if (k == 2) return 4 + (up >> 1) * 2 + (file >> 1);
     row = (row >> 6) * 165 + ((row >> 3 & 7) - up + 7) * 11 + (row & 7) - file + 3;
