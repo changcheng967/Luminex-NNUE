@@ -454,28 +454,6 @@ def write(path, net):
     return clipped
 
 
-def ordered(net, on):
-    """The network with its lanes in an order in which those stand together, four by four, that are silent in the same positions, those of the relation table's lanes among themselves. It says the same. on:
-    [n, lanes] whether a view hears a lane, bool. Each group begins with the lane that is heard least of those left, and takes the three that wake it least often. See HEARD in board.h"""
-    on, order = on.float(), []
-    for low, high in ((0, LANES), (LANES, L1)):
-        x = on[:, low:high]
-        mean, free = x.mean(0), torch.ones(high - low, dtype=torch.bool, device=x.device)
-        for _ in range((high - low) // 4):
-            i = int(torch.where(free, mean, 9.0).argmin())
-            some, free[i] = x[:, i].clone(), False
-            order.append(low + i)
-            for _ in range(3):
-                i = int(torch.where(free, mean - some @ x / len(x), 9.0).argmin())
-                some, free[i] = torch.maximum(some, x[:, i]), False
-                order.append(low + i)
-    order = torch.tensor(order)
-    both, new = torch.cat((order, L1 + order)), copy.copy(net)
-    new.board, new.rel, new.bias = net.board[:, order.to(net.board.device)], net.rel[:, order[:LANES].to(net.rel.device)], net.bias[order.to(net.bias.device)]
-    new.W2, new.Wd, new.kept = net.W2[:, :, both.to(net.W2.device)], net.Wd[:, both.to(net.Wd.device)], {}
-    return new
-
-
 def scale(net, k):
     """The network whose every value is k times the given one's, by its last layer alone: the output's biases times k, its scales over k. The search's margins
     were made for values of a certain size, so a new network is brought to that size before it plays. What write() makes of the result is what the same
