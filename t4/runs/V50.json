@@ -1,10 +1,10 @@
 {
   "like": "V44",
   "name": "V50",
-  "what": "The first long cooling of the line whose tables learned together, V44's recipe from the newest state of the hot run that won, W19, W20 or W21",
+  "what": "The first long cooling of the line whose tables learned together, V44's recipe from the newest state of the hot run that won, W19, W20 or W21. It waits until that run has had some hours more, since the line still falls by almost a percent in 100,000 hot steps where the older one fell by a third of that at the same level",
   "seed": 550,
   "start": {
-    "run": "W21",
+    "run": "W20",
     "now": true
   }
 }

@@ -1,7 +1,7 @@
 {
   "like": "W19",
   "name": "W24",
-  "what": "The hot run of the line with one board table and our rows for the men that are gone, out of Z57, if that is the better start. Its rate is the one that V47, V48 and V49 have chosen",
+  "what": "The hot run of the line with one board table and our rows for the men that are gone, out of Z57, if that is the better start. Its rates are W20's, since V47, V48 and V49 stood level",
   "counts": true,
   "regions": [
     0,
@@ -109,5 +109,7 @@
   "start": {
     "run": "Z57"
   },
-  "minutes": 170
+  "minutes": 170,
+  "lr": 0.00352,
+  "parts": 0.25
 }
