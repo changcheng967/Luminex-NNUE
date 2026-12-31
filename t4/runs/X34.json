@@ -1,0 +1,8 @@
+{
+  "like": "X20",
+  "name": "X34",
+  "what": "X20 with the activation's limit at 63 of the 90 steps, so that its square stands on twice as many levels in the same byte. V9's lanes are quiet: the variance of what they say is an eighth of V4's in the openings, a sixth in the middle and a fifth in endings, and one in 1,700 reaches the old limit. So most of the levels were idle and the rounding weighed all the more, most in the openings, where V9 lags most. All sums and windows are the same steps as in X20. The rates stand by the new unit, 90 of 63 times as much for the tables and as before for the small layers behind the second one",
+  "bytes": {"one": 63, "tops": [1.8571428571428572, 1.9841269841269842], "margin": 0.35714285714285715, "push": 4, "over": 1},
+  "lr": 0.00062857142857142857,
+  "tail": 0.35
+}

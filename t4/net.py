@@ -221,6 +221,15 @@ def take_phase(net, other, phase):
     return out
 
 
+def limit_at(net, k):
+    """For lanes in bytes, the network with its activation's limit at another step. Every weight of the first layer is as many steps as before, which are k times as much of the new 1.0, and the second
+    layer reads k * k times the number for the same sum. A lane beyond the new limit says less than it did, and all others stand on k * k times as many levels, see LEVELS in board.h"""
+    out = copy.copy(net)
+    out.board, out.rel = ((t.double() * k).round().int() for t in (net.board, net.rel))
+    out.bias, out.W2, out.Wd, out.kept = net.bias * k, net.W2 / (k * k), net.Wd / (k * k), {}
+    return out
+
+
 def with_touch(net, table, one=128):
     """The network with a row for the exact pawns on each two by two squares in which pawns touch, see TOUCH in rows.h, in the place of its rows for pairs of pawns. Each pair lies in one tile, so a tile's
     row begins as the sum of its pairs', and the network says the same. table: rows.attack_table(), one: steps to 1.0 in the file, which holds up to 127 of them"""
