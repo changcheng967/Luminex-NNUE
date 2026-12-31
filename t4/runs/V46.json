@@ -1,0 +1,6 @@
+{
+  "like": "V45",
+  "name": "V46",
+  "what": "W17's state after as many steps as W18 had, cooled in 200,000 steps by V44's recipe. What V45 is held against",
+  "start": {"run": "W17", "from": 640000}
+}

@@ -1,0 +1,9 @@
+{
+  "like": "W17",
+  "name": "W18",
+  "what": "W17's hot run from its newest state on at a quarter of its rate, twice the rate that V8's full run had. V8's line, once it was mature, won half a percent by 750,000 steps at this rate (V18) and lost half a percent and more by as many and by two million at twice this rate (V7, V16). V9's hot run stands at four times this rate and its calm rulers fall by 0.3 percent in 100,000 steps. V45 cools this one, V46 cools W17 after as many steps, and the two say at which rate the run of January goes on",
+  "steps": 300000,
+  "lr": 0.00088,
+  "seed": 571,
+  "start": {"run": "W17", "from": 250000}
+}

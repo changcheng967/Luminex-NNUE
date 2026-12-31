@@ -1,0 +1,8 @@
+{
+  "like": "V44",
+  "name": "V45",
+  "what": "W18's end cooled in 200,000 steps by V44's recipe. V46 does the same with W17, which had four times the rate for as many steps",
+  "steps": 200000,
+  "seed": 548,
+  "start": {"run": "W18"}
+}

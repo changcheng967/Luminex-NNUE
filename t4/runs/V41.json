@@ -1,7 +1,0 @@
-{
-  "like": "V42",
-  "name": "V41",
-  "what": "The third long cooling of V9's hot run, V42's recipe with both kinds of shared parts from W17's newest state from step 250,000 on, so with that many hot steps more behind it",
-  "seed": 545,
-  "start": {"run": "W17", "from": 250000}
-}
