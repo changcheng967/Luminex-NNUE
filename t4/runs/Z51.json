@@ -1,0 +1,8 @@
+{
+  "like": "Z19",
+  "name": "Z51",
+  "what": "V9 from nothing once more, with board tables that learn together: every row has a part that all places of the king share with one number of men, one that all 96 blocks share, and one for its place of the king that all three numbers of men share. The rows of V4's tables for 26 men and more and for 13 to 25, which came out of one table, have a correlation of 0.79, those of V33's, which grew up apart, 0.53, and V33 lags behind V4 by 4 to 5 percent right above each change of tables and by one elsewhere. Our rows for touching pawns stand in the place of the pairs. Schedule, positions and seed are Z19's, its control, which ended at 4.8614. Z50, the same with shared parts of the relation table too, ended itself at a bar of 5.01 at step 20,000, where it had 5.0164 and Z19 5.0354. Parts make a run three to four times as hot, so only the end can judge this one",
+  "common": "tree",
+  "touch": true,
+  "bars": [[190000, 4.85]]
+}

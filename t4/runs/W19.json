@@ -1,10 +1,10 @@
 {
   "like": "W17",
   "name": "W19",
-  "what": "The hot run of the line that Z50 begins, whose three board tables learn together, with the parts that Z50 had. Parts make the shared directions three to four times as hot (V42 beside V44), so its rate is a quarter of W17's. It begins only if Z50 has passed its bars against Z19",
+  "what": "The hot run of the line that Z51 begins, whose three board tables learn together, with the parts that Z51 had and those of the relation table. Parts make the shared directions three to four times as hot (V42 beside V44), so its rate is a quarter of W17's. It begins only if Z51 has passed its bar against Z19",
   "lr": 0.00088,
   "seed": 572,
   "common": "tree",
   "kin": "all",
-  "start": {"run": "Z50"}
+  "start": {"run": "Z51"}
 }
