@@ -163,7 +163,7 @@ def folder(name, site=SITE):
 
 
 def files(site=SITE, more=(), older=0, seed=0, t91=None, random=None):
-    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE, STORED or FOLDERS. older: bytes of
+    """Every file that may be read: source, name, address, bytes, bytes from its start on that may be read, sum (empty when it does not matter). more: names in MORE, STORED or FOLDERS, "step-luxpack:extra" for one that joins another source than its own. older: bytes of
     the files in OLDER that join the games, or a little more, others for another seed. t91: "bt4" or "search" for the games of test91 alone, without January, under those labels, a list of months
     for these alone, or a package of STORED that takes the place of all games. random: so many of the files in RANDOM alone"""
     out = []
@@ -195,11 +195,12 @@ def files(site=SITE, more=(), older=0, seed=0, t91=None, random=None):
         add("games", f"older_{name}", dataset, f"{name}.relabel-BT4-tf13tune.binpack", size)
         older -= size
     for name in more:
+        name, _, to = name.partition(":")
         for step, number in store.steps(name) if name in STORED else ():
             f = json.loads(store.ask("GET", f"/packages/{number}/package_files"))[0]
-            out.append((STORED[name], f"{name}_{step}", f"{store.API}/projects/{store.PROJECT}/packages/generic/{name}/0.0.{step}/{f['file_name']}", f["size"], f["size"], ""))
+            out.append((to or STORED[name], f"{name}_{step}", f"{store.API}/projects/{store.PROJECT}/packages/generic/{name}/0.0.{step}/{f['file_name']}", f["size"], f["size"], ""))
         for path, size in folder(name, site) if name in FOLDERS else ():
-            out.append((FOLDERS[name], f"{name}_{path.rsplit('/', 1)[1]}", f"{site}/datasets/{DATASET}/resolve/main/{path}", size, size, ""))
+            out.append((to or FOLDERS[name], f"{name}_{path.rsplit('/', 1)[1]}", f"{site}/datasets/{DATASET}/resolve/main/{path}", size, size, ""))
         for k, (dataset, path, size) in enumerate(MORE.get(name, ())):
             add("extra", f"{name}_{k}", f"xushawn/{dataset}", path, size)
     return out

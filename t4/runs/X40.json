@@ -1,0 +1,45 @@
+{
+  "like": "X20",
+  "name": "X40",
+  "what": "X20 with our own positions at 15 percent of the weight in place of some 4: those one quiet move off our test games and those that our searches ask for, as a source of their own. On calm positions of our own games we stand 5 to 8 percent behind Stockfish 19's evaluation with 22 to 29 men, on Leela's games level or ahead, so it may be the openings of real games that our training lacks",
+  "more": [
+    "step-luxpack:extra",
+    "tree-luxpack"
+  ],
+  "sources": {
+    "games": {
+      "ring": 100000000,
+      "draws": 1
+    },
+    "sfm": {
+      "rows": 0.0319,
+      "weight": 0.01,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "sfe": {
+      "rows": 0.0131,
+      "weight": 0.005,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rm": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 20000000,
+      "draws": 4
+    },
+    "rr": {
+      "rows": 0.065,
+      "weight": 0.03,
+      "ring": 10000000,
+      "draws": 4
+    },
+    "ex": {
+      "rows": 0.2,
+      "weight": 0.15,
+      "ring": 30000000,
+      "draws": 4
+    }
+  }
+}
