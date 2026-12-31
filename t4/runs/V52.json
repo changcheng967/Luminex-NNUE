@@ -1,0 +1,10 @@
+{
+  "like": "V44",
+  "name": "V52",
+  "what": "The long cooling of the line whose readouts began as one, V44's recipe from the newest state of its hot run",
+  "seed": 552,
+  "start": {
+    "run": "W23",
+    "now": true
+  }
+}
