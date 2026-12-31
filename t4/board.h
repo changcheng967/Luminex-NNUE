@@ -599,6 +599,16 @@ DEV void put_w2(float* o, float* d, int q, int s) {   // one warp's share of a k
 
 DEV u32 inside(u32 byte) { return mul2(sub2_unit(byte, 0u), sub2_unit(0x5BF85BF8u, byte)); }   // half floats: 1.0 between the limits, 0.0 at 0 and at 255
 
+#if HEARD && LESS
+// Two squares of roots, 65025 at 1.0, as the second layer has heard them: in whole steps, HEARD - 1 less
+DEV u32 heard(u32 h) {
+    const float step = 65025.f / LEVELS;
+    return halves(fmaxf(rintf(lower(h) / step) - (HEARD - 1), 0.f) * step, fmaxf(rintf(upper(h) / step) - (HEARD - 1), 0.f) * step);
+}
+#else
+DEV u32 heard(u32 h) { return h; }
+#endif
+
 // Two lanes (2w and 2w + 1) of two views on their way back. x: the four roots' bytes as forward() left them. f: the second layer's weights of these lanes, z0 and z1: the
 // gradient at its outputs 0 to 7 and 8, all as the tensor cores want them, so that f * z times a root is the gradient in the lane's units over 1024. t0 and t1: the
 // same gradient turned round for the second layer's own weights, whose sums are d. a and b: the two views' words. n0, n1: the same numbers as half floats, a lane's for both views.
@@ -656,7 +666,7 @@ DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float*
     b = (v3 << 16) + v1 - 0x48000200u;
     n0 = add2((v1 << 16) + v0 + 0x1E006400u, 0xE600E600u);   // 1536 + n as the pattern of a half float, less 1536
     n1 = add2((v3 << 16) + v2 + 0x1E006400u, 0xE600E600u);
-    const u32 h0 = mul2(k0, SAYS == 2 ? k0 & 0x7FFF7FFFu : k0), h1 = mul2(k1, SAYS == 2 ? k1 & 0x7FFF7FFFu : k1);
+    const u32 h0 = heard(mul2(k0, SAYS == 2 ? k0 & 0x7FFF7FFFu : k0)), h1 = heard(mul2(k1, SAYS == 2 ? k1 & 0x7FFF7FFFu : k1));
     mma8(d[0], d[1], d[2], d[3], h0, h1, t0);
     mma8(d[4], d[5], d[6], d[7], h0, h1, t1);
 }

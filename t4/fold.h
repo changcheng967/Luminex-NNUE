@@ -186,9 +186,8 @@ extern "C" __global__ void gather(const uint4* mo, const uint4* ve, const int* a
         const int* const parts = at + (size_t)place * KIN;
         if (parts[0] < 0) continue;
         const size_t i = ((size_t)t * PLACES + place) * 4 + s;
-        const uint4 V = ve[i];
-        if (!(V.x | V.y | V.z | V.w)) continue;   // nothing has ever taught these lanes
-        const uint4 M = mo[i];
+        const uint4 V = ve[i], M = mo[i];
+        if (!(V.x | V.y | V.z | V.w | M.x | M.y | M.z | M.w)) continue;   // nothing has ever taught these lanes. The square of a small gradient rounds to nought long before the gradient does
         const u32 w[4] = {M.x, M.y, M.z, M.w}, c[4] = {V.x, V.y, V.z, V.w};
         for (int k = 0; k < KIN && parts[k] >= 0; ++k) {
             const size_t to = (size_t)parts[k] * 256 + lane * 8;
