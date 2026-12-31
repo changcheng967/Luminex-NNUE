@@ -1,7 +1,7 @@
 {
   "like": "V44",
   "name": "V53",
-  "what": "The long cooling of the line with one board table and our rows for the men that are gone, V44's recipe from its hot run's newest state, once that has 120,000 steps",
+  "what": "The long cooling of the line with one board table and our rows for the men that are gone, V44's recipe from its hot run's newest state, once that has 180,000 steps",
   "counts": true,
   "regions": [
     0,
@@ -107,6 +107,6 @@
   "seed": 553,
   "start": {
     "run": "W24",
-    "from": 120000
+    "from": 180000
   }
 }
