@@ -1,0 +1,8 @@
+{
+  "like": "W19",
+  "name": "W20",
+  "what": "W19 from the same end, the rows' own weights at W17's rate, four times as high, and the shared parts at a quarter of that, which is W19's rate for them. What a run learns goes with the sum of its rate, and without parts a step still counted in full at 35.2e-4 (V33 beside V32 and V34). So this one asks whether the rows themselves want that rate while the parts keep the tables together at theirs",
+  "lr": 0.00352,
+  "parts": 0.25,
+  "seed": 573
+}

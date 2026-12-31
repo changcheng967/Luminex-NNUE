@@ -142,11 +142,12 @@ class Pairs:
         self.k_parts.step(self.kin, self.dkin, None, rate, b1, b2, eps, root)
         self.k_whole(self.hi, self.lo, self.eight, self.at, self.kin["w"], grid=640, block=256)
 
-    def step(self, gx, o, uses, counts, gain, *how):
+    def step(self, gx, o, uses, counts, gain, *how, parts=1.0):
+        """parts: the rate of the shared parts over that of the rows' own"""
         with self.timer("relation rows' gradients"):
             self.add(gx, o, uses, counts)
         with self.timer("relation table's step"):
             self.move(gx, gain, *how)
         if self.kin:
             with self.timer("shared parts of attacks"):
-                self.move_kin(*how[:5])
+                self.move_kin(how[0] * parts, *how[1:5])

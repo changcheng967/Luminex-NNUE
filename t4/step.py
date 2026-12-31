@@ -306,8 +306,8 @@ class Step:
         rec[:, 26] |= down.byte() << 6 | up.byte() << 7
         return rec
 
-    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS):
-        self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm, self.betas, self.eps = lr, steps, tail, relation, done, warm, tuple(betas), eps
+    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS, parts=1.0):
+        self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm, self.betas, self.eps, self.parts_mult = lr, steps, tail, relation, done, warm, tuple(betas), eps, parts
         self.opt = self.tail.optimizer(lr, tail, decay, self.betas, eps)
         if self.quick:
             q = self.quick
@@ -344,9 +344,9 @@ class Step:
             dw2, dbias = self.board.backward(o, self.lists.lists, gz, o.view_slot.view(2, n), rate, *how, root, seed * 1000003 + t, self.done, lazy, first)
             self.behind = self.behind or lazy
             if self.board.common:
-                self.board.step_common(rate, *how, root)
+                self.board.step_common(rate * self.parts_mult, *how, root)
         if not self.engine and not self.school:
-            self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[self.board.shared], rate * self.rel_mult, *how, root, seed * 1000003 + t)
+            self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[self.board.shared], rate * self.rel_mult, *how, root, seed * 1000003 + t, parts=self.parts_mult)
         with T("small layers"):
             self.tail.set_grads(grads, dw2, dbias)
             for k in QUICK if self.quick else ():
