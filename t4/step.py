@@ -310,13 +310,18 @@ class Step:
         rec[:, 26] |= down.byte() << 6 | up.byte() << 7
         return rec
 
-    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS, parts=1.0):
+    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS, parts=1.0, near=False):
+        """near: the second layer's weights have parts that all eight readouts share, each half of them and each pair, so that neighbouring numbers of men learn from each other. A part is no number of its own,
+        each of its moves goes straight into the weights of its readouts"""
         self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm, self.betas, self.eps, self.parts_mult = lr, steps, tail, relation, done, warm, tuple(betas), eps, parts
         self.opt = self.tail.optimizer(lr, tail, decay, self.betas, eps)
         if self.quick:
             q = self.quick
             self.opt.add_param_group(dict(params=[q.W3, q.Wo], lr=lr * tail, weight_decay=decay))
             self.opt.add_param_group(dict(params=[q.b2, q.b3, q.bo], lr=lr, weight_decay=0.0))
+        self.near = [torch.zeros(n, *self.tail.W2.shape[1:], device=self.dev) for n in (1, 2, 4)] if near else []
+        if near:
+            self.opt.add_param_group(dict(params=self.near, lr=lr * tail, weight_decay=0.0))
         self.base = [g["lr"] for g in self.opt.param_groups]
         self.fresh = True
 
@@ -360,7 +365,12 @@ class Step:
                 getattr(self.quick, k).grad = self.first[4][k]
             for g, b in zip(self.opt.param_groups, self.base):
                 g["lr"] = b * f
+            for x in self.near:
+                x.grad = self.tail.W2.grad.unflatten(0, (len(x), -1)).sum(1)
             self.opt.step()
+            for x in self.near:
+                self.tail.W2 += x.repeat_interleave(len(self.tail.W2) // len(x), 0)
+                x.zero_()
             for k, x in (self.others or {}).items():   # nobody has taught them, but the decay has made them smaller
                 getattr(self.tail, k)[self.shut] = x
             if self.open is not None:

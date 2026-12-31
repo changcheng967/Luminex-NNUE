@@ -395,20 +395,15 @@ def spread(net):
     return new
 
 
-def drawn(net, gates=None, seed=1, alike=False, one=False):
+def drawn(net, gates=None, seed=1, alike=False):
     """A network that knows nothing yet: the board table drawn at random, the relation table and the first layer's bias at nought. The given one lends its vocabularies. gates: the form.
-    alike: all 96 blocks begin with the same 768 rows, so that a lane, which the second layer reads alike for every block, means the same in each of them from the start.
-    one: the eight readouts begin as copies of one, so that a lane means the same to each of them too. Drawn apart they pull the rows of neighbouring numbers of men in directions that have nothing to do with each other"""
+    alike: all 96 blocks begin with the same 768 rows, so that a lane, which the second layer reads alike for every block, means the same in each of them from the start"""
     new, blocks = copy.copy(net), BOARD_ROWS // 768
     new.board = (torch.randn(768 if alike else BOARD_ROWS, L1, generator=torch.Generator().manual_seed(seed)) * 0.2).repeat(blocks if alike else 1, 1)
     if gates == "pawns":   # half as many rows for each lane, so each is larger
         new.board = (new.board * 1.4).masked_fill(shut("cpu").repeat(blocks, 1), 0)
     new.bias, new.rel, new.gates = torch.zeros(L1), torch.zeros(net.rel.shape), gates
-    new = fresh(new, L1 if GATES[gates] == 1 else 2 * L1, seed + 1)
-    for name in ("W2", "b2", "W3", "b3", "Wo", "bo") if one else ():
-        first = getattr(new, name)[:1]
-        setattr(new, name, first.expand(BUCKETS, *first.shape[1:]).clone())
-    return new
+    return fresh(new, L1 if GATES[gates] == 1 else 2 * L1, seed + 1)
 
 
 def count(*n):

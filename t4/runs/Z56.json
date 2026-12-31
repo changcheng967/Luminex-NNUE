@@ -2,12 +2,12 @@
   "like": "Z52",
   "name": "Z56",
   "what": "Z52 with eight readouts that begin as copies of one. Until now a run from nothing drew each of them apart. Of the eight directions in which a readout looks at the lanes, the readouts for 9 to 12 and for 13 to 16 men share 0.13 in Q44, the network of the line that grew up from nothing, and 0.37 in Q4, whose readouts all came out of one, 0.48 and 0.71 at 24 and 25 men: least where the board's tables change, and there Q44's line lags. The shared parts of the tables are moved in every eighth step (fold.h), as in Z55",
-  "drawn": "one",
   "fold": 8,
   "bars": [
     [
       190000,
       4.9
     ]
-  ]
+  ],
+  "origin": 0
 }
