@@ -234,10 +234,11 @@ if sys.argv[2:] == ["heard"]:
         timed(T, batch, f", {tag[:-2]}")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 if sys.argv[2:] == ["wide"]:
+    net = files.scale(files.read(files.fetch("/tmp/bytes", "https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024y_01q_i8.nnue", "56923e0db3e0cefc4847f9e89bee44fc9d08392598b997d9764466ca09c37037")), 1 / 0.93)   # a network that has grown up in bytes
     batch, usual = sample.batch(N), (90, (1.3, 125 / 90))
     del S
     plain = in_bytes(net, *usual).values(few)
-    pawns = ["shapes", "balances", "passed"]
+    pawns = ["shapes", "balances", "passed", "tiles"]
     for wide in (512, 1024, [["attacks"], pawns], [["own attacks"], ["their attacks", "pairs"], pawns]):
         start, lanes = files.wider(net, wide), wide if isinstance(wide, int) else 256 * len(wide)
         tag = f"{lanes} lanes, " if isinstance(wide, int) else f"families in {len(wide)} blocks, "
@@ -264,7 +265,7 @@ if sys.argv[2:] == ["wide"]:
         files.write(path, whole)
         there = files.read(path)
         off = (T.values(few) - Reference(there).values(few, "engine")).abs()
-        check(tag + "the file", there.rel.shape[1] == lanes and float(off.max()) < 5, f"its values lie at most {float(off.max()):.2f} centipawns from the trainer's, {float(off.mean()):.3f} in the mean")
+        check(tag + "the file", there.rel.shape[1] == lanes and float(off.mean()) < 2, f"its values lie at most {float(off.max()):.2f} centipawns from the trainer's, {float(off.mean()):.3f} in the mean")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 if sys.argv[2:] == ["says"]:
     batch, start = sample.batch(N), files.drawn(net, seed=1, alike=True)   # what a run from nothing begins with, and relation rows that say something

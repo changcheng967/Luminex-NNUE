@@ -1,0 +1,11 @@
+{
+  "like": "V49",
+  "name": "V51",
+  "what": "W25's hot state with relation rows on 512 lanes cooled just as V49 cooled W21's with 256: 110,000 steps from 17.6e-4 without teachers and shared parts. V49 ended at 4.8175. The 46,000 hot steps more are worth 0.1 to 0.4 percent, so what lies under 4.814 is the wider rows' work, and they have to win 1.1 percent for their price in speed",
+  "wide": 512,
+  "start": {
+    "run": "W25",
+    "from": 30000
+  },
+  "minutes": 170
+}

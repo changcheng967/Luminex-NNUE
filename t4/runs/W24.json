@@ -1,7 +1,7 @@
 {
-  "like": "W19",
+  "like": "W21",
   "name": "W24",
-  "what": "The hot run of the line with one board table and our rows for the men that are gone, out of Z57, if that is the better start. Its rates are W20's, since V47, V48 and V49 stood level",
+  "what": "The hot run of the line with one board table and our rows for the men that are gone, out of Z57, if that is the better start. W21's recipe, the fastest of three that ended level at equal time: 35.2e-4, no shared parts, since one table cannot grow apart from others",
   "counts": true,
   "regions": [
     0,
@@ -104,12 +104,9 @@
       31
     ]
   ],
-  "common": "all",
   "seed": 582,
   "start": {
     "run": "Z57"
   },
-  "minutes": 170,
-  "lr": 0.00352,
-  "parts": 0.25
+  "minutes": 170
 }
