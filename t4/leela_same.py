@@ -62,7 +62,7 @@ def main(judge=None, most=10_000):
             moves[i, :len(r["moves"])] = [code(r["board"], m) for m in r["moves"]]
             liked[i, :len(r["moves"])] = r["levels"]
         levels = torch.zeros((n, wide), dtype=torch.uint8, device=judge.dev)
-        q, d, best = (x.double().cpu().numpy() for x in judge(torch.from_numpy(rows).to(judge.dev), torch.from_numpy(moves).to(judge.dev), levels))
+        q, d, best = (x.float().cpu().double().numpy() for x in judge(torch.from_numpy(rows).to(judge.dev), torch.from_numpy(moves).to(judge.dev), levels))
         value, draw = 50 * (q - [r["value"] for r in old]), 100 * (d - [r["drawn"] for r in old])   # in points of 100
         same = 100 * np.mean(best == [r["moves"].index(r["best"]) for r in old])
         level = np.abs(levels.cpu().numpy() - liked)[moves >= 0].mean()
