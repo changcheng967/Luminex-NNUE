@@ -5,6 +5,7 @@ import os
 import torch
 
 from cuda import Module
+from parts import Parts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LANES, TILES, BLOCKS, ROWS, OUTS = 1024, 32, 96, 768, 9   # nine outputs: eight neurons and the draw head
@@ -119,6 +120,7 @@ class Board:
         self.tiles = torch.arange(TILES, dtype=torch.int32, device=dev)
         self.common = {k: zero(torch.float32, COMMON[common], TILES, ROWS, 32) for k in ("w", "m", "v", "x")} if common else None   # the shared parts, their two moments and the second one's largest value
         self.common_words, self.dcommon = (zero(torch.int32, COMMON[common], TILES, ROWS, 16), zero(torch.float32, COMMON[common], TILES, ROWS, 32)) if common else (None, None)
+        self.parts = Parts() if common else None
         self.xf, self.xb = _tensor_core_index(dev, GATES[gates] == 1)
 
     # weights: fp32 [blocks * rows, lanes] and back
@@ -147,13 +149,7 @@ class Board:
 
     def step_common(self, rate, b1, b2, eps, root):
         """The shared parts' own step from what backward() has added up, by the rule of the other rows"""
-        c, g = self.common, self.dcommon
-        c["m"].mul_(b1).add_(g, alpha=1 - b1)
-        c["v"].mul_(b2).addcmul_(g, g, value=1 - b2)
-        torch.maximum(c["x"], c["v"], out=c["x"])
-        c["w"].addcdiv_(c["m"], c["x"].sqrt().mul_(root).add_(eps), value=-rate)
-        self.renew_common()
-        g.zero_()
+        self.parts.step(self.common, self.dcommon, self.common_words, rate, b1, b2, eps, root)
 
     @staticmethod
     def folded(w, common):

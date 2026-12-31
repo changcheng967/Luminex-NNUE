@@ -14,6 +14,7 @@ import os
 import torch
 
 from cuda import Module, Timer
+from parts import Parts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROWS, TILES, HOT, MID, USES, SMS = 121724, 8, 1016, 32768, 96, 40   # ROWS as V8 has them, a larger vocabulary has more
@@ -41,6 +42,7 @@ class Pairs:
         self.parts = kin[0].to(dev) if kin else None
         self.kin = {k: torch.zeros((kin[1], 256), device=dev) for k in ("w", "m", "v", "x")} if kin else {}   # the shared parts, their two moments and the second one's largest value
         self.k_whole, self.dkin = (self.mod.kernel("whole_rows", carveout="cache"), torch.zeros((kin[1], 256), device=dev)) if kin else (None, None)
+        self.k_parts = Parts() if kin else None
         self.find_parts()
 
     # ---- the order
@@ -137,13 +139,8 @@ class Pairs:
 
     def move_kin(self, rate, b1, b2, eps, root):
         """The shared parts' own step after move(), by the same rule, and what the forward pass reads of their rows"""
-        c, g = self.kin, self.dkin
-        c["m"].mul_(b1).add_(g, alpha=1 - b1)
-        c["v"].mul_(b2).addcmul_(g, g, value=1 - b2)
-        torch.maximum(c["x"], c["v"], out=c["x"])
-        c["w"].addcdiv_(c["m"], c["x"].sqrt().mul_(root).add_(eps), value=-rate)
-        g.zero_()
-        self.k_whole(self.hi, self.lo, self.eight, self.at, c["w"], grid=640, block=256)
+        self.k_parts.step(self.kin, self.dkin, None, rate, b1, b2, eps, root)
+        self.k_whole(self.hi, self.lo, self.eight, self.at, self.kin["w"], grid=640, block=256)
 
     def step(self, gx, o, uses, counts, gain, *how):
         with self.timer("relation rows' gradients"):
