@@ -1,0 +1,20 @@
+{
+  "like": "V53",
+  "steps": 50000,
+  "seed": 541,
+  "start": {
+    "run": "Z57"
+  },
+  "name": "X43",
+  "what": "X44 with games' positions weighed by how often our searches ask for their number of men and what an error costs there, L10's numbers. Leela's games give 21 percent of the weight to 30 men and more and 18 to fewer than 9, our searches ask for 3 and 8. In the form with three tables that won nothing (-1.4 +- 1.6 Elo in two tests), since each phase had room of its own. One table shares it",
+  "men": [
+    0.2,
+    1.0,
+    1.1,
+    1.3,
+    1.6,
+    1.95,
+    1.55,
+    0.25
+  ]
+}
