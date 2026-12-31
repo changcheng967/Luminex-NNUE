@@ -16,8 +16,7 @@ import sample   # noqa: E402
 from board import BLOCKS, LANES, ROWS, Board   # noqa: E402
 from cuda import Timer   # noqa: E402
 from rows import attack_table   # noqa: E402
-from rows import kin as kin_rows   # noqa: E402
-from step import Step, both_tables   # noqa: E402
+from step import Step, both_tables, kin_rows   # noqa: E402
 
 N, K, FROM, LR, RELATION, PARTS, EPS, B1, B2, dev, bad = 131072, 8, 1000, 8.8e-4, 4.0, 0.5, 5e-8, 0.9, 0.999, "cuda", []
 usual = dict(one=90, tops=(1.3, 125 / 90), margin=0.25, push=4, over=1)
