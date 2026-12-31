@@ -38,10 +38,11 @@ alone, under BT4's labels ("bt4") or the values of Leela's own search ("search")
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
 regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `plain`, for a finishing run: the file is for an engine whose activation is a lane times itself,
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
-18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `draw`: so many times as often a game's position of each of these bands is drawn, while they count as before. `teacher` (a finished run or a list of them that take turns, a share and "slopes"): so much of the slope that a position's loss has at that network's value is taken off its slope here, and a cooling run takes the share down with its rate unless "kept" stands behind, see teach.py. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. A run that starts from one with another number of steps to 1.0 keeps all sums as they are and moves the activation's limit, see limit_at() in net.py. `bars`: [[step, limit], ...], the run ends by itself where the mean of its calm rulers stands above the newest of these limits. `common`: the blocks of the board table learn with parts that they share, all of them ("all"), those of a number of men ("men") or "both", those of a place of the king ("kings") or all three kinds ("tree"), also those of a neighbourhood of the king ("near"), and with "ways" rows of the men by their way from the king too, see COMMON in board.h. `kin`: the rows of attacks learn with parts that they share, by the kinds of both men and the victim's square, the attacker's, or the way between them, and with "all" the other rows of that table too, see kin() in rows.py. `parts`: the rate of all these parts over that of the rows' own weights, `fold`: 8 moves them in every eighth step alone, see fold.h. `school`: [from, to], the run learns from positions with so many men alone, one of the three numbers of men that have a board table and readouts of their own, and what the others use stays as it is, the relation table too. `start` may have {"run": NAME, "with": {OTHER: 0, 1 or 2}}: the board rows and readouts of 26 men and more (0), of 13 to 25 (1) or of fewer (2) come from the ends of other runs, which had one start and went to such schools. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `touch`: rows for the exact pawns on two by two squares in which pawns touch in the place of the pairs, see TOUCH in rows.h, which begin in the same way. `wake`: a lane that moves in fewer than this share of the positions with one of the three numbers of men gets new rows there before the first step, see wake.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
+18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `draw`: so many times as often a game's position of each of these bands is drawn, while they count as before. `teacher` (a finished run or a list of them that take turns, a share and "slopes"): so much of the slope that a position's loss has at that network's value is taken off its slope here, and a cooling run takes the share down with its rate unless "kept" stands behind, see teach.py. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. A run that starts from one with another number of steps to 1.0 keeps all sums as they are and moves the activation's limit, see limit_at() in net.py. `bars`: [[step, limit], ...], the run ends by itself where the mean of its calm rulers stands above the newest of these limits. `common`: the blocks of the board table learn with parts that they share, all of them ("all"), those of a number of men ("men") or "both", those of a place of the king ("kings") or all three kinds ("tree"), also those of a neighbourhood of the king ("near"), and with "ways" rows of the men by their way from the king too, see COMMON in board.h. `kin`: the rows of attacks learn with parts that they share, by the kinds of both men and the victim's square, the attacker's, or the way between them, and with "all" the other rows of that table too, see kin() in rows.py. `parts`: the rate of all these parts over that of the rows' own weights, `fold`: 8 moves them in every eighth step alone, see fold.h. `heard`: the second layer hears four neighbouring lanes only where one of them says at least so many steps, [steps, "less"]: each lane says steps - 1 less, see HEARD and LESS in board.h. `school`: [from, to], the run learns from positions with so many men alone, one of the three numbers of men that have a board table and readouts of their own, and what the others use stays as it is, the relation table too. `start` may have {"run": NAME, "with": {OTHER: 0, 1 or 2}}: the board rows and readouts of 26 men and more (0), of 13 to 25 (1) or of fewer (2) come from the ends of other runs, which had one start and went to such schools. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `touch`: rows for the exact pawns on two by two squares in which pawns touch in the place of the pairs, see TOUCH in rows.h, which begin in the same way. `wake`: a lane that moves in fewer than this share of the positions with one of the three numbers of men gets new rows there before the first step, see wake.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "from": STEP} too, but no earlier one, and {"run": NAME, "at": STEP} a certain one, which store.forget() has to
 be told to keep."""
 import argparse
+import gc
 import glob
 import json
 import math
@@ -60,6 +61,7 @@ import curve
 import heldout
 import net as files
 import store
+from board import levels, quiet
 from feed import KINDS, SOURCES, Feed
 from feed import files as feed_files
 from ref import Reference
@@ -76,7 +78,7 @@ START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two l
 BATCHES = 160   # from which the curves of a loss are read
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher", "touch", "kin", "school", "wake", "parts", "fold")
+MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher", "touch", "kin", "school", "wake", "parts", "fold", "heard")
 
 
 def usual(rec, value, quick):
@@ -274,6 +276,19 @@ class Job:
         if self.run.get("counts"):
             self.net.counts = done or other and read_run(file_of(other[0])).get("counts")
             self.net = self.net if self.net.counts else files.with_counts(self.net)
+        if self.run.get("heard") and not done and self.run["heard"] != (theirs.get("heard") if other else self.run.get("drawn") and self.run["heard"]):   # the lanes in a new order, by what a batch says
+            rec, least = torch.cat(tuple(self.sets.values())), 255 * math.sqrt((quiet(self.run["heard"])[0] - 0.5) / levels(self.run["bytes"]["one"]))
+            rec = rec[torch.randperm(len(rec), generator=torch.Generator().manual_seed(self.run["seed"]))[:self.run["positions"]].to(rec.device)]
+            S = Step(self.net, self.run["positions"], bytes=self.run["bytes"], engine=True)
+            S.choose(rec)
+            o = S.forward(rec, torch.ones(len(rec), device=S.dev))[1]
+            on = S.board.roots()[o.view_slot.long()] >= least
+            self.net = files.ordered(self.net, on)
+            say(f"a lane says {quiet(self.run['heard'])[0]} steps and more in {float(on.float().mean()):.1%} of the views")
+            del S, o, on
+            gc.collect()
+            torch.cuda.empty_cache()
+        self.net.heard = self.run.get("heard", 0)
         self.S = self.new_step(done)
         self.told, self.told_at, self.saved_at, self.sum = done, time.time(), time.time(), torch.zeros((), device=self.S.dev)
         if done:
@@ -496,7 +511,9 @@ class Job:
         whole = network(self.net, *S.tables(), S.tail.state())
         whole.bytes = S.in_steps()
         clipped = files.write(path, whole)
-        E = Reference(files.read(path), rows=S.rows, plain=self.run.get("plain", False))
+        written = files.read(path)
+        written.heard = self.run.get("heard", 0)
+        E = Reference(written, rows=S.rows, plain=self.run.get("plain", False))
         for tag, rec in self.sets.items():
             mine, its = S.values(rec), E.values(rec, "engine")
             if S.quick and tag == "TREE":   # positions out of a search, where a quick look is used

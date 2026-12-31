@@ -100,6 +100,16 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #ifndef INWARD
 #define INWARD 0
 #endif
+// With HEARD, for lanes in bytes, the second layer hears four neighbouring lanes of a view only where one of them says at least so many steps (of LEVELS), and then all four in full. Else they count as
+// silent there and learn nothing. So an engine need not read them: most lanes are silent in most positions, and most of the others whisper. The lanes stand in an order that brings those together which
+// are silent in the same positions, see ordered() in net.py. Skipping inputs that are nought: Stockfish (AndrovT, 2023), and before it circuits for neural networks (Albericio and others 2016)
+#ifndef HEARD
+#define HEARD 0
+#endif
+// With HEARD and LESS each lane says HEARD - 1 steps less, down to nothing, so that it falls silent by itself, and a group of four that nears its limit has nothing left to say at once
+#ifndef LESS
+#define LESS 0
+#endif
 // With BYTES, what a lane says to the second layer. 0: its square, cut off at 0 and 1. 1: the square of the place that its whole sum has in a turn of 256 steps, counted from -1 to 1. A turn ends as the
 // next one begins, so a sum that comes round is no error, there are no windows, and every lane speaks and learns in every position. 2: its square with its own sign, cut off at -1 and 1. With both the
 // roots' bytes are 128 and about 127 times that number. Activations with a period: Ni and others 2021 again, Sitzmann and others 2020 (SIREN)
@@ -143,6 +153,25 @@ DEV int shared_by(int b, int k, int& row) {
 DEV void mma8(float& d0, float& d1, float& d2, float& d3, u32 a0, u32 a1, u32 b0) {
     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};\n"
                  : "+f"(d0), "+f"(d1), "+f"(d2), "+f"(d3) : "r"(a0), "r"(a1), "r"(b0));
+}
+
+DEV float lower(u32 a);
+DEV float upper(u32 a);
+DEV u32 halves(float a, float b);
+// With HEARD: a view's four lanes, whose steps are the half floats of a and b, in the bytes at `at` and at + 8 of x and y. Marks of sums that stray stay, since those are pushed back all the same
+DEV void listen(u32& a, u32& b, u32& x, u32& y, int at) {
+    float s[4] = {lower(a), upper(a), lower(b), upper(b)};
+    const float most = fmaxf(fmaxf(s[0], s[1]), fmaxf(s[2], s[3]));
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        u32& marks = j < 2 ? x : y;
+        const int k = at + 8 * (j & 1);
+        const bool quiet = (LESS ? s[j] : most) < (float)HEARD;
+        s[j] = quiet ? 0.f : LESS ? s[j] - (float)(HEARD - 1) : s[j];
+        if (quiet && (marks >> k & 255u) > 4u) marks &= ~(255u << k);
+    }
+    a = halves(s[0], s[1]);
+    b = halves(s[2], s[3]);
 }
 
 // Two half floats in a word
@@ -407,6 +436,12 @@ extern "C" __global__ __launch_bounds__(FW * 32, 1) void forward(const uint4* hi
                 c.y = turned(a0.y, a1.y, r0.y, r1.y, d[1], win, rel_win, margin, leak, m0, m1, h0[1], h1[1]);
                 c.z = turned(a0.z, a1.z, r0.z, r1.z, d[2], win, rel_win, margin, leak, m0, m1, h0[2], h1[2]);
                 c.w = turned(a0.w, a1.w, r0.w, r1.w, d[3], win, rel_win, margin, leak, m0, m1, h0[3], h1[3]);
+#if HEARD
+                listen(h0[0], h0[1], c.x, c.y, 0);
+                listen(h1[0], h1[1], c.x, c.y, 16);
+                listen(h0[2], h0[3], c.z, c.w, 0);
+                listen(h1[2], h1[3], c.z, c.w, 16);
+#endif
             } else {
                 c.x = activate(a0.x, a1.x, d[0], h0[0], h1[0]);
                 c.y = activate(a0.y, a1.y, d[1], h0[1], h1[1]);

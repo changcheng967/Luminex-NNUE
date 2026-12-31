@@ -1,8 +1,8 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
-    python t4/step_test.py FOLDER [bytes | counts | says | common]
+    python t4/step_test.py FOLDER [bytes | counts | says | common | heard]
                                                           the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone. counts:
                                                           rows for the men that are gone, and one block for all numbers of men, alone. says: what else a lane in a byte can say, alone. common: rows
-                                                          that all blocks of the board table share, alone"""
+                                                          that all blocks of the board table share, alone. heard: groups of lanes that the second layer passes over, alone"""
 import json
 import math
 import os
@@ -204,6 +204,18 @@ if sys.argv[2:] == ["common"]:
         compare(T, both, 20, tag=tag, room=2)
         if T.bytes:
             del T.windows
+        timed(T, batch, f", {tag[:-2]}")
+    raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
+if sys.argv[2:] == ["heard"]:
+    batch = sample.batch(N)
+    del S
+    for least in (3, 12, (3, "less"), (12, "less")):
+        tag, both = f"heard {least}, ", types.SimpleNamespace(**vars(net))
+        both.heard = least
+        T = in_bytes(both, 90, (1.3, 125 / 90))
+        T.board.push, T.board.margin = 0.0, -1e9
+        compare(T, both, 20, tag=tag, room=2)
+        del T.windows
         timed(T, batch, f", {tag[:-2]}")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 if sys.argv[2:] == ["says"]:

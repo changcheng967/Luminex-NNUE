@@ -32,7 +32,7 @@ import torch.nn.functional as F
 
 import heldout
 import net as N
-from board import GATES, levels, relation_lanes
+from board import GATES, levels, quiet, relation_lanes
 from rows import Rows
 
 DRAW = 1e-3   # the draw head's share of the loss
@@ -151,7 +151,7 @@ class Reference:
             self.whole[name], self.scales[name] = q.to(device).float(), s.to(device)
             self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(127 if name != "W2" else self.levels if self.bytes else 128 if plain else 127))).to(device)
         self.plain, self.rows = plain, rows or Rows(net.pawn, net.baln, device, getattr(net, "regions", None), getattr(net, "counts", False), getattr(net, "touch", False))
-        self.gates = getattr(net, "gates", None)
+        self.gates, (self.heard, self.less) = getattr(net, "gates", None), quiet(getattr(net, "heard", 0))
         self.shared = relation_lanes(self.gates, device)
 
     def lanes(self, rec, rounding="float"):
@@ -182,6 +182,9 @@ class Reference:
         white, bucket = (rec[:, 26] & 1).bool(), ((rec[:, 27].long() - 1) >> 2).repeat(2)
         half = torch.cat((~white, white)).long()   # 0 for the side to move's view
         h, most = (byte_steps(x, self.levels, self.bytes[0], self.says), self.levels) if self.bytes else (pairs(x), 64) if GATES[self.gates] == 1 else (fours(x), 128) if self.gates else (plain_steps(x), 128) if self.plain else (steps(x), 127)
+        if self.heard:   # see HEARD in board.h
+            four = h.view(len(h), -1, 4)
+            h = ((four - self.less * (self.heard - 1)) * ((four if self.less else four.amax(2, keepdim=True)).detach() >= self.heard)).view_as(h)
         each = h.shape[1]
         if rounding == "engine":
             h, W2, Wd = h.double(), self.eight("W2", P), P["Wd"].double() / most
