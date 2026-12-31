@@ -14,7 +14,7 @@ any of its GPU checks):
 
 usage: python check_grid.py [--engine-header PATH] [--trainer PATH]
        (defaults: $NNUE_ENGINE_HEADER, else src/nnue_kernels.h of a Luminex checkout beside this repository;
-        resident_train.py beside this file. CI fetches the header from Luminex main.)"""
+        resident_train.py beside this file. CI fetches the header of the last Luminex whose lanes have 16 bits.)"""
 import argparse
 import os
 import re
