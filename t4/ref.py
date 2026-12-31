@@ -10,7 +10,7 @@
 
 rec is uint8 [n, 32] on the card: the occupied squares, a code of four bits for each man, the label at byte 24, the flags at 26, the number of men at 27.
 
-The network. x is the bias plus the view's rows of the board table, and on the first 256 lanes also its rows of the relation table, whose sum is cut off at 511 steps of 1/128. h = c * c in whole steps of 1/127
+The network. x is the bias plus the view's rows of the board table, and on the first 256 lanes, or on several times as many, also its rows of the relation table, whose sum is cut off at 511 steps of 1/128. h = c * c in whole steps of 1/127
 with c = clamp(x, 0, 1). The number of men picks one of eight readouts, four numbers of men to each. z is the second layer over the lanes of the side to move's view and of
 the other one (its weights 0 to 1,023 and 1,024 to 2,047), then come clamp(z, 0, 1) squared, 8 to 32, the same activation, 32 to 1 and the factor 300. The draw head has 2,048
 weights for each bucket too, and pd times the value's size over 400 is added to its logit (the value gets no gradient from it).
@@ -152,7 +152,7 @@ class Reference:
             self.unit[name] = torch.from_numpy(np.float32(1) / (s.numpy() * np.float32(127 if name != "W2" else self.levels if self.bytes else 128 if plain else 127))).to(device)
         self.plain, self.rows = plain, rows or Rows(net.pawn, net.baln, device, getattr(net, "regions", None), getattr(net, "counts", False), getattr(net, "touch", False))
         self.gates, (self.heard, self.less) = getattr(net, "gates", None), quiet(getattr(net, "heard", 0))
-        self.shared = relation_lanes(self.gates, device)
+        self.shared = relation_lanes(self.gates, device, self.rel.shape[1])
 
     def lanes(self, rec, rounding="float"):
         board, rel, cnt, _ = self.rows(rec)

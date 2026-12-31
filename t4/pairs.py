@@ -95,10 +95,14 @@ class Pairs:
 
     def weights(self):
         """int32 [rows, 256] in 1 / 2^27 by row"""
-        hi, lo = self.by_row(self.hi), self.by_row(self.lo)
+        hi, lo = self.halves()
         low = lambda x: x << 16 >> 16   # noqa: E731
         a, b = low(hi), (hi - low(hi)) >> 16
         return torch.stack((a * 65536 + low(lo), b * 65536 + (lo >> 16)), -1).flatten(1)
+
+    def halves(self):
+        """The words of the weights' upper and lower halves by row, see weights()"""
+        return self.by_row(self.hi), self.by_row(self.lo)
 
     @staticmethod
     def folded(w, common, parts):
@@ -151,3 +155,44 @@ class Pairs:
         if self.kin:
             with self.timer("shared parts of attacks"):
                 self.move_kin(how[0] * parts, *how[1:5])
+
+
+class Wide:
+    """Relation rows that reach several times 256 lanes: as many tables of Pairs side by side, in one order, so that one list of a view's rows serves them all. Its parts come out with all lanes of a row one after the other"""
+    def __init__(self, tables):
+        if any(t.kin for t in tables):
+            raise ValueError("shared parts of attacks are made for 256 lanes")
+        self.tables, self.kin, self.parts = tables, {}, None
+
+    place = property(lambda self: self.tables[0].place)
+
+    def each(self, x, many):
+        """The tables and their share of something that has `many` entries for each of them"""
+        return ((t, x[i * many:(i + 1) * many]) for i, t in enumerate(self.tables))
+
+    def arrange(self, many):
+        for t in self.tables:
+            t.arrange(many)
+
+    def load(self, w32):
+        for t, w in zip(self.tables, w32.split(256, 1)):
+            t.load(w)
+
+    def halves(self):
+        return tuple(torch.cat(x, 1) for x in zip(*(t.halves() for t in self.tables)))
+
+    def state(self):
+        every = [t.state() for t in self.tables]
+        return {k: torch.cat([s[k] for s in every], 1) for k in PARTS}
+
+    def load_state(self, d):
+        for i, t in enumerate(self.tables):
+            t.load_state({k: d[k][:, 128 * i:128 * (i + 1)].contiguous() for k in PARTS})
+
+    def sums(self, o, uses, counts, xr):
+        for t, x in self.each(xr, TILES):
+            t.sums(o, uses, counts, x)
+
+    def step(self, gx, o, uses, counts, gain, *how, parts=1.0):
+        for (t, x), (_, unit) in zip(self.each(gx, TILES), self.each(gain, 256)):
+            t.step(x, o, uses, counts, unit, *how)

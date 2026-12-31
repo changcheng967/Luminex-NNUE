@@ -33,7 +33,9 @@ typedef unsigned char u8;
 #ifndef WIN
 #define WIN 1024 // groups before the 16-bit sums are moved into 32 bits. A gradient has about 2.5 units, so 16,384 of them stay far below the limit
 #endif
+#ifndef RT
 #define RT 8     // tiles whose lanes the relation table shares, 32 lanes each
+#endif
 #ifndef GT
 #define GT RT    // tiles whose gradients backward() writes out, all 32 for a test
 #endif

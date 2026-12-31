@@ -48,7 +48,7 @@ SHA256 = "f1a2ec1d80676988938382e289589e70d247cff8c63b046e90ce33b4b5f73cec"
 MAIN = (URL.replace("02q", "05q"), "1f6a05a464265c967d8a522885c7633e4d60310f8077c14f819caca64d7a7e42")   # the one whose size a new file's values get, since the search has been tuned with it
 
 L1, L2, L3, BUCKETS = 1024, 8, 32, 8
-LANES = 256                                        # the lanes that the relation table feeds
+LANES = 256                                        # the lanes that the relation table feeds, or several times as many
 BOARD_ROWS = 96 * 768
 ONE = [0, [*range(32)] * 3]                        # the regions of a network with one board table for all numbers of men, see REGIONS in rows.h. Its file has that table alone
 ATTACK_ROWS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ROWS, TOUCH_ROWS = 55960, 1296, 252, 10368, 1575
@@ -85,8 +85,8 @@ def fetch(folder, url=URL, sha256=SHA256, tries=5):
     raise ValueError(f"{url} did not come whole in {tries} tries")
 
 
-def header(rows, layout=2, bytes=None, board=BOARD_ROWS):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
-    return (b"LNY8" if bytes else b"LNT8", L1, L2, L3, board, BUCKETS, LANES, rows, *(bytes or (11, 4, 0)), layout)
+def header(rows, layout=2, bytes=None, board=BOARD_ROWS, lanes=LANES):   # L1, L2, L3, board rows, buckets, relation lanes and rows, log2 of the board's steps to 1.0 and of its steps in a relation step, pawn pairs in contact alone, layout
+    return (b"LNY8" if bytes else b"LNT8", L1, L2, L3, board, BUCKETS, lanes, rows, *(bytes or (11, 4, 0)), layout)
 
 
 def read(path):
@@ -108,9 +108,9 @@ def read(path):
             return torch.from_numpy(a.reshape(shape))
 
         head = numbers("<4s11i")
-        board, rows = head[4], head[7]
+        board, lanes, rows = head[4], head[6], head[7]
         net.bytes = head[8:11] if head[0] == b"LNY8" else None
-        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or head[:11] != header(rows, 2, net.bytes, board)[:11] or head[11] not in (2, 3, 4):
+        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or lanes not in (LANES, 2 * LANES, 4 * LANES) or head[:11] != header(rows, 2, net.bytes, board, lanes)[:11] or head[11] not in (2, 3, 4):
             raise ValueError(f"{path} is no network of this shape: {head}")
         net.counts = head[11] == 4   # layout 4 is layout 3 for a network that has rows for the men that are gone
         if board < BOARD_ROWS:
@@ -118,7 +118,7 @@ def read(path):
         elif head[11] > 2:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
             fact, classes = numbers("<2i")
             net.regions = [fact, list(numbers(f"<{96 * classes}B"))]
-        net.board, net.bias, net.rel = block(np.int8 if net.bytes else np.int16, board, L1), block(np.int32, L1), block(np.int8, rows, LANES)
+        net.board, net.bias, net.rel = block(np.int8 if net.bytes else np.int16, board, L1), block(np.int32, L1), block(np.int8, rows, lanes)
         net.board = torch.cat((net.board, net.board.new_zeros(BOARD_ROWS - board, L1)))
         if net.bytes:
             net.board, net.bias, net.rel = (t.float() / net.bytes[0] for t in (net.board, net.bias, net.rel))
@@ -428,8 +428,8 @@ def pieces(net, clipped=None):
     counts = getattr(net, "counts", False)
     regions = getattr(net, "regions", None) or ([0, list(range(96))] if counts else None)
     board, regions = (BOARD_ROWS // 3, None) if regions == ONE else (BOARD_ROWS, regions)
-    yield "header", struct.pack("<4s11i", *header(rows, 4 if counts else 3 if regions else 2, getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
-    for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
+    yield "header", struct.pack("<4s11i", *header(rows, 4 if counts else 3 if regions else 2, getattr(net, "bytes", None), board, net.rel.shape[1])) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
+    for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, net.rel.shape[1]))):
         if tuple(getattr(net, name).shape) != shape:
             raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")
         q, clipped[name] = in_file(net, name)
@@ -457,8 +457,8 @@ def write(path, net):
 def ordered(net, on):
     """The network with its lanes in an order in which those stand together, four by four, that are silent in the same positions, those of the relation table's lanes among themselves. It says the same. on:
     [n, lanes] whether a view hears a lane, bool. Each group begins with the lane that is heard least of those left, and takes the three that wake it least often. See HEARD in board.h"""
-    on, order = on.float(), []
-    for low, high in ((0, LANES), (LANES, L1)):
+    on, order, reach = on.float(), [], net.rel.shape[1]
+    for low, high in ((0, reach), (reach, L1)):
         x = on[:, low:high]
         mean, free = x.mean(0), torch.ones(high - low, dtype=torch.bool, device=x.device)
         for _ in range((high - low) // 4):
@@ -471,8 +471,15 @@ def ordered(net, on):
                 order.append(low + i)
     order = torch.tensor(order)
     both, new = torch.cat((order, L1 + order)), copy.copy(net)
-    new.board, new.rel, new.bias = net.board[:, order.to(net.board.device)], net.rel[:, order[:LANES].to(net.rel.device)], net.bias[order.to(net.bias.device)]
+    new.board, new.rel, new.bias = net.board[:, order.to(net.board.device)], net.rel[:, order[:reach].to(net.rel.device)], net.bias[order.to(net.bias.device)]
     new.W2, new.Wd, new.kept = net.W2[:, :, both.to(net.W2.device)], net.Wd[:, both.to(net.Wd.device)], {}
+    return new
+
+
+def wider(net, lanes):
+    """The network whose relation rows reach so many lanes. It says the same, the new lanes begin at nought"""
+    new = copy.copy(net)
+    new.rel = torch.nn.functional.pad(net.rel, (0, lanes - net.rel.shape[1]))
     return new
 
 

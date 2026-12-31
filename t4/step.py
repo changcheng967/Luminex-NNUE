@@ -30,7 +30,7 @@ from board import BLOCKS, LANES, OUTS, ROWS, TILES, Board, Order, levels
 from cuda import Module, Timer
 from lists import Lists
 from net import rounded
-from pairs import USES, Pairs
+from pairs import USES, Pairs, Wide
 from rows import FAMILIES, SOURCE, Rows, attack_table
 from rows import kin as kin_parts
 from smalls import Small
@@ -75,14 +75,16 @@ class Step:
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts, bool(getattr(net, "touch", False)))
         mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=None if engine else common, heard=getattr(net, "heard", 0) or 0, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        wide = net.rel.shape[1] // 256   # how often 256 lanes the relation rows reach
+        self.board = Board(positions, dev, relation=8 * wide, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=None if engine else common, heard=getattr(net, "heard", 0) or 0, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power, read=levels(bytes["one"], bytes.get("says")) if bytes else None, spared=spared)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None
         if nest:
             self.quick.W2 = self.tail.W2   # for the scales of its whole numbers
         S = self.board.slots
-        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer, bytes=bytes["one"] if bytes else 0, rows=rows.many, kin=kin_rows(rows.many, net if kin == "all" else None) if kin else None)
+        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), [Pairs(S, self.timer, bytes=bytes["one"] if bytes else 0, rows=rows.many, kin=kin_rows(rows.many, net if kin == "all" else None) if kin else None) for _ in range(wide)]
+        self.relation = Wide(self.relation) if wide > 1 else self.relation[0]
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
         self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind, self.open, self.school, self.others = 0, True, False, None, school, None
@@ -119,7 +121,7 @@ class Step:
     def tables(self):
         """Both tables as int32 in steps of 1 / 2^27: [73728, 1024] and [rows.many, 256]"""
         self.settle()
-        w, rel = both_tables(self.board.hi, self.board.lo, self.relation.by_row(self.relation.hi), self.relation.by_row(self.relation.lo), self.rows.many)
+        w, rel = both_tables(self.board.hi, self.board.lo, *self.relation.halves(), self.rows.many)
         if self.relation.kin:
             rel = Pairs.folded(rel, self.relation.kin["w"], self.relation.parts)
         return Board.folded(w, self.board.common["w"]) if self.board.common else w, rel
