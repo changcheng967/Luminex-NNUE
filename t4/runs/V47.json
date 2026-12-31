@@ -1,0 +1,12 @@
+{
+  "like": "V44",
+  "name": "V47",
+  "what": "W19's hot state cooled in 110,000 steps from 17.6e-4 without shared parts, just as the other two of V47, V48 and V49, which hold the new line's three hot runs W19, W20 and W21 against each other. A cooling that begins at 4.4e-4 would not forget the heat of 35.2e-4 in so few steps",
+  "steps": 110000,
+  "lr": 0.00176,
+  "seed": 551,
+  "start": {
+    "run": "W19",
+    "from": 200000
+  }
+}
