@@ -66,8 +66,10 @@ def places(step):
 
 
 def still(step):
-    """The tables of a finishing run in the engine's steps, 1/2048 and 1/128. Their finer digits are all zero"""
+    """The tables of a finishing run in the engine's steps, 1/2048 and 1/128. Their finer digits are all zero. With lanes in bytes the steps are others, and the tables stay in the trainer's own"""
     board, rel = step.tables()
+    if step.bytes:
+        return dict(board=board, rel=rel)
     return dict(board=(board >> 16).to(torch.int16), rel=(rel >> 20).to(torch.int8))
 
 
