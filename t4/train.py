@@ -26,7 +26,7 @@ of the store. As long as that one is not over, this one does nothing. ring: plac
 fill: the part of every ring that has to be full before the first step. choose: steps between two looks for the most used relation rows. look: steps between two readings of the
 held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, where fewer leave the rest to the card's next run, save_minutes: time between two saves.
 
-What it may say: `wide` how many lanes the relation rows reach, 256 or two or four times as many, `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the
+What it may say: `wide` how many lanes the relation rows reach, 256 or two or four times as many, or a list of the families of rows that each 256 lanes hear, by their names in net.families(), `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the
 small layers for experiments, `decided` a loss that cares less for decided positions, `uneven` how much more a value weighs that is too high for the side to move, `level` (centipawns, weight) how much
 less an even position weighs, `gates` a form of gates for the second layer's inputs, see board.h, `nest` which lanes give a quick
 look of their own, from and to, the share of its loss and perhaps a floor, see step.py. `drawn` lets the run begin from
@@ -276,7 +276,7 @@ class Job:
         if self.run.get("counts"):
             self.net.counts = done or other and read_run(file_of(other[0])).get("counts")
             self.net = self.net if self.net.counts else files.with_counts(self.net)
-        if self.run.get("wide", 0) > self.net.rel.shape[1]:
+        if self.run.get("wide"):
             self.net = files.wider(self.net, self.run["wide"])
         if self.run.get("heard") and not done and self.run["heard"] != (theirs.get("heard") if other else self.run.get("drawn") and self.run["heard"]):   # the lanes in a new order, by what a batch says
             rec, least = torch.cat(tuple(self.sets.values())), 255 * math.sqrt((quiet(self.run["heard"])[0] - 0.5) / levels(self.run["bytes"]["one"]))
@@ -319,7 +319,7 @@ class Job:
         if self.run.get("teacher"):
             name, share, *more = self.run["teacher"]
             turns = [name] if isinstance(name, str) else name
-            names, nets, forms, same = list(dict.fromkeys(turns)), [], [], not self.run.get("seam")   # one that has several turns is here once
+            names, nets, forms, same = list(dict.fromkeys(turns)), [], [], not self.run.get("seam") and not isinstance(self.run.get("wide"), list)   # one that has several turns is here once
             for name in names:
                 them, step = read_run(file_of(name)), store.steps(f"{name}-net")[0][0]
                 with open(store.get(f"{name}-net", step, "heldout.txt", self.path("teacher.txt")), encoding="utf-8") as f:

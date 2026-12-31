@@ -158,21 +158,22 @@ class Pairs:
 
 
 class Wide:
-    """Relation rows that reach several times 256 lanes: as many tables of Pairs side by side, in one order, so that one list of a view's rows serves them all. Its parts come out with all lanes of a row one after the other"""
-    def __init__(self, tables):
+    """Relation rows that reach several times 256 lanes: as many tables of Pairs side by side. Its parts come out with all lanes of a row one after the other. lists: the first table's Lists and those of the
+    others, one for each if each hears rows of its own. With a single one all have the same rows in the same order"""
+    def __init__(self, tables, lists):
         if any(t.kin for t in tables):
             raise ValueError("shared parts of attacks are made for 256 lanes")
-        self.tables, self.kin, self.parts = tables, {}, None
+        self.tables, self.lists, self.kin, self.parts = tables, lists if len(lists) > 1 else lists * len(tables), {}, None
 
     place = property(lambda self: self.tables[0].place)
 
     def each(self, x, many):
-        """The tables and their share of something that has `many` entries for each of them"""
-        return ((t, x[i * many:(i + 1) * many]) for i, t in enumerate(self.tables))
+        """The tables, their lists and their share of something that has `many` entries for each of them"""
+        return ((t, self.lists[i], x[i * many:(i + 1) * many]) for i, t in enumerate(self.tables))
 
-    def arrange(self, many):
-        for t in self.tables:
-            t.arrange(many)
+    def arrange(self, many):   # uses by row, for each table if they hear rows of their own
+        for t, m in zip(self.tables, many if isinstance(many, list) else [many] * len(self.tables)):
+            t.arrange(m)
 
     def load(self, w32):
         for t, w in zip(self.tables, w32.split(256, 1)):
@@ -190,9 +191,9 @@ class Wide:
             t.load_state({k: d[k][:, 128 * i:128 * (i + 1)].contiguous() for k in PARTS})
 
     def sums(self, o, uses, counts, xr):
-        for t, x in self.each(xr, TILES):
-            t.sums(o, uses, counts, x)
+        for t, own, x in self.each(xr, TILES):
+            t.sums(o, own.uses, own.counts, x)
 
     def step(self, gx, o, uses, counts, gain, *how, parts=1.0):
-        for (t, x), (_, unit) in zip(self.each(gx, TILES), self.each(gain, 256)):
-            t.step(x, o, uses, counts, unit, *how)
+        for (t, own, x), (*_, unit) in zip(self.each(gx, TILES), self.each(gain, 256)):
+            t.step(x, o, own.uses, own.counts, unit, *how)

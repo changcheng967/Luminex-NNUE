@@ -116,6 +116,9 @@ def compare(S, net, least=50, tag="", none=None, room=1):
             G.index_add_(0, torch.where(j < cnt, rows[:, j], S.rows.many).long(), of_rel[:, S.board.shared])
         S.relation.step(S.board.gx, o, S.lists.uses, S.lists.counts, S.board.gain[S.board.shared], rate, *BETAS, EPS, root, 99)
         G, moved = G[:-1], (r0 - S.tables()[1]).float() / 2 ** 27
+        for i, lists in enumerate((S.lists, *S.more) if S.more else ()):   # rows that these lanes do not hear
+            G[lists.none, 256 * i:256 * i + 256] = 0
+            check(f"{tag}rows that lanes from {256 * i} do not hear stay nought", not bool(S.tables()[1][lists.none, 256 * i:256 * i + 256].any()) and len(lists.none) > 1000)
         step, big = (1 - BETAS[0]) * G * rate / (((1 - BETAS[1]) * G * G).sqrt() * root + EPS), torch.topk(G.abs().view(-1), 50000).indices
         for part in range(0, len(S.board.shared), 256):
             some = big[big % len(S.board.shared) // 256 * 256 == part]
@@ -234,10 +237,16 @@ if sys.argv[2:] == ["wide"]:
     batch, usual = sample.batch(N), (90, (1.3, 125 / 90))
     del S
     plain = in_bytes(net, *usual).values(few)
-    for lanes in (512, 1024):
-        start, tag = files.wider(net, lanes), f"{lanes} lanes, "
-        check(tag + "nothing changes with noughts", torch.equal(in_bytes(start, *usual).values(few), plain))
-        start.rel[:, 256:] = torch.randint(-12, 13, start.rel[:, 256:].shape, dtype=start.rel.dtype, generator=torch.Generator().manual_seed(8))   # so that the new lanes say something
+    attacks, *own = files.families(net)
+    for wide in (512, 1024, [[attacks], own]):
+        start, lanes = files.wider(net, wide), wide if isinstance(wide, int) else 256 * len(wide)
+        tag = f"{lanes} lanes, " if isinstance(wide, int) else "families apart, "
+        if isinstance(wide, int):
+            check(tag + "nothing changes with noughts", torch.equal(in_bytes(start, *usual).values(few), plain))
+            start.rel[:, 256:] = torch.randint(-12, 13, start.rel[:, 256:].shape, dtype=start.rel.dtype, generator=torch.Generator().manual_seed(8))   # so that the new lanes say something
+        else:
+            first = files.families(net)[attacks][1]
+            start.rel[first:, 256:], start.rel[first:, :256] = net.rel[first:], 0
         for marks in (False, True):
             T = in_bytes(start, *usual)
             if not marks:

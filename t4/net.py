@@ -163,6 +163,14 @@ def table_rows(net):
     return ATTACK_ROWS + len(net.pawn) + coarse_rows(net) + len(net.baln) + 1 + PASSED_ROWS + TOUCH_ROWS * bool(getattr(net, "touch", False))
 
 
+def families(net):
+    """The relation rows by what they tell: {name: (first, behind the last)}"""
+    out, at = {}, 0
+    for name, many in (("attacks", ATTACK_ROWS), ("shapes", len(net.pawn) + coarse_rows(net)), ("balances", len(net.baln) + 1), ("passed", PASSED_ROWS), ("tiles", TOUCH_ROWS * bool(getattr(net, "touch", False)))):
+        out[name], at = (at, at + many), at + many
+    return out
+
+
 def coarse_on_two(keys):
     """The coarse row of each shape on two files, from 0 to 251: its window and what the pawns do on either file, see file_kind() in rows.h"""
     def kind(f):
@@ -476,10 +484,11 @@ def ordered(net, on):
     return new
 
 
-def wider(net, lanes):
-    """The network whose relation rows reach so many lanes. It says the same, the new lanes begin at nought"""
-    new = copy.copy(net)
-    new.rel = torch.nn.functional.pad(net.rel, (0, lanes - net.rel.shape[1]))
+def wider(net, wide):
+    """The network whose relation rows reach more lanes, where they begin at nought, so it says the same. wide: how many lanes, or the families of rows that each 256 of them hear, see families()"""
+    new, many = copy.copy(net), wide if isinstance(wide, int) else 256 * len(wide)
+    new.rel = torch.nn.functional.pad(net.rel, (0, many - net.rel.shape[1]))
+    new.hear = None if isinstance(wide, int) else wide
     return new
 
 
