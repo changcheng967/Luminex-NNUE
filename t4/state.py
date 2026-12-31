@@ -59,7 +59,6 @@ def places(step):
     out = {} if step.engine else {f"board.{k}": getattr(step.board, k) for k in ("hi", "lo", "mo", "ve", "mx")}
     out.update({f"common.{k}": v for k, v in (step.board.common or {}).items()})
     out.update({f"kin.{k}": v for k, v in step.relation.kin.items()} if step.relation is not None else {})
-    out.update({f"fold.{k}": v for k, v in step.fold.arrays.items()} if step.fold else {})
     out.update({f"tail.{k}": v for k, v in step.tail.state().items()})
     out.update({f"quick.{k}": getattr(step.quick, k) for k in QUICK} if step.quick else {})
     return out

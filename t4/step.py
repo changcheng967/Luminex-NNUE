@@ -18,7 +18,7 @@ of the windows of the board's sums and of the relation table's. A network that h
 after so many steps, and in between each end moves by the same factor in every step. leak: a lane that is off counts on the way back as one that is on by so many 255ths, fewer as the rate falls. inward: (16, 255) does that for wishes upward alone, and a lane at its limit hears wishes downward. A run with engine=True has them at their places from the start and pushes nothing.
 says: what a lane tells the second layer in place of its square between 0 and 1, see SAYS in board.h: "turn", which needs no windows (tops 0 and 0), or "signed", whose windows lie evenly about 0.
 
-Step(net, 131072, common="both"): a block of the board table has rows of its own and parts that it shares with others, see COMMON in board.h. kin: the same for the relation table's rows of attacks, or "all" of its rows, see rows.kin(). tables() gives the sums. fold: 8 moves these parts in every eighth step alone, as far as in eight, and costs next to nothing, see fold.h
+Step(net, 131072, common="both"): a block of the board table has rows of its own and parts that it shares with others, see COMMON in board.h. kin: the same for the relation table's rows of attacks, or "all" of its rows, see rows.kin(). tables() gives the sums.
 Step(net, 131072, school=(2, 12)) learns from positions with so many men alone. Their board rows and readouts are their own, the relation table is not, so that and the other readouts stay as they are"""
 import copy
 import math
@@ -28,7 +28,6 @@ import torch
 
 from board import BLOCKS, LANES, OUTS, ROWS, TILES, Board, Order, levels
 from cuda import Module, Timer
-from fold import Fold
 from lists import Lists
 from net import rounded
 from pairs import USES, Pairs
@@ -66,7 +65,7 @@ def both_tables(hi, lo, rhi, rlo, rows):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False, kin=False, school=None, fold=0):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False, kin=False, school=None):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
@@ -76,15 +75,14 @@ class Step:
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts, bool(getattr(net, "touch", False)))
         mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=None if engine or fold else common, heard=getattr(net, "heard", 0) or 0, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=None if engine else common, heard=getattr(net, "heard", 0) or 0, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power, read=levels(bytes["one"], bytes.get("says")) if bytes else None, spared=spared)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None
         if nest:
             self.quick.W2 = self.tail.W2   # for the scales of its whole numbers
         S = self.board.slots
-        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer, bytes=bytes["one"] if bytes else 0, rows=rows.many, kin=kin_rows(rows.many, net if kin == "all" else None) if kin and not fold else None)
-        self.fold = Fold(self, common, kin_rows(rows.many, net if kin == "all" else None) if kin else None, fold, getattr(net, "regions", None)) if fold and not engine else None
+        self.rows, self.lists, self.relation = rows, Lists(rows, S, dev, joined), Pairs(S, self.timer, bytes=bytes["one"] if bytes else 0, rows=rows.many, kin=kin_rows(rows.many, net if kin == "all" else None) if kin else None)
         self.lists.none = torch.cat([torch.arange(*FAMILIES[f], device=dev) for f in without]) if without else self.lists.none
         self.lists.arrange(self.relation.place)
         self.done, self.fresh, self.behind, self.open, self.school, self.others = 0, True, False, None, school, None
@@ -108,8 +106,6 @@ class Step:
             part.copy_(x.view(BLOCKS, ROWS, TILES, 16).transpose(1, 2).reshape(BLOCKS * TILES, ROWS, 16))
         for part in (self.board.mo, self.board.ve, self.board.mx, self.board.last, *((*self.board.common.values(), self.board.common_words, self.board.dcommon) if self.board.common else ())):
             part.zero_()
-        if self.fold:
-            self.fold.forget()
         self.behind = False
         self.relation.load(fine(net.rel.to(self.dev), 16 * 65536).index_fill(0, self.lists.none, 0))   # the file's step is 1/128
         bias = net.bias.to(self.dev)
@@ -310,18 +306,13 @@ class Step:
         rec[:, 26] |= down.byte() << 6 | up.byte() << 7
         return rec
 
-    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS, parts=1.0, near=False):
-        """near: the second layer's weights have parts that all eight readouts share, each half of them and each pair, so that neighbouring numbers of men learn from each other. A part is no number of its own,
-        each of its moves goes straight into the weights of its readouts"""
+    def schedule(self, lr, steps, tail=1.0, relation=1.0, decay=1e-2, done=0, warm=0, betas=BETAS, eps=EPS, parts=1.0):
         self.lr, self.steps, self.tail_mult, self.rel_mult, self.done, self.warm, self.betas, self.eps, self.parts_mult = lr, steps, tail, relation, done, warm, tuple(betas), eps, parts
         self.opt = self.tail.optimizer(lr, tail, decay, self.betas, eps)
         if self.quick:
             q = self.quick
             self.opt.add_param_group(dict(params=[q.W3, q.Wo], lr=lr * tail, weight_decay=decay))
             self.opt.add_param_group(dict(params=[q.b2, q.b3, q.bo], lr=lr, weight_decay=0.0))
-        self.near = [torch.zeros(n, *self.tail.W2.shape[1:], device=self.dev) for n in (1, 2, 4)] if near else []
-        if near:
-            self.opt.add_param_group(dict(params=self.near, lr=lr * tail, weight_decay=0.0))
         self.base = [g["lr"] for g in self.opt.param_groups]
         self.fresh = True
 
@@ -356,21 +347,13 @@ class Step:
                 self.board.step_common(rate * self.parts_mult, *how, root)
         if not self.engine and not self.school:
             self.relation.step(self.board.gx, o, self.lists.uses, self.lists.counts, self.board.gain[self.board.shared], rate * self.rel_mult, *how, root, seed * 1000003 + t, parts=self.parts_mult)
-        if self.fold and t % self.fold.every == 0:
-            with T("shared parts"):
-                self.fold(t, rate * self.parts_mult, rate * self.rel_mult * self.parts_mult, *how, root)
         with T("small layers"):
             self.tail.set_grads(grads, dw2, dbias)
             for k in QUICK if self.quick else ():
                 getattr(self.quick, k).grad = self.first[4][k]
             for g, b in zip(self.opt.param_groups, self.base):
                 g["lr"] = b * f
-            for x in self.near:
-                x.grad = self.tail.W2.grad.unflatten(0, (len(x), -1)).sum(1)
             self.opt.step()
-            for x in self.near:
-                self.tail.W2 += x.repeat_interleave(len(self.tail.W2) // len(x), 0)
-                x.zero_()
             for k, x in (self.others or {}).items():   # nobody has taught them, but the decay has made them smaller
                 getattr(self.tail, k)[self.shut] = x
             if self.open is not None:
