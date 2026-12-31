@@ -24,7 +24,7 @@ checks weigh nothing and are left out by the feeder.
 What a run file says beside the recipe: `start` is a network file, `over` being the size of its values over those that it had in training, or {"run": NAME}, the end of another run out
 of the store. As long as that one is not over, this one does nothing. ring: places on the card for a source's records, draws: how often one is drawn before another takes its place,
 fill: the part of every ring that has to be full before the first step. choose: steps between two looks for the most used relation rows. look: steps between two readings of the
-held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, save_minutes: time between two saves.
+held-out sets, worst: how many times the start's loss they may show. minutes: a job's time since GitLab started it, where fewer leave the rest to the card's next run, save_minutes: time between two saves.
 
 What it may say: `like` names a run whose entries stand for all that this file leaves out. `without` lists families of relation rows that the network does without, `small` a form of the
 small layers for experiments, `decided` a loss that cares less for decided positions, `uneven` how much more a value weighs that is too high for the side to move, `level` (centipawns, weight) how much
@@ -664,7 +664,8 @@ def main():
         if store.TOKEN:   # its network is in the store, and its states serve only a run that begins where it ends
             store.forget(job.name, keep=int(awaited(job.name)))
     job.close()
-    return int(job.S.done < job.steps)   # so that a script which takes one run after the other stops when the job's time is over
+    spare = time.time() < store.began() + 60 * 150   # the run's own minutes were fewer than the job's, and another run may begin
+    return int(job.S.done < job.steps and not spare)   # so that a script which takes one run after the other stops when the job's time is over
 
 
 def guarded():
