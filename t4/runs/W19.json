@@ -1,10 +1,10 @@
 {
   "like": "W17",
   "name": "W19",
-  "what": "The hot run of the line that Z51 begins, whose three board tables learn together, with the parts that Z51 had and those of the relation table. Parts make the shared directions three to four times as hot (V42 beside V44), so its rate is a quarter of W17's. It begins only if Z51 has passed its bar against Z19",
+  "what": "The hot run of the line that Z51 and Z52 begin, whose three board tables learn together, with the parts that Z52 had. Parts make the shared directions three to four times as hot (V42 beside V44), so its rate is a quarter of W17's. It goes on from Z52, which has ended level with Z51 on the calm rulers, both 3.5 percent under Z19, and 2.6 percent under it on Leela's own games",
   "lr": 0.00088,
   "seed": 572,
   "common": "tree",
   "kin": "all",
-  "start": {"run": "Z51"}
+  "start": {"run": "Z52"}
 }

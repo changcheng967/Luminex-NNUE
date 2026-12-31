@@ -126,7 +126,9 @@ class Board:
     # weights: fp32 [blocks * rows, lanes] and back
     @staticmethod
     def pack(w32):
-        """int32 [..., lanes] weights in 1 / 2^27 to hi and lo words [..., lanes / 2]"""
+        """int32 [..., lanes] weights in 1 / 2^27 to hi and lo words [..., lanes / 2]. A long table in pieces, since the sums need 64 bits: a whole one takes 2.3 GB for a moment, and beside four teachers the card has less"""
+        if len(w32) > 8192:
+            return tuple(torch.cat(words) for words in zip(*map(Board.pack, w32.split(8192))))
         hi = (w32.long() + 32768) >> 16
         lo = w32.long() - (hi << 16)
         V = ((hi[..., 1::2] << 16) + hi[..., 0::2]) & 0xFFFFFFFF
