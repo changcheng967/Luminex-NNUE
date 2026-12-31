@@ -1,0 +1,10 @@
+{
+  "like": "V44",
+  "name": "V50",
+  "what": "The first long cooling of the line whose tables learned together, V44's recipe from the newest state of the hot run that won, W19, W20 or W21",
+  "seed": 550,
+  "start": {
+    "run": "W21",
+    "now": true
+  }
+}
