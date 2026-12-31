@@ -2,7 +2,7 @@
 
     f = Fold(step, "tree", kin_rows(...), 8)                      a name in PARTS for the board table's parts or None, what rows.kin() gives for the relation table's or None, and the steps from pass to pass
     f(t, rate, relation_rate, b1, b2, eps, root)                  after step t of both tables, if t is a multiple of f.every. The rates are those of the parts for one step
-    f.arrays                                                      what a state keeps of it: the parts' first moments at the last pass, their second ones and the largest of those"""
+    f.arrays                                                      what a state keeps of it: the mean square of the parts' first moments, and their largest second moments"""
 import os
 
 import torch
@@ -24,12 +24,12 @@ class Fold:
         defines = dict(BYTES=int(step.bytes["one"]) if step.bytes else 0)
         if many:
             defines.update(PHASES=phases, MEN=men * phases, ALL=whole, KINGS=kings, COUNTS=int(step.rows.defines["COUNTS"]))
-            self.arrays.update({f"board.{k}": torch.zeros((many, TILES, ROWS, 32), device=self.dev) for k in "mvx"})
+            self.arrays.update({f"board.{k}": torch.zeros((many, TILES, ROWS, 32), device=self.dev) for k in ("signal", "x")})
         self.parts = kin[0].to(self.dev) if kin else None
         if kin:
             defines.update(NREL=self.pairs.rows, KIN=len(self.parts))
-            self.arrays.update({f"kin.{k}": torch.zeros((kin[1], 256), device=self.dev) for k in "mvx"})
-            self.sum = torch.zeros((kin[1], 256), device=self.dev)
+            self.arrays.update({f"kin.{k}": torch.zeros((kin[1], 256), device=self.dev) for k in ("signal", "x")})
+            self.sum, self.square = (torch.zeros((kin[1], 256), device=self.dev) for _ in range(2))
         self.mod = Module(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fold.h"), encoding="utf-8").read(), defines, "fold.h")
         self.k_board = self.mod.kernel("fold_board") if many else None
         self.k_gather, self.k_turn, self.k_rows = [self.mod.kernel(x) for x in ("gather", "turn_parts", "fold_rows")] if kin else [None] * 3
@@ -39,18 +39,17 @@ class Fold:
             x.zero_()
 
     def how(self, rate, b1, b2, eps, root):
-        k = self.every
-        squares = (1 - b1) ** 2 * (1 - b1 ** (2 * k)) / (1 - b1 * b1)   # of the weights that the last k gradients have in a first moment
-        return [float(x) for x in (b1 ** k, b2 ** k, (1 - b2 ** k) / squares, k * rate, root, eps)]
+        return [float(x) for x in (b1, b2, b2 ** self.every, 1 - (1 - b1) / (1 + b1), self.every * rate, root, eps)]
 
     def __call__(self, t, rate, relation_rate, *how):
         b, p = self.board, self.pairs
         if self.k_board:
-            self.k_board(b.hi, b.lo, b.mo, b.last, *(self.arrays[f"board.{k}"] for k in "mvx"), int(t), float(how[0]), *self.how(rate, *how), grid=768, block=128)
+            self.k_board(b.hi, b.lo, b.mo, b.ve, b.last, self.arrays["board.signal"], self.arrays["board.x"], int(t), *self.how(rate, *how), grid=768, block=128)
         if self.parts is not None:
             at = torch.full((p.rows + 1, len(self.parts)), -1, dtype=torch.int32, device=self.dev)   # the parts of the row at each place
             at[p.place.long()] = self.parts.T
             self.sum.zero_()
-            self.k_gather(p.mo, at, self.sum, grid=640, block=256)
-            self.k_turn(self.sum, *(self.arrays[f"kin.{k}"] for k in "mvx"), self.sum.numel() // 4, *self.how(relation_rate, *how), grid=640, block=256)
+            self.square.zero_()
+            self.k_gather(p.mo, p.ve, at, self.sum, self.square, grid=640, block=256)
+            self.k_turn(self.sum, self.square, self.arrays["kin.signal"], self.arrays["kin.x"], self.sum.numel() // 4, *self.how(relation_rate, *how), grid=640, block=256)
             self.k_rows(p.hi, p.lo, p.eight, at, self.sum, grid=640, block=256)
