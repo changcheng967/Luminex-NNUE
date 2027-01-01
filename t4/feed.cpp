@@ -233,7 +233,7 @@ struct Reader {   // what a thread needs to read chunks
     u64 state = 0;           // of the generator that lets positions stay, one step a position as in the former trainer's thin.cpp
     u64 dice = 1;            // of the one that shuffles
     unsigned split = 0;      // positions of fewer men go into the second block
-    int answers = 0;         // 1: or the positions behind the best answers to those read, see answer(). 2: or those behind the move that Leela likes most, out of luxpack files alone
+    bool answers = false;    // or the positions behind the best answers to those read, see answer()
     const std::int16_t* label = nullptr;   // centipawns by a luxpack file's value step
     bool ordered = false;    // for the checks: as they come, not shuffled
     int loud = 0;            // 1: only the positions in which the side to move can win something at once, whatever Leela plays there, 2: those of them where her move takes nothing. 0: all in which it does not
@@ -588,7 +588,7 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
         const bool stays = out != was, best = (about & 0x3FFF) == SOUGHT, alone = !plies && R.calm && stays && g.to && (best || (about & 0x3FFF) < ALONE);
         R.raw += 1 + plies;
         p += 34;
-        if (plies || (R.answers == 1 && best) || alone) {
+        if (plies || (R.answers && best) || alone) {
             for (u64 m = all; m; m &= m - 1) {
                 const unsigned s = first(m);
                 R.at[s] = u8((t0 >> s & 1) | (t1 >> s & 1) << 1 | (t2 >> s & 1) << 2 | (black >> s & 1) << 3);
@@ -610,7 +610,7 @@ template <bool Every> static bool read_chunk(Reader& R, const u8* p, const u8* e
                 out = noisy<Every>(out);
             else if (plies)
                 p = white ? follow<true, Every>(R, out, stays, g, p, end, plies, flags, reply) : follow<false, Every>(R, out, stays, g, p, end, plies, flags, reply);
-            else if (R.answers == 1 && best)
+            else if (R.answers && best)
                 out = white ? answer<true, Every>(R, out, g) : answer<false, Every>(R, out, g);
             if (!p)
                 return false;
@@ -636,8 +636,7 @@ Labels labels(double lift)
     return t;
 }
 
-// The same for a block of a luxpack file. A row's place in its game says nothing here. With `answers` come the positions behind the best moves that a search has found, as in answer(), or behind
-// those that Leela likes most: her look at a position is then worth a second row
+// The same for a block of a luxpack file. A row's place in its game says nothing here. With `answers` come the positions behind the best moves that a search has found, as in answer()
 template <bool Every> static bool read_lux(Reader& R, const u8* p, u32 n)
 {
     static const Labels plain = labels(0);
@@ -675,12 +674,11 @@ template <bool Every> static bool read_lux(Reader& R, const u8* p, u32 n)
                 const luxpack::Said& s = k.said[i];
                 const luxpack::Position& q = at[i];
                 const int score = label[s.won], behind = -plain[s.won];   // what is lifted is the position before the move, not the one behind it
-                const u8 made = R.answers == 2 ? s.best : s.found;
-                const luxpack::Move m = made == 255 ? luxpack::Move{} : luxpack::Legal(luxpack::turned(q)).pick(made);
-                const u64 to = made == 255 ? 0 : 1ull << (m.to ^ (q.black ? 56 : 0));
-                const bool takes = made == 255 || R.answers == 2 ? s.flags & luxpack::LOUD : m.kind != luxpack::CASTLE && (to & q.all);   // a binpack has the found move in the row, too
+                const luxpack::Move m = s.found == 255 ? luxpack::Move{} : luxpack::Legal(luxpack::turned(q)).pick(s.found);
+                const u64 to = s.found == 255 ? 0 : 1ull << (m.to ^ (q.black ? 56 : 0));
+                const bool takes = s.found == 255 ? s.flags & luxpack::LOUD : m.kind != luxpack::CASTLE && (to & q.all);   // a binpack has the found move in the row, too
                 put(v4(q.planes), q.all, q.black, score, takes, false);
-                if (made == 255)
+                if (s.found == 255)
                     continue;
                 luxpack::Line l;
                 l.begin(q);
@@ -1108,7 +1106,7 @@ struct Outlet {   // one kind of record that the trainer asks for
     double net = 0, dec = 0;   // seconds that fill() waited for the connections and for the decoders
 };
 
-constexpr int SOURCES = 5, OUTLETS = 9;
+constexpr int SOURCES = 5, OUTLETS = 8;
 
 struct Settings {
     double window, start, rate, apart, split, loud, lift;
@@ -1187,7 +1185,7 @@ public:
             bytes += slots * ROOM;
         }
         window_open(folder, bytes);
-        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}, {4, 0}, {4, 1}, {3, 1}};
+        static const int FROM[OUTLETS][2] = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}, {4, 0}, {4, 1}};
         for (int k = 0; k < OUTLETS; ++k) {
             outlet[k].source = &source[FROM[k][0]];
             outlet[k].side = FROM[k][1];
@@ -1541,7 +1539,7 @@ private:
                 if (got[j])
                     got[j]->n = got[j]->at = 0;
             }
-            R->answers = !got[1] ? 0 : &s == &source[3] ? 2 : &s == &source[2] || &s == &source[4];
+            R->answers = got[1] && (&s == &source[2] || &s == &source[4]);
             const bool good = data && (lux ? read_lux<false>(*R, data, n) : read_chunk<false>(*R, data, data + n));
             const double u = now();
             lk.lock();
@@ -1644,8 +1642,7 @@ void* feed_open(const char* files, const double* set, const void* chances, u64 s
     return f.release();
 }
 
-// kind: 0 games, 1 searched positions with 13 men and more, 2 with fewer, 3 those after a random move, 4 those behind the best answer to it, 5 those of further sets, 6 and 7 sharp ones and those
-// behind their quiet moves, 8 those behind Leela's favourite moves in the further sets
+// kind: 0 games, 1 searched positions with 13 men and more, 2 with fewer, 3 those after a random move, 4 those behind the best answer to it, 5 those of further sets
 i64 feed_fill(void* h, int kind, void* to, i64 n, double patience)
 {
     auto* f = static_cast<Feeder*>(h);
@@ -1676,7 +1673,7 @@ void feed_loud(const u8* rec, i64 n, u8* out)
 // ---- for feed_test.py
 
 // One chunk without its header. split: 1000 and more for a block of a luxpack file, 1000 more than it says. mode 0: as the feeder reads it, 1: the same in the file's order, 2: every position but
-// the marked ones in the file's order, 5: as 1, with the positions behind the answers, 6: with those behind Leela's favourite moves. 8 more: those whose move gives check stay out as well, or have both bits of their kind set where every
+// the marked ones in the file's order, 5: as 1, with the positions behind the answers. 8 more: those whose move gives check stay out as well, or have both bits of their kind set where every
 // position is asked for. Records of fewer men than `split` go to the second buffer, or those positions. counts: positions read, marked ones left out, kept. Gives
 // the records of the first buffer, -1 for broken data
 i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mode, int split, void* out, void* out2, i64 room, i64* counts)
@@ -1693,7 +1690,7 @@ i64 feed_decode(const u8* chunk, u32 n, const void* chances, u64* state, int mod
     R->calm = mode & 8;
     mode &= 7;
     R->ordered = mode != 0;
-    R->answers = mode == 5 ? 1 : mode == 6 ? 2 : 0;
+    R->answers = mode == 5;
     R->into[0] = &a;
     R->into[1] = &b;
     const bool good = lux         ? (mode == 2 ? read_lux<true>(*R, copy.data(), n) : read_lux<false>(*R, copy.data(), n))
