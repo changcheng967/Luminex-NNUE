@@ -1,0 +1,9 @@
+{
+  "like": "V75",
+  "name": "V82",
+  "what": "V75 on batches of twice the size, half as many steps at 1.41 times the rate, so on as many positions. Where noise rules, a step of this optimizer moves with the signal by the rate times the root of the batch, so both should learn alike, and the part of a step that does not grow with the batch is spared every second time",
+  "positions": 262144,
+  "steps": 55000,
+  "lr": 0.002489,
+  "eps": 3.54e-08
+}
