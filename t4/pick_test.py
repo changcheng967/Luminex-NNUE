@@ -44,17 +44,24 @@ def main():
         sets = [draw() for _ in range(run["pick"])]
         plain = [slopes(*x) for x in sets]
         rec, picked = S.pick(*zip(*sets))
-        rows.append(torch.stack((plain[0], torch.stack(plain).mean(0), slopes(rec, picked.weight, picked.lift))))
-    one, whole, picked = torch.stack(rows, 1)
-    off = picked - whole
+        size = picked.weight.sum() / sum(w.sum() for _, w in sets)   # a forward pass shares out the weight of its own batch, a step that picks the whole's
+        rows.append(torch.stack((plain[0], torch.stack(plain).mean(0), slopes(rec, picked.weight, picked.lift) * size)))
+    one, whole, mine = torch.stack(rows, 1)
+    off = mine - whole
     z = off.mean(0) / (off.std(0) / SETS ** 0.5).clamp(min=1e-30)
     used = one.std(0) > 0
-    z, noise = z[used], [x[:, used].var(0) for x in (one, whole, picked)]
+    z, noise = z[used], [x[:, used].var(0) for x in (one, whole, mine)]
     quiet = [float((noise[0] / x).median()) for x in noise]
-    ok = float((z.abs() > 2).double().mean()) < 0.09 and float(z.abs().max()) < 6 and quiet[2] > 2
+    # the numbers move together, so how far all of them lie off is held against the same differences with signs by chance
+    d = off[:, used] / off[:, used].std(0)
+    signs = torch.randint(0, 2, (400, SETS), device=d.device, generator=torch.Generator(d.device).manual_seed(1)).double() * 2 - 1
+    far, by_chance = d.mean(0).square().sum(), (signs @ d / SETS).square().sum(1)
+    chance = float((by_chance >= far).double().mean())
+    along = (mine * whole).sum(1) / whole.square().sum(1)
+    ok = chance > 0.01 and quiet[2] > 2
     sure, part = (float(x) for x in S.news)
     say(f"{'ok  ' if ok else 'FAIL'} the picked positions' gradient: {int(used.sum()):,} numbers of the small layers over {SETS} times {run['pick']} batches. {float((z.abs() > 2).double().mean()):.1%} of them lie more than two "
-        f"errors from the whole's (4.6 by chance), the farthest {float(z.abs().max()):.1f}. As quiet as {quiet[2]:.2f} batches where all {run['pick']} are {quiet[1]:.2f}, by pick()'s own count {part * run['pick']:.2f}. {sure:,.0f} go back for sure")
+        f"errors from the whole's, all together as far as {chance:.0%} of the same differences with signs by chance. Along the whole's it is {float(along.mean()):.4f} +- {float(along.std()) / SETS ** 0.5:.4f} times as large. As quiet as {quiet[2]:.2f} batches where all {run['pick']} are {quiet[1]:.2f}, by pick()'s own count {part * run['pick']:.2f}. {sure:,.0f} go back for sure")
     _, o = S.lay_out(rec)
     S.board.sort_out(o, S.lists.lists)
     S.board.gather(o.view_slot, picked.places)
