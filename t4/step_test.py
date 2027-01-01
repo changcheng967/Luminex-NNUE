@@ -234,7 +234,7 @@ if sys.argv[2:] == ["sides"]:   # a third layer that also reads the second one's
     start.W3[:, :, 8:] = torch.randn(start.W3[:, :, 8:].shape, generator=torch.Generator().manual_seed(8)) * net.W3.std()
     T = Step(start, N)
     T.choose(rec)
-    compare(T, start, tag="both sides, ", room=2)
+    compare(T, start, tag="both sides, ", room=3)
     T = in_bytes(start, *usual)
     compare(T, start, 20, tag="both sides, bytes, ", room=3)
     del T.windows

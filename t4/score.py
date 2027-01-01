@@ -88,7 +88,8 @@ ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864
          551: 12328960, 589: 11878400}
 ENGINE = "600db4625b5868929bf0db5a6da28acedb525094"   # in changcheng967/Luminex: main of January 1, 2027, with the option TreeRows
 NETWORK = ("https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024y_01q_i8.nnue", "56923e0db3e0cefc4847f9e89bee44fc9d08392598b997d9764466ca09c37037")   # main's
-NODES, EACH, PLAYERS, SEEKERS = 60_000, 200, 3, 4     # a search's nodes, how many positions stand behind one that it names, engines at once, and those that seek the best quiet moves
+NODES, EACH, PLAYERS, SEEKERS = 300_000, 200, 3, 4    # a search's nodes, 60,000 until January 1, 2027, how many positions stand behind one that it names, engines at once, and those that seek the
+                                                      # best quiet moves. Networks know single rows by heart and nothing of their neighbours, so a search may give many
 ANSWER = 500                                          # nodes to find the best answer to a move made by chance
 QUIET, DECIDED, OUT = 300, 200, 4                     # nodes to find a sharp position's best quiet move, the score from which on it is decided, and one of so many such stays. On December 29, 2026
                                                       # one look behind that move was 3 points of 100 under what small searches of Leela's found, with a mean square of 95 around it. 500 nodes gave
@@ -96,7 +97,7 @@ QUIET, DECIDED, OUT = 300, 200, 4                     # nodes to find a sharp po
                                                       # were decided for her too
 PROFILE = ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", "r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N2N2/PP2BPPP/R1BQ1RK1 w - - 0 9",
            "2r2rk1/1bqnbppp/pp1ppn2/8/2PNP3/1PN1BP2/P2QB1PP/2RR2K1 b - - 3 15", "8/5pk1/6p1/1R5p/r6P/5PP1/5K2/8 w - - 0 45", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1")   # searched for the engine's profile
-ROOT, UNIT = (0.012, 0.004), 3 << 20                  # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
+ROOT, UNIT = (0.0024, 0.0008), 3 << 20                # the chances of a game's position to be searched, with 13 men and more and with fewer, and the bytes of a test's file in a unit
 
 _LIB = None
 

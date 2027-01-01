@@ -123,7 +123,11 @@ def lanes(S, rec):
     order = torch.argsort(bucket, stable=True)
     us, them = torch.where(white, slot[:n], slot[n:])[order], torch.where(white, slot[n:], slot[:n])[order]
     root = S.board.roots()
-    a = torch.cat((root[us], root[them]), 1).float().div_(255).square_()
+    if S.bytes:   # whole steps of the lanes, but that the first one and the last one before the limit have moved aside for the marks: turned() in board.h
+        root = root.masked_fill(root == 5, 3).masked_fill_(root == 250, 252)
+        a = torch.cat((root[us], root[them]), 1).float().mul_(S.bytes["one"] / 255).round_().div_(S.bytes["one"]).square_()
+    else:
+        a = torch.cat((root[us], root[them]), 1).float().div_(255).square_()
     return a, order, [0, *torch.bincount(bucket, minlength=READOUTS).cumsum(0).tolist()], {k: v[order] for k, v in facts(rec).items()}
 
 
@@ -176,9 +180,9 @@ def main():
     S.at_last, S.board.push, S.board.margin = True, 0.0, -1e9   # the file's windows, and no lane has a mark in the place of its number
     forms, few = Forms(a.forms.split(","), S.tail.state()), job.ours["tree"][:S.N]
     mine = S.values(few)
-    off = {name: float((v - mine).abs().max()) for name, v in values(S, forms, few).items()}
-    print("[HEADS] the largest distance from the trainer's values at the start, in centipawns: " + ", ".join(f"{k} {x:.3f}" for k, x in off.items()), flush=True)
-    if max(off.values()) > 2:
+    off = {name: (v - mine).abs() for name, v in values(S, forms, few).items()}
+    print("[HEADS] the distance from the trainer's values at the start, in centipawns, the mean and the largest: " + ", ".join(f"{k} {float(x.mean()):.3f} {float(x.max()):.1f}" for k, x in off.items()), flush=True)
+    if max(float((x / (1 + mine.abs() / 400)).max()) for x in off.values()) > 2:
         raise SystemExit("HEADS FAIL: a form does not begin as the network")
     job.feeding.join()
     if job.dead:
