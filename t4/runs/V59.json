@@ -1,0 +1,16 @@
+{
+  "like": "V54",
+  "name": "V59",
+  "what": "V54 with another meaning of one row: that of the view's own king, whose square his block names already, tells which of the six squares before him hold own pawns. On all 1,024 lanes, for nothing more than one row that changes when such a pawn does. V55 asks the same fact with a second set of rows",
+  "shelter": true,
+  "start": {
+    "run": "W24",
+    "at": 186600
+  },
+  "bars": [
+    [
+      105000,
+      4.8225
+    ]
+  ]
+}

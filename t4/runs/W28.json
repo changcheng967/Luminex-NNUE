@@ -1,0 +1,10 @@
+{
+  "like": "W24",
+  "name": "W28",
+  "what": "The hot run of the line with one board table whose own king's row tells his shelter, if its cooling V59 came within 0.4 percent of three tables",
+  "shelter": true,
+  "start": {
+    "run": "V59"
+  },
+  "seed": 585
+}

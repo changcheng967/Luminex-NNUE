@@ -216,7 +216,7 @@ if sys.argv[2:] == ["shelter"]:   # one table with rows for the men that are gon
         compare(T, start, 20, tag=tag, room=3)
         T = in_bytes(start, *usual)
         T.board.push, T.board.margin = 0.0, -1e9
-        compare(T, start, 20, tag=tag + "without marks, ")
+        compare(T, start, 20, tag=tag + "without marks, ", room=2)   # noise stands in rows that training has made, so a few positions carry most of the gradient
         del T.windows
         timed(T, batch, f", {tag[:-2]}")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
