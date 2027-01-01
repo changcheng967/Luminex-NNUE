@@ -140,6 +140,26 @@ def kin(table, rows, net=None, dev="cpu"):
     return out.int().to(dev), len(used)
 
 
+def answer_of(fact, men, king, black):
+    """CELLS in rows.h: which of a busy attack's rows a view reads. king: the square of its own king, black: whether it is Black's"""
+    rank, file = 7 - king // 8 if black else king // 8, king % 8
+    return (0 if men >= 26 else 1 if men >= 13 else 2) if fact == 1 else 2 if rank > 1 else 0 if file in (0, 1, 6, 7) else 1
+
+
+def cell_tables(table, first, cells):
+    """int32 [3, 2, 6, 64, 2, 6, 64]: attack_table() for each answer to the question of CELLS in rows.h. cells: ascending, 4 * an attack's row + the answer for which it has another row, and these stand
+    from first on in this order"""
+    cells, out = np.asarray(cells), np.repeat(table[None], 3, 0)
+    if len(cells) and (cells[0] < 0 or cells[-1] >= 4 * ATTACKS or (cells % 4 == 3).any() or (cells[1:] <= cells[:-1]).any()):
+        raise ValueError("the cells have to be attacks with an answer from 0 to 2, in ascending order")
+    for k in range(3):
+        row = np.arange(ATTACKS + PAIRS + 1, dtype=np.int32)
+        row[-1] = -1   # for the place of -1
+        row[cells[cells % 4 == k] // 4] = first + np.flatnonzero(cells % 4 == k)
+        out[k] = row[out[k]]
+    return out
+
+
 def touching():
     """The contents of two by two squares in which two pawns touch, in ascending order: digits of 3 from the lower left square to the right and then up, 0 nobody, 1 an own pawn, 2 one of the other side"""
     out = []
@@ -174,8 +194,8 @@ def hash_table(keys, draws=48):
 
 
 class Rows:
-    def __init__(self, pawn, baln, device="cuda", regions=None, counts=False, touch=False, shelter=False):
-        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts, touch and shelter (1 to 4): COUNTS, TOUCH and SHELTER there"""
+    def __init__(self, pawn, baln, device="cuda", regions=None, counts=False, touch=False, shelter=False, cells=None):
+        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts, touch and shelter (1 to 4): COUNTS, TOUCH and SHELTER there. cells: (fact, cells), see CELLS there and cell_tables()"""
         shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
         balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
         self.coarse = COARSE_SHAPES + COARSE_ON_TWO * (int(pawn[-1]) >= TWO_FILES)
@@ -192,7 +212,11 @@ class Rows:
         self.attack_table = attack_table()
         if touch:
             self.attack_table[:, PAWN, :, :, PAWN] = -1
-        self.attacks = torch.from_numpy(self.attack_table.reshape(-1)).to(device)
+        self.tables, self.more = self.attack_table[None], len(cells[1]) if cells else 0   # one for each answer to the question of CELLS, and how many rows stand behind all others for them
+        if cells:
+            self.defines["CELLS"], self.tables = int(cells[0]), cell_tables(self.attack_table, self.many, cells[1].cpu().numpy())
+            self.many += self.more
+        self.attacks = torch.from_numpy(self.tables.reshape(-1)).to(device)
         self.module = cuda.Module(SOURCE, defines=self.defines, name="rows.h")
         self.kernel = self.module.kernel("position_rows")
 
@@ -229,7 +253,7 @@ def plain_board(rec):
     return np.concatenate(rows), np.concatenate(keys)
 
 
-def plain_relations(record, shapes, balances, attacks, touch=False):
+def plain_relations(record, shapes, balances, attacks, touch=False, cells=0):
     """One record's relation rows by their definitions: two sorted lists, White's view and Black's. shapes and balances are dicts from a key to its place, attacks is attack_table(). touch: TOUCH in rows.h"""
     occ = int.from_bytes(bytes(record[:8]), "little")
     squares = [q for q in range(64) if occ >> q & 1]
@@ -245,7 +269,8 @@ def plain_relations(record, shapes, balances, attacks, touch=False):
     out = []
     for view in (0, 1):
         turn = (56 * view) ^ (7 if king[view] % 8 < 4 else 0)
-        rows = {int(attacks[men[a] // 6 ^ view, men[a] % 6, a ^ turn, men[v] // 6 ^ view, men[v] % 6, v ^ turn]) for a, v in pairs} - {-1}
+        table = attacks[answer_of(cells, len(men), king[view], view)] if cells else attacks   # cells: the question of CELLS in rows.h, then attacks is cell_tables()
+        rows = {int(table[men[a] // 6 ^ view, men[a] % 6, a ^ turn, men[v] // 6 ^ view, men[v] % 6, v ^ turn]) for a, v in pairs} - {-1}
         rows = list(rows)
         here = {q ^ turn: (c // 6 ^ view, c % 6) for q, c in men.items()}   # side (0 the view's own) and type by the view's squares
         pawns = [[[r for r in range(1, 7) if here.get(8 * r + f) == (s, PAWN)] for f in range(8)] for s in (0, 1)]   # by side and file: ranks, the lowest is 0

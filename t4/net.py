@@ -8,6 +8,7 @@
     net = with_shapes(net, k)  the same network with more pawn shapes in its vocabulary
     net = with_counts(net)     the same network with rows for the men that are gone
     net = with_touch(net, t)   the same network with rows for the two by two squares in which pawns touch, in the place of its pairs of pawns
+    net = with_cells(net, q, c) the same network with more than one row for busy attacks, by the answer to a slow question
     net = with_sides(net)      the same network with a third layer that also reads the second one's sums below nought
 
 What the object holds after read(), all of it in the processor's memory:
@@ -127,14 +128,15 @@ def read(path):
         if net.bytes:
             net.board, net.bias, net.rel = (t.float() / net.bytes[0] for t in (net.board, net.bias, net.rel))
         many, = numbers("<i")
-        if many not in (3, 4):
-            raise ValueError(f"{path}: other families of rows than pawn shapes, balance, passed pawns and touching pawns")
-        net.touch, keys = many == 4, []
-        for tag, rest in ((b"PAWN", (COARSE_SHAPES, COARSE_SHAPES + COARSE_ON_TWO)), (b"BALN", (1,)), (b"PASS", (PASSED_ROWS,)), *([(b"FOUR", (TOUCH_ROWS,))] if net.touch else [])):   # a row for each key and so many more
-            name, many, own = numbers("<4s2i")
-            if name != tag or many - own not in rest:
-                raise ValueError(f"{path}: the family {name} of {many} rows and {own} keys stands where {tag} should")
+        if many not in (3, 4, 5):
+            raise ValueError(f"{path}: other families of rows than pawn shapes, balance, passed pawns, touching pawns and cells")
+        net.touch, keys = many > 3, []
+        for tag, rest in ((b"PAWN", (COARSE_SHAPES, COARSE_SHAPES + COARSE_ON_TWO)), (b"BALN", (1,)), (b"PASS", (PASSED_ROWS,)), *([(b"FOUR", (TOUCH_ROWS,))] if net.touch else []), *([(b"CELL", (0,))] if many == 5 else [])):   # a row for each key and so many more
+            name, all_of_them, own = numbers("<4s2i")
+            if name != tag or all_of_them - own not in rest:
+                raise ValueError(f"{path}: the family {name} of {all_of_them} rows and {own} keys stands where {tag} should")
             keys.append(block(np.int64, own, counted=False))
+        net.cells = (int(keys[-1][0]) >> 32, keys.pop() & (1 << 32) - 1) if many == 5 else None
         net.pawn, net.baln, *none = keys
         if any(map(len, none)) or rows != table_rows(net):
             raise ValueError(f"{path}: its families do not fill {rows} rows")
@@ -164,7 +166,7 @@ def coarse_rows(net):
 
 
 def table_rows(net):
-    return ATTACK_ROWS + len(net.pawn) + coarse_rows(net) + len(net.baln) + 1 + PASSED_ROWS + TOUCH_ROWS * bool(getattr(net, "touch", False))
+    return ATTACK_ROWS + len(net.pawn) + coarse_rows(net) + len(net.baln) + 1 + PASSED_ROWS + TOUCH_ROWS * bool(getattr(net, "touch", False)) + (len(net.cells[1]) if getattr(net, "cells", None) else 0)
 
 
 def coarse_on_two(keys):
@@ -250,6 +252,14 @@ def with_touch(net, table, one=128):
     print(f"{float((total.abs() > most).double().mean()):.2e} of the weights of rows for touching pawns are cut off", flush=True)
     new.touch, new.rel = True, torch.cat((net.rel, total.view(-1, LANES).clamp(-most, most).to(net.rel.dtype)))
     new.rel[ATTACK_ROWS - 1488:ATTACK_ROWS] = 0
+    return new
+
+
+def with_cells(net, question, cells):
+    """The network whose busy attacks have a row of their own for some of the answers to a slow question, see CELLS in rows.h. cells: int64, ascending, 4 * the attack's row + the answer. Each new row begins
+    as the old one, which stays for the other answers, so the network says what it said before"""
+    new = copy.copy(net)
+    new.cells, new.rel = (int(question), cells), torch.cat((net.rel, net.rel[(cells >> 2).to(net.rel.device)]))
     return new
 
 
@@ -461,6 +471,7 @@ def pieces(net, clipped=None):
         q = q[:board] if name == "board" else q
         yield name, count(q.numel()) + q.numpy().tobytes()
     more = [(b"FOUR", net.pawn[:0], TOUCH_ROWS)] if getattr(net, "touch", False) else []
+    more += [(b"CELL", net.cells[1].cpu() | net.cells[0] << 32, 0)] if getattr(net, "cells", None) else []   # only behind a network with touching pawns
     yield "families", count(3 + len(more))
     for tag, keys, rest in ((b"PAWN", net.pawn, coarse_rows(net)), (b"BALN", net.baln, 1), (b"PASS", net.pawn[:0], PASSED_ROWS), *more):
         if not bool((keys[1:] > keys[:-1]).all()):

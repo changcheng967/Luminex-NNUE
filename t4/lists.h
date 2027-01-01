@@ -38,6 +38,9 @@ typedef unsigned char u8;
 #ifndef SHELTER
 #define SHELTER 0         // 1 to 4: the row of the view's own king says which pawns stand before him, or before both kings, see rows.h
 #endif
+#ifndef CELLS
+#define CELLS 0           // 1 or 2: codes has a whole table for each of three answers to a slow question, by which busy attacks choose among several rows, see rows.h
+#endif
 #define PAIRS (87 - FROM_BOOK)              // pairs of men that are told, about 60 are the most seen. With the rows from the book and nine zeros they fill a list of 96
 
 // The bits of a man's word: his row of the board table in White's view (0 to 9) and in Black's (16 to 25), his square (26 to 31) and what he does
@@ -55,6 +58,7 @@ typedef unsigned char u8;
 #define LAST_BALANCE (FIRST_COARSE + 1296)
 #define FIRST_ON_TWO (LAST_BALANCE + 1)    // coarse shapes on two files
 #define FIRST_TOUCH (FIRST_ON_TWO + 252)   // two by two squares by their place and contents
+#define ONE_TABLE (FIRST_TOUCH + 35 * 81)  // of codes
 // What codes and book hold for a row, 0 for none: its entry in uses (0 to 15), then for the first three parts eight times 0 for a hot row with an even place, 1 for one with an odd
 // place, 2 or 3 (16 to 20) and the last bit
 #define LAST_PART (1u << 21)
@@ -400,6 +404,15 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
         }
         together();
 
+#if CELLS == 1
+        const u32 table_w = men >= 26 ? 0u : men >= 13 ? ONE_TABLE : 2u * ONE_TABLE, table_b = table_w;
+#elif CELLS == 2
+        const u32 kw = of_lane((u32)s, highest(white_king)), kb = of_lane((u32)s, highest(black_king)) ^ 56u;
+        const u32 table_w = (kw > 15u ? 2u : (kw + 2u & 7u) < 4u ? 0u : 1u) * ONE_TABLE, table_b = (kb > 15u ? 2u : (kb + 2u & 7u) < 4u ? 0u : 1u) * ONE_TABLE;
+#else
+        const u32 table_w = 0u, table_b = 0u;
+#endif
+
         // ---- the relation table's rows. Four sums run over the lanes at once, a byte each, and give every row its place in its part
         const int rounds = (int)(np + FROM_BOOK + 31) >> 5;   // of 32 rows, the first one with the rows from the book
         u32 entry[2][3] = {{0, 0, 0}, {0, 0, 0}}, sum[2][3], all[2] = {0, 0};
@@ -410,8 +423,8 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             const u32 x = (u32)(k * 32 + lane - FROM_BOOK);
             if (x < np) {
                 const uint2 p = W.pair[x];
-                entry[0][k] = codes[((p.x << 10) & 0xFFC00u) | (p.y & 1023u)];
-                entry[1][k] = codes[((p.x >> 6) & 0xFFC00u) | ((p.y >> 16) & 1023u)];
+                entry[0][k] = codes[table_w + (((p.x << 10) & 0xFFC00u) | (p.y & 1023u))];
+                entry[1][k] = codes[table_b + (((p.x >> 6) & 0xFFC00u) | ((p.y >> 16) & 1023u))];
             }
             if (k == 0 && lane < FROM_BOOK) { entry[0][0] = lane < 7 ? found : two_white; entry[1][0] = lane < 7 ? of_black : two_black; }
 #pragma unroll

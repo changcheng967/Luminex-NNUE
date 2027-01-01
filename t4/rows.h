@@ -254,6 +254,17 @@ HD int is_attacked(int q, u64 occ, u64 pawns, u64 knights, u64 diagonal, u64 str
     return ((line_hits(occ, b, fil) | line_hits(occ, b, ran)) & straight) != 0;
 }
 
+// CELLS: a busy attack has more rows than one, and a slow question about the view says which of them it reads, see with_cells() in net.py. 1: the stage of the game, by the borders of the board's
+// blocks. 2: where the view's own king stands, 0 on one of the two outer files of either wing and on his first two ranks, 1 between them, 2 further up. attacks has a whole table for each answer then
+#ifndef CELLS
+#define CELLS 0
+#endif
+#define ONE_TABLE (2 * 6 * 64 * 2 * 6 * 64)   // of attacks
+HD int answer_of(int men, int king, int black) {
+    const int rank = black ? 7 - (king >> 3) : king >> 3, file = king & 7;
+    return CELLS == 1 ? (men >= 26 ? 0 : men >= 13 ? 1 : 2) : CELLS == 2 ? (rank > 1 ? 2 : file < 2 || file > 5 ? 0 : 1) : 0;
+}
+
 // ---- the relation table's first 55,960 rows
 
 // Every man that attacks another man, of either colour, gives a row to each view. attacks holds the rows' numbers by attacker (side, type, square) and
@@ -263,6 +274,7 @@ HD void attack_rows(const Board& b, const int* attacks, List& white, List& black
     int kw = king_of(b, 0), kb = king_of(b, 1);
     int fw = (kw & 7) < 4 ? 7 : 0, fb = 56 ^ ((kb & 7) < 4 ? 7 : 0);
     u64 not_white_pawn = b.c3 | b.c2 | b.c1 | b.c0;
+    const int men = CELLS ? count64(b.occ) : 0, *of_white = attacks + ONE_TABLE * answer_of(men, kw, 0), *of_black = attacks + ONE_TABLE * answer_of(men, kb, 1);
     for (u64 o = b.occ; o; o &= o - 1) {
         int s = first64(o), c = code_at(b, s), side = c >= 6, t = c - 6 * side;
         u64 x = 1ull << s, hit = 0;
@@ -281,8 +293,8 @@ HD void attack_rows(const Board& b, const int* attacks, List& white, List& black
         }
         for (hit &= b.occ; hit; hit &= hit - 1) {
             int y = first64(hit), v = code_at(b, y), vs = v >= 6, vt = v - 6 * vs;
-            int w = attacks[((((side * 6 + t) * 64 + (s ^ fw)) * 2 + vs) * 6 + vt) * 64 + (y ^ fw)];
-            int k = attacks[((((!side * 6 + t) * 64 + (s ^ fb)) * 2 + !vs) * 6 + vt) * 64 + (y ^ fb)];
+            int w = of_white[((((side * 6 + t) * 64 + (s ^ fw)) * 2 + vs) * 6 + vt) * 64 + (y ^ fw)];
+            int k = of_black[((((!side * 6 + t) * 64 + (s ^ fb)) * 2 + !vs) * 6 + vt) * 64 + (y ^ fb)];
             if (w >= 0) white.put(w);
             if (k >= 0) black.put(k);
         }

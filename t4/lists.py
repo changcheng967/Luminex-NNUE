@@ -44,16 +44,16 @@ def small_tables():
     return np.concatenate([kind.reshape(-1), np.array(below, np.uint32).reshape(-1), np.array(ahead, np.uint32).reshape(-1), jump.reshape(-1).view(np.uint32), np.array(rays, np.uint32).reshape(-1)])
 
 
-def row_numbers(attacks, shapes, balances, coarse=COARSE_SHAPES, touch=False):
+def row_numbers(attacks, shapes, balances, coarse=COARSE_SHAPES, touch=False, more=0):
     """int64: the relation row that each place of codes stands for, the number of all rows for none. attacks: rows.attack_table(), shapes and balances: how many keys the vocabularies have,
-    coarse: how many coarse shapes there are, touch: TOUCH in rows.h"""
+    coarse: how many coarse shapes there are, touch: TOUCH in rows.h, more: the rows behind all others, see CELLS there. attacks is the table of one of its answers then"""
     t = attacks.transpose(1, 0, 2, 4, 3, 5).reshape(768, 768)   # by the rows of the board table: type, side, square
     if ((t >= 0) & (t.T >= 0) & (t != t.T)).any():
         raise ValueError("two men have a row for each telling of their attack")
     t = np.where(t >= 0, t, t.T)
     first_balance = FIRST_SHAPE + shapes + coarse
     first_touch = first_balance + balances + 1 + 2 * PASSED_ONE_SIDE
-    none = first_touch + TOUCH_ROWS * touch
+    none = first_touch + TOUCH_ROWS * touch + more
     out = np.full(FIRST_TOUCH + 35 * 81, none, np.int64)
     out[:FIRST_PASSED].reshape(768, 1024)[:, :768] = np.where(t >= 0, t, none)
     out[FIRST_PASSED:FIRST_COARSE] = first_balance + balances + 1 + np.arange(2 * PASSED_ONE_SIDE)
@@ -131,10 +131,10 @@ class Lists:
         self.book, self.book_row[to(at)] = to(book.view(np.int32)), to(row)
         self.book_hi = self.book[:, 1].clone()
         self.moves, self.small = to(moves.view(np.int16)), to(small_tables().view(np.int32))
-        self.row = to(row_numbers(rows.attack_table, len(shapes[0]), len(balances[0]), rows.coarse, rows.touch))
+        self.row = to(np.concatenate([row_numbers(t, len(shapes[0]), len(balances[0]), rows.coarse, rows.touch, rows.more) for t in rows.tables]))
         if rows.many > 131071:
             raise ValueError(f"a list can name 131,071 rows, and there are {rows.many:,}")
-        self.defines = dict(constants, WARPS=16, SHARE=256, JOINED=int(joined), DOUBLE_FILES=rows.defines["DOUBLE_FILES"], COUNTS=rows.defines["COUNTS"], SHELTER=rows.defines["SHELTER"], TOUCH=int(rows.touch))   # warps in a block, positions a block takes
+        self.defines = dict(constants, WARPS=16, SHARE=256, JOINED=int(joined), DOUBLE_FILES=rows.defines["DOUBLE_FILES"], COUNTS=rows.defines["COUNTS"], SHELTER=rows.defines["SHELTER"], TOUCH=int(rows.touch), CELLS=rows.defines.get("CELLS", 0))   # warps in a block, positions a block takes
         with open(os.path.join(HERE, "lists.h"), encoding="utf-8") as f:
             self.mod = Module(f.read(), self.defines, "lists.h")
         self.k = self.mod.kernel("make_lists", carveout="shared")

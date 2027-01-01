@@ -1,0 +1,9 @@
+{
+  "like": "V75",
+  "name": "V78",
+  "what": "V75 with rows of their own for the busiest attacks by where the view's own king stands: on the outer files of either wing and his first two ranks, between them, or further up. V77 asks the same by the stage of the game",
+  "cells": "cells-king",
+  "needs": {
+    "cells-king": 1
+  }
+}

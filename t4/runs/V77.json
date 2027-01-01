@@ -1,0 +1,9 @@
+{
+  "like": "V75",
+  "name": "V77",
+  "what": "V75 with rows of their own for the busiest attacks in each stage of the game: 26 men and more, 13 to 25, fewer. All stages share the attack rows else. A list has room for 7,772 rows more, so the cells of an attack and a stage that weigh most get them, each as a copy of the old row. V78 asks the same by where the own king stands",
+  "cells": "cells-stage",
+  "needs": {
+    "cells-stage": 1
+  }
+}

@@ -1,6 +1,7 @@
 """lists.h against rows.h, which was compared with plain Python before, on all positions of the two held-out sets and on made up boards. Then its time, stage by stage.
-    python t4/lists_test.py FOLDER [two | counts | touch]        the folder with the two held-out sets. two: the vocabulary has shapes of pawns on two files as well. counts: the board's lists have rows for the
-                                                         men that are gone. touch: rows for two by two squares in which pawns touch stand in the place of the pairs of pawns. Those rows are held against plain Python first"""
+    python t4/lists_test.py FOLDER [two | counts | touch | stage | king]        the folder with the two held-out sets. two: the vocabulary has shapes of pawns on two files as well. counts: the board's lists have rows for the
+                                                         men that are gone. touch: rows for two by two squares in which pawns touch stand in the place of the pairs of pawns. Those rows are held against plain Python first
+                                                         stage, king: touch, and some attacks have another row for one of the answers to CELLS 1 and 2 in rows.h"""
 import collections
 import os
 import subprocess
@@ -61,6 +62,10 @@ def order(rec, key):
 
 
 net, sets, two, counts, touch = files.read(files.fetch("/tmp/net")), heldout.load(sys.argv[1]), *(sys.argv[2:] == [x] for x in ("two", "counts", "touch"))
+question = {"stage": 1, "king": 2}.get(" ".join(sys.argv[2:]), 0)
+cells = (question, torch.randperm(3 * ATTACKS, generator=torch.Generator().manual_seed(8))[:7000].sort()[0]) if question else None
+if cells:
+    touch, cells = True, (question, torch.unique(cells[1] // 3 * 4 + cells[1] % 3))
 if two:
     from shapes import MANY, Shapes, keys
     shapes = Shapes()
@@ -68,7 +73,7 @@ if two:
     shapes.add(everything)
     old, best = net, shapes.best(MANY)
     net = files.with_shapes(net, keys(best).cpu())
-rows = Rows(net.pawn, net.baln, counts=counts, touch=touch)
+rows = Rows(net.pawn, net.baln, counts=counts, touch=touch, cells=cells)
 NREL = rows.many
 S = slots_for(N)
 L = Lists(rows, S)
@@ -78,9 +83,11 @@ threes = int((net.pawn < TWO_FILES).sum())
 first = [0, ATTACKS, FIRST_SHAPE, *([FIRST_SHAPE + threes] if two else []), FIRST_SHAPE + len(net.pawn), FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES, *([FIRST_SHAPE + len(net.pawn) + COARSE_SHAPES + COARSE_ON_TWO] if two else [])]
 coarse = first.index(FIRST_SHAPE + len(net.pawn))
 first += [first[-1] + exact, first[-1] + len(net.baln), first[-1] + len(net.baln) + 1]
-FAMILIES = ("attacks", "pairs of pawns", "shapes", *(["shapes on two files"] if two else []), "coarse shapes", *(["coarse shapes on two files"] if two else []), "balances", "coarse balances", "the last balance", "passed pawns", *(["touching pawns"] if touch else []))
+FAMILIES = ("attacks", "pairs of pawns", "shapes", *(["shapes on two files"] if two else []), "coarse shapes", *(["coarse shapes on two files"] if two else []), "balances", "coarse balances", "the last balance", "passed pawns", *(["touching pawns"] if touch else []), *(["cells"] if cells else []))
 passers = len(first) - 1   # where the passed pawns' rows begin
 first += [first[-1] + 2 * PASSED_ONE_SIDE] if touch else []
+last = len(first)   # of the families without cells
+first += [NREL - len(cells[1])] if cells else []
 first_t, seen = torch.tensor(first, device=dev), torch.zeros(len(FAMILIES), dtype=torch.int64, device=dev)
 
 
@@ -155,9 +162,25 @@ if touch:
     _, rel, cnt, _ = (t.cpu().numpy() for t in rows(some))
     words = [{k: i for i, k in enumerate(v.tolist())} for v in (net.pawn, net.baln)]
     for i, record in enumerate(some.cpu().numpy()):
-        wrong += sum(want != sorted(rel[v, :cnt[v]].tolist()) for v, want in zip((i, len(some) + i), plain_relations(record, *words, rows.attack_table, True)))
-    told = (rel >= first[-1]) & (np.arange(rel.shape[1]) < cnt[:, None])
+        wrong += sum(want != sorted(rel[v, :cnt[v]].tolist()) for v, want in zip((i, len(some) + i), plain_relations(record, *words, rows.tables if cells else rows.attack_table, True, question)))
+    told = (rel >= first[last - 1]) & (rel < (first + [NREL])[last]) & (np.arange(rel.shape[1]) < cnt[:, None])
     check("the rows by their definitions", wrong == 0 and told.sum() > len(rel), f"{wrong} of {len(rel):,} views differ, {told[:1000].sum() / 1000:.2f} rows a view for touching pawns in real positions and {told[1000:2000].sum() / 1000:.2f} on made up boards")
+    if cells:
+        for k in range(3):   # the answers in numpy, and that each of them has cells and is asked
+            kings = np.array([[next(q for q, c in zip((q for q in range(64) if int.from_bytes(bytes(r[:8]), "little") >> q & 1), (int(r[8 + i // 2]) >> 4 * (i % 2) & 15 for i in range(32))) if c == 5 + 6 * v) for r in some.cpu().numpy()] for v in (0, 1)]).reshape(-1)
+            men, black = some[:, 27].cpu().numpy().repeat(2).reshape(-1, 2).T.reshape(-1), np.repeat((0, 1), len(some))
+            rank, file = np.where(black, 7 - kings // 8, kings // 8), kings % 8
+            answer = np.where(men >= 26, 0, np.where(men >= 13, 1, 2)) if question == 1 else np.where(rank > 1, 2, np.where((file < 2) | (file > 5), 0, 1))
+            own = rel - first[last]
+            mine = (own >= 0) & (np.arange(rel.shape[1]) < cnt[:, None])
+            kind = cells[1].numpy()[np.where(mine, own, 0)] % 4
+            check(f"the cells of answer {k}", bool((kind[mine & (answer == k)[:, None]] == k).all()) and int((mine & (answer == k)[:, None]).sum()) > 50, f"{int((mine & (answer == k)[:, None]).sum())} of them in {int((answer == k).sum())} views")
+        there = files.with_cells(files.with_touch(net, attack_table()), *cells)
+        files.write("/tmp/cells.nnue", there)
+        again = files.read("/tmp/cells.nnue")
+        check("the file with cells", again.cells[0] == question and torch.equal(again.cells[1], cells[1]) and torch.equal(again.rel, there.rel))
+        a, b = (Reference(x).values(real) for x in (files.with_touch(net, attack_table()), again))
+        check("a network with cells says the same", float((a - b).abs().max()) == 0, f"{float((a - b).abs().max()):.3g} centipawns at most")
     a, b = (Reference(x).values(real) for x in (net, files.with_touch(net, attack_table())))
     check("the pairs of pawns in the new rows", float(((a - b).abs() < 0.01).float().mean()) > 0.97, f"{float(((a - b).abs() < 0.01).float().mean()):.1%} of the values are the same, the largest distance is {float((a - b).abs().max()):.2f} centipawns")
 if counts:
