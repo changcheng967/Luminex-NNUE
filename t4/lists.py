@@ -134,7 +134,7 @@ class Lists:
         self.row = to(row_numbers(rows.attack_table, len(shapes[0]), len(balances[0]), rows.coarse, rows.touch))
         if rows.many > 131071:
             raise ValueError(f"a list can name 131,071 rows, and there are {rows.many:,}")
-        self.defines = dict(constants, WARPS=16, SHARE=256, JOINED=int(joined), DOUBLE_FILES=rows.defines["DOUBLE_FILES"], COUNTS=rows.defines["COUNTS"], TOUCH=int(rows.touch))   # warps in a block, positions a block takes
+        self.defines = dict(constants, WARPS=16, SHARE=256, JOINED=int(joined), DOUBLE_FILES=rows.defines["DOUBLE_FILES"], COUNTS=rows.defines["COUNTS"], SHELTER=rows.defines["SHELTER"], TOUCH=int(rows.touch))   # warps in a block, positions a block takes
         with open(os.path.join(HERE, "lists.h"), encoding="utf-8") as f:
             self.mod = Module(f.read(), self.defines, "lists.h")
         self.k = self.mod.kernel("make_lists", carveout="shared")

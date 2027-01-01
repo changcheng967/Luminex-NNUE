@@ -174,13 +174,13 @@ def hash_table(keys, draws=48):
 
 
 class Rows:
-    def __init__(self, pawn, baln, device="cuda", regions=None, counts=False, touch=False):
-        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts and touch: COUNTS and TOUCH there"""
+    def __init__(self, pawn, baln, device="cuda", regions=None, counts=False, touch=False, shelter=False):
+        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts, touch and shelter: COUNTS, TOUCH and SHELTER there"""
         shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
         balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
         self.coarse = COARSE_SHAPES + COARSE_ON_TWO * (int(pawn[-1]) >= TWO_FILES)
         self.many = FIRST_SHAPE + len(pawn) + self.coarse + len(baln) + 1 + 2 * PASSED_ONE_SIDE + TOUCH_ROWS * touch   # rows of the relation table
-        self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift, DOUBLE_FILES=int(int(pawn[-1]) >= TWO_FILES), COUNTS=int(counts),
+        self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift, DOUBLE_FILES=int(int(pawn[-1]) >= TWO_FILES), COUNTS=int(counts), SHELTER=int(shelter),
                             BALANCE_KEYS=len(baln), BALANCE_MUL=f"{balance_mul:#x}ull", BALANCE_SHIFT=balance_shift)
         self.touch, some = touch, sum(1 << c for c in touching())
         if touch:

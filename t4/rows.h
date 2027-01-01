@@ -178,6 +178,23 @@ HD void view_planes(const Board& b, int black, u64* out) {
 HD int left_row(int kind, int left) { const int k = kind ? 6 + 2 * kind + left : left; return k < 7 ? k + 1 : k + 49; }   // pawns 0 to 7, knights, bishops and rooks 0 or 1, no queen
 HD int all_of(int kind) { return kind == 0 ? 8 : kind == 4 ? 1 : 2; }
 
+// SHELTER: the view's own king stands on one square of his block, so his row can say something else: which of the six squares before him, on his own file and the two beside it, the nearer rank first,
+// hold own pawns. Only for blocks that serve one place of the king (JOINED, whose kings have a row in the lists)
+#ifndef SHELTER
+#define SHELTER 0
+#endif
+HD int shelter_of(const Board& b, int black) {
+    u64 pawns = black ? ~b.c3 & b.c2 & b.c1 & ~b.c0 : b.occ & ~b.c3 & ~b.c2 & ~b.c1 & ~b.c0;
+    if (black) pawns = swap64(pawns);
+    const int k = king_of(b, black) ^ (black ? 56 : 0), mirrored = (k & 7) < 4;
+    int out = 0;
+    for (int i = 0; i < 6; ++i) {
+        const int beside = mirrored ? 1 - i % 3 : i % 3 - 1, file = (k & 7) + beside, rank = (k >> 3) + 1 + i / 3;
+        if (file >= 0 && file < 8 && rank < 8 && pawns >> (8 * rank + file) & 1) out |= 1 << i;
+    }
+    return out;
+}
+
 // ---- lines and attacks. A slider's squares on a line come from hyperbola quintessence, known from the Chess Programming Wiki.
 
 HD u64 line_hits(u64 occ, u64 b, u64 m) {   // the squares that a slider on b sees along the line m, which does not hold b itself
@@ -385,7 +402,7 @@ extern "C" __global__ void position_rows(const u64* rec, const u64* shapes, cons
         u64 planes[12];
         view_planes(b, p, planes);
         for (int t = 0; t < 12; ++t)
-            for (u64 x = planes[t]; x; x &= x - 1) out[m++] = (k >> 4) * 768 + t * 64 + first64(x);
+            for (u64 x = planes[t]; x; x &= x - 1) out[m++] = (k >> 4) * 768 + t * 64 + (SHELTER && t == 10 ? shelter_of(b, p) : first64(x));
         for (int t = 0; COUNTS && t < 10; ++t)
             if (count64(planes[t]) < all_of(t >> 1)) out[m++] = (k >> 4) * 768 + (t & 1) * 64 + left_row(t >> 1, count64(planes[t]));
         for (; m < PLACES_A_VIEW; ++m) out[m] = -1;

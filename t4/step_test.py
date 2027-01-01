@@ -1,5 +1,5 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
-    python t4/step_test.py FOLDER [bytes | counts | says | common]
+    python t4/step_test.py FOLDER [bytes | counts | shelter | says | common]
                                                           the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone. counts:
                                                           rows for the men that are gone, and one block for all numbers of men, alone. says: what else a lane in a byte can say, alone. common: rows
                                                           that all blocks of the board table share, alone"""
@@ -18,7 +18,7 @@ import net as files   # noqa: E402
 import sample   # noqa: E402
 from board import BLOCKS, LANES, ROWS, Board, shut   # noqa: E402
 from ref import Reference   # noqa: E402
-from rows import FAMILIES   # noqa: E402
+from rows import FAMILIES, Rows   # noqa: E402
 from smalls import FORMS   # noqa: E402
 from step import BETAS, EPS, Step   # noqa: E402
 from tail import QUICK   # noqa: E402
@@ -184,6 +184,41 @@ if sys.argv[2:] == ["counts"]:
         compare(T, start, 20, tag=tag + "bytes without marks, ")
         del T.windows
         timed(T, batch, f", lanes in bytes, {tag[:-2]}")
+    raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
+if sys.argv[2:] == ["shelter"]:   # one table with rows for the men that are gone, once with two sets of rows by the own king's shelter, once with his row telling it
+    one, two, batch, usual = [0, [b for _ in range(3) for b in range(32)]], [9, [32 * c + b for _ in range(3) for c in range(2) for b in range(32)]], sample.batch(N), (90, (1.3, 125 / 90))
+    del S
+    single = files.with_counts(files.joined(net, one, rec))
+    double, told = files.joined(single, two, rec), files.with_shelter(single)
+    raw = rec[:4000]
+    board, raw, wrong, kinds = Rows(net.pawn, net.baln, "cuda", one, True, True, True)(raw)[0].cpu().numpy(), raw.cpu().numpy(), 0, set()
+    for v, got in enumerate(board):   # by its definition
+        view, i = divmod(v, len(raw))
+        occ = int.from_bytes(bytes(raw[i, :8]), "little")
+        men = {q: int(raw[i, 8 + k // 2] >> 4 * (k % 2)) & 15 for k, q in enumerate(q for q in range(64) if occ >> q & 1)}
+        king = next(q for q, c in men.items() if c == 5 + 6 * view)
+        turn = (56 if view else 0) ^ (7 if king % 8 < 4 else 0)
+        f, r = (king ^ turn) % 8, (king ^ turn) // 8
+        own = {q ^ turn for q, c in men.items() if c == 6 * view}
+        want = sum(1 << k for k in range(6) if 0 <= f + k % 3 - 1 < 8 and 8 * (r + 1 + k // 3) + f + k % 3 - 1 in own)
+        mine = [x % 768 - 640 for x in got.tolist() if x >= 0 and 640 <= x % 768 < 704]
+        wrong += mine != [want]
+        kinds.add(want)
+    check("the row of a king's shelter", wrong == 0 and len(kinds) > 30, f"{wrong} of {len(board):,} views differ from a plain count, {len(kinds)} kinds of shelter")
+    a, b, c = (in_bytes(x, *usual).values(few) for x in (single, double, told))
+    check("two equal sets of rows say what one said", float((a - b).abs().max()) < 0.01 and float(a.abs().mean()) > 1, f"{float((a - b).abs().max()):.1e} centipawns apart")
+    check("equal rows of the king say what his one row said", float((a - c).abs().max()) < 0.01, f"{float((a - c).abs().max()):.1e} centipawns apart")
+    noise = lambda x: torch.randn(x.shape, generator=torch.Generator().manual_seed(8)) * 0.05 * (2048 if x.dtype == torch.int16 else 2 ** 27)   # noqa: E731
+    double.board[32 * 768:64 * 768] += noise(double.board[32 * 768:64 * 768]).to(double.board.dtype)
+    told.board.view(-1, 768, LANES)[:32, 640:704] += noise(told.board.view(-1, 768, LANES)[:32, 640:704]).to(told.board.dtype)
+    for tag, start in (("two sets by the king's shelter, ", double), ("the king's row tells his shelter, ", told)):
+        T = in_bytes(start, *usual)
+        compare(T, start, 20, tag=tag, room=3)
+        T = in_bytes(start, *usual)
+        T.board.push, T.board.margin = 0.0, -1e9
+        compare(T, start, 20, tag=tag + "without marks, ")
+        del T.windows
+        timed(T, batch, f", {tag[:-2]}")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 if sys.argv[2:] == ["common"]:
     batch = sample.batch(N)

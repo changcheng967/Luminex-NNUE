@@ -35,6 +35,9 @@ typedef unsigned char u8;
 #ifndef COUNTS
 #define COUNTS 0          // 1: rows for the men that are gone stand in the board's lists, see rows.h
 #endif
+#ifndef SHELTER
+#define SHELTER 0         // 1: the row of the view's own king says which own pawns stand before him, see rows.h
+#endif
 #define PAIRS (87 - FROM_BOOK)              // pairs of men that are told, about 60 are the most seen. With the rows from the book and nine zeros they fill a list of 96
 
 // The bits of a man's word: his row of the board table in White's view (0 to 9) and in Black's (16 to 25), his square (26 to 31) and what he does
@@ -215,6 +218,14 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             int j = rank - ((alike & before & king) != 0) + ((s & 1) != begins ? ahead : 0);
             u32 row = v ? (own >> 10) & 0xFFC0u : own << 6;
             if (king & me) { j = men - 1; row = JOINED ? row : 0; }
+#if SHELTER
+            const int home = (int)of_lane((u32)s, highest(king)), beside = ((s & 7) - (home & 7)) * ((v ? mb : mw) ? -1 : 1), up = ((s >> 3) - (home >> 3)) * (v ? -1 : 1);
+            const int place = on && code == (v ? 6u : 0u) && beside >= -1 && beside <= 1 && (up == 1 || up == 2) ? up * 3 + beside - 2 : -1;
+            u32 shelter = 0u;
+#pragma unroll
+            for (int i = 0; i < 6; ++i) shelter |= those(place == i) ? 1u << i : 0u;
+            if (king & me) row = (640u + shelter) << 6;
+#endif
             if (!on) { j = lane; row = 0; }
             const int e = j - (men - 1 + JOINED);   // which of these rows this place has
             if (COUNTS && (!on || (king & me)) && e >= 0 && e < bits(gone)) row = (W.square[32 + e] ^ (v ? 64u : 0u)) << 6;

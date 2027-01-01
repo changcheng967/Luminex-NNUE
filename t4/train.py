@@ -76,7 +76,7 @@ START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two l
 BATCHES = 160   # from which the curves of a loss are read
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher", "touch", "kin", "school", "wake", "parts")
+MAY = ("shelter", "without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher", "touch", "kin", "school", "wake", "parts")
 
 
 def usual(rec, value, quick):
@@ -274,6 +274,9 @@ class Job:
         if self.run.get("counts"):
             self.net.counts = done or other and read_run(file_of(other[0])).get("counts")
             self.net = self.net if self.net.counts else files.with_counts(self.net)
+        if self.run.get("shelter"):
+            self.net = self.net if done or other and read_run(file_of(other[0])).get("shelter") else files.with_shelter(self.net)
+            self.net.shelter = True
         self.S = self.new_step(done)
         self.told, self.told_at, self.saved_at, self.sum = done, time.time(), time.time(), torch.zeros((), device=self.S.dev)
         if done:
@@ -312,7 +315,7 @@ class Job:
                     net, them["touch"] = files.with_touch(net, attack_table(), (them.get("bytes") or {}).get("one", 128)), True
                 nets.append(net)
                 forms.append(dict(bytes=them.get("bytes"), without=them.get("without", ())))
-                same &= all(self.run.get(k) == them.get(k) for k in ("without", "shapes", "regions", "counts", "touch"))
+                same &= all(self.run.get(k) == them.get(k) for k in ("without", "shapes", "regions", "counts", "touch", "shelter"))
             self.teacher = Teacher(nets, share, self.S, same, "slopes" if "slopes" in more else "labels", forms, "kept" in more, [names.index(name) for name in turns])
             for name, step in zip(names, self.teacher.steps):
                 say(f"{name} teaches with {share:.0%} of the way, itself at " + ", ".join(f"{tag} {heldout.measure(rec, step.values(rec))['loss']:.9f}" for tag, rec in self.sets.items()))
