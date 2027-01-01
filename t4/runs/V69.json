@@ -1,0 +1,10 @@
+{
+  "like": "V66",
+  "name": "V69",
+  "what": "V66 with the fourth code in the king's row, out of V68's end",
+  "shelter": 4,
+  "seed": 569,
+  "start": {
+    "run": "V68"
+  }
+}
