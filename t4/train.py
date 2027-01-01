@@ -473,6 +473,7 @@ class Job:
                   + ", ".join("{} {:.4f} {:.4f}".format(tag, *self.S.beyond(rec)) for tag, rec in {**self.sets, **self.ours}.items()), flush=True)
         print(f"[RULER step {self.S.done}] {self.ruled()}", flush=True)
         print(f"[PHASES step {self.S.done}] with 26 men and more, 13 to 25, fewer: " + ", ".join(f"{tag} " + " ".join(f"{x:.4f}" for x in each) for tag, each in self.phases.items()), flush=True)
+        print(f"[FINE step {self.S.done}] the ruler with its slopes in fine steps: {heldout.finer(self.ours, self.S.values)}", flush=True)
         if self.feed and self.S.done:
             print(self.feed, flush=True)
             say("the card: " + card())
@@ -543,7 +544,7 @@ class Job:
         lines = [f"{self.name}, {S.done:,} steps, sum {files.digest(path)}, weights clipped {clipped}", *(heldout.text(f"{tag} as trained", r) for tag, r in trained.items()),
                  *(heldout.text(f"{tag} the file", r) for tag, r in engine.items()),
                  "the largest distance between a trainer's value and the file's, in centipawns: " + ", ".join(f"{tag} {x:.3g}" for tag, x in apart.items())]
-        lines.append(self.ruled())
+        lines += [f"the ruler with its slopes in fine steps, the file: {heldout.finer(self.ours, lambda rec: E.values(rec, 'engine'))}", self.ruled()]
         rulers = [self.ours[tag] for tag in ("off", "own", "tree") if tag in self.ours] or [heldout.load(self.data, sets=heldout.RULER)["OWN"]]
         shipped = Reference(files.read(files.fetch(self.work, *files.MAIN)))
         k = heldout.as_large(rulers, lambda rec: E.values(rec, "engine"), lambda rec: shipped.values(rec, "engine"))

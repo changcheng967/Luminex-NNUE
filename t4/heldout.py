@@ -184,10 +184,11 @@ def measure(rec, p):
 
 
 @torch.no_grad()
-def ruler(rec, p, each=None):
+def ruler(rec, p, each=None, fine=False):
     """What games pay for, as the logarithm of a mean square: of the distance in points of expected score where Leela is under 0.9, behind the best slope and offset of each phase, the phases weighed by
     PHASES. On the positions out of our own searches it put all eleven steps between our networks since gen768s in the right order, and in December 2026 0.01 less was worth 6 Elo at 20,000 nodes. It compares
-    networks that learned from the same kinds of positions: one that has learned more from the kind that is read looks better than it plays. each: a list that gets the logarithm of each phase, 26 men and more, 13 to 25, fewer"""
+    networks that learned from the same kinds of positions: one that has learned more from the kind that is read looks better than it plays. each: a list that gets the logarithm of each phase, 26 men and more, 13 to 25, fewer.
+    fine: the best slope and offset together. The steps of ten centipawns, which look for the slope without the offset, read 0.4 to 0.6 percent more, and that differs by up to 0.15 between two networks"""
     cp = rec[:, 24:26].contiguous().view(torch.int16).view(-1).double()
     low, high = -torch.ones_like(cp), torch.ones_like(cp)
     for _ in range(40):   # q of 660.6 q / (1 - 0.9751875 q^10)
@@ -198,12 +199,26 @@ def ruler(rec, p, each=None):
     for k, share in enumerate(PHASES):
         m = (q.abs() < 0.9) & (phase == k)
         v, want = p[m].double(), 50 * (1 + q[m])
-        off = min((100 * torch.sigmoid(v / s) - want for s in range(100, 900, 10)), key=lambda e: float(e.square().mean()))
-        one = math.log(float((off - off.mean()).square().mean()))
+        apart, spread = lambda s: 100 * torch.sigmoid(v / s) - want, lambda e: float((e - e.mean()).square().mean())
+        if fine:
+            a, b = 100.0, 900.0
+            while b - a > 0.1:
+                c, d = (2 * a + b) / 3, (a + 2 * b) / 3
+                a, b = (a, d) if spread(apart(c)) < spread(apart(d)) else (c, b)
+            off = apart((a + b) / 2)
+        else:
+            off = min((apart(s) for s in range(100, 900, 10)), key=lambda e: float(e.square().mean()))
+        one = math.log(spread(off))
         out += share * one
         if each is not None:
             each.append(one)
     return out
+
+
+def finer(ours, values):
+    """ruler() with `fine` on our calm sets and their mean. Between two finished networks it is sure to 0.07 percent. values(rec): what a network says"""
+    r = {tag: ruler(ours[tag], values(ours[tag]), fine=True) for tag in ("off", "own", "tree") if tag in ours}
+    return f"mean {sum(r.values()) / len(r):.4f} (" + " ".join(f"{tag} {x:.4f}" for tag, x in r.items()) + ")" if r else "not read"
 
 
 def size(rec, p):
