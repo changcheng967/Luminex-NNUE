@@ -51,6 +51,7 @@ L1, L2, L3, BUCKETS = 1024, 8, 32, 8
 LANES = 256                                        # the lanes that the relation table feeds
 BOARD_ROWS = 96 * 768
 ONE = [0, [*range(32)] * 3]                        # the regions of a network with one board table for all numbers of men, see REGIONS in rows.h. Its file has that table alone
+EACH = [0, [*range(96)]]                           # those of a network with a block for each place of the king and number of men. Only SHELTER in rows.h needs them named, and a file does not
 ATTACK_ROWS, COARSE_SHAPES, COARSE_ON_TWO, PASSED_ROWS, TOUCH_ROWS = 55960, 1296, 252, 10368, 1575
 LAYERS = (("W2", "b2", L2, 2 * L1), ("W3", "b3", L3, L2), ("Wo", "bo", 1, L3))   # weights, bias, outputs, inputs
 STEPS = {("rel", torch.int16): 2.0 ** -4, ("board", torch.int32): 2.0 ** -16, ("rel", torch.int32): 2.0 ** -20}   # one step of the trainer's forms of a table in the file's steps
@@ -118,6 +119,8 @@ def read(path):
         elif head[11] & 7 > 2:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
             fact, classes = numbers("<2i")
             net.regions = [fact, list(numbers(f"<{96 * classes}B"))]
+        elif net.shelter:
+            net.regions = copy.deepcopy(EACH)
         net.board, net.bias, net.rel = block(np.int8 if net.bytes else np.int16, board, L1), block(np.int32, L1), block(np.int8, rows, LANES)
         net.board = torch.cat((net.board, net.board.new_zeros(BOARD_ROWS - board, L1)))
         if net.bytes:
@@ -441,7 +444,7 @@ def pieces(net, clipped=None):
     clipped, rows = {} if clipped is None else clipped, table_rows(net)
     counts = getattr(net, "counts", False)
     regions = getattr(net, "regions", None) or ([0, list(range(96))] if counts else None)
-    board, regions = (BOARD_ROWS // 3, None) if regions == ONE else (BOARD_ROWS, regions)
+    board, regions = (BOARD_ROWS // 3, None) if regions == ONE else (BOARD_ROWS, regions if counts or regions != EACH else None)
     yield "header", struct.pack("<4s11i", *header(rows, (4 if counts else 3 if regions else 2) + 8 * int(getattr(net, "shelter", 0)), getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
     for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
         if tuple(getattr(net, name).shape) != shape:
