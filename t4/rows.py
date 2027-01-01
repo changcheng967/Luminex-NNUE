@@ -194,13 +194,15 @@ def hash_table(keys, draws=48):
 
 
 class Rows:
-    def __init__(self, pawn, baln, device="cuda", regions=None, counts=False, touch=False, shelter=False, cells=None):
-        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts, touch and shelter (1 to 4): COUNTS, TOUCH and SHELTER there. cells: (fact, cells), see CELLS there and cell_tables()"""
+    def __init__(self, pawn, baln, device="cuda", regions=None, counts=False, touch=False, shelter=False, cells=None, told=0):
+        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts, touch, shelter (1 to 4) and told (1 to 3): COUNTS, TOUCH, SHELTER and TOLD there. cells: (fact, cells), see CELLS there and cell_tables()"""
+        if counts and told:
+            raise ValueError("the rows for the men that are gone and those that tell how a man stands to the pawns have the same places")
         shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
         balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
         self.coarse = COARSE_SHAPES + COARSE_ON_TWO * (int(pawn[-1]) >= TWO_FILES)
         self.many = FIRST_SHAPE + len(pawn) + self.coarse + len(baln) + 1 + 2 * PASSED_ONE_SIDE + TOUCH_ROWS * touch   # rows of the relation table
-        self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift, DOUBLE_FILES=int(int(pawn[-1]) >= TWO_FILES), COUNTS=int(counts), SHELTER=int(shelter),
+        self.defines = dict(SHAPE_KEYS=len(pawn), SHAPE_MUL=f"{shape_mul:#x}ull", SHAPE_SHIFT=shape_shift, DOUBLE_FILES=int(int(pawn[-1]) >= TWO_FILES), COUNTS=int(counts), SHELTER=int(shelter), TOLD=int(told),
                             BALANCE_KEYS=len(baln), BALANCE_MUL=f"{balance_mul:#x}ull", BALANCE_SHIFT=balance_shift)
         self.touch, some = touch, sum(1 << c for c in touching())
         if touch:
@@ -251,6 +253,27 @@ def plain_board(rec):
         waits = (rec[:, 26] & 1) == view   # the flag is 1 when White is to move
         keys.append(block * 16 + waits * 8 + (men - 1) // 4)
     return np.concatenate(rows), np.concatenate(keys)
+
+
+def plain_told(record, view, kind):
+    """One record's rows of the board table as places in their block, sorted, if some men tell how they stand to the pawns (TOLD in rows.h), and how many of them do not stand in their usual row"""
+    occ = int.from_bytes(bytes(record[:8]), "little")
+    men = {q: (int(record[8 + i // 2]) >> (4 * (i % 2))) & 15 for i, q in enumerate(q for q in range(64) if occ >> q & 1)}
+    king = next(q for q, c in men.items() if c == KING + 6 * view)
+    turn, out, others = (56 if view else 0) ^ (7 if king % 8 < 4 else 0), [], 0
+    for q, c in men.items():
+        man, owner = c % 6, c // 6
+        row, file, first = 128 * man + 64 * (owner != view) + (q ^ turn), (q ^ turn) % 8, 64 * (owner != view)
+        rank = lambda p: p // 8 if owner == 0 else 7 - p // 8   # noqa: B023, E731   as the man's owner counts
+        pawns = [[(abs(p % 8 - q % 8), rank(p) - rank(q)) for p, d in men.items() if d == 6 * side] for side in (owner, 1 - owner)]
+        new = row
+        if kind == 1 and man == ROOK and rank(q) == 0 and not any(aside == 0 for aside, _ in pawns[0]):
+            new = first + file + (0 if any(aside == 0 for aside, _ in pawns[1]) else 56) or 56
+        if kind > 1 and man == (PAWN if kind == 2 else KNIGHT) and rank(q) in (3, 4) and not any(aside in ((0, 1) if kind == 2 else (1,)) and ahead > 0 for aside, ahead in pawns[1]):
+            new = first + file + 56 * (rank(q) == 4) or row
+        others += new != row
+        out.append(new)
+    return sorted(out), others
 
 
 def plain_relations(record, shapes, balances, attacks, touch=False, cells=0):

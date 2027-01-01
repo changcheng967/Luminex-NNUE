@@ -38,6 +38,9 @@ typedef unsigned char u8;
 #ifndef SHELTER
 #define SHELTER 0         // 1 to 4: the row of the view's own king says which pawns stand before him, or before both kings, see rows.h
 #endif
+#ifndef TOLD
+#define TOLD 0            // 1 to 3: some men have another row by how they stand to the pawns, see rows.h
+#endif
 #ifndef CELLS
 #define CELLS 0           // 1 or 2: codes has a whole table for each of three answers to a slow question, by which busy attacks choose among several rows, see rows.h
 #endif
@@ -145,6 +148,18 @@ DEV u32 two_files(u32 lo, u32 hi, int shift, bool turned) {   // the pawns of tw
 
 DEV int left_row(int kind, int left) { const int k = kind ? 6 + 2 * kind + left : left; return k < 7 ? k + 1 : k + 49; }   // as in rows.h
 
+DEV int told_of(const u64* pawns, int s, int code) {   // as in rows.h
+    const int black = code > 5, kind = code % 6, up = black ? 7 - (s >> 3) : s >> 3;
+    const u64 mine = pawns[black], its = pawns[!black], file = 0x0101010101010101ull << (s & 7), beside = (file & 0xFEFEFEFEFEFEFEFEull) >> 1 | (file & 0x7F7F7F7F7F7F7F7Full) << 1;
+    const u64 ahead = black ? (1ull << (s & 56)) - 1 : ~0ull << (s & 56) << 8;   // the ranks that lie before him
+    if (TOLD == 1) return kind != 3 || up || mine & file ? 0 : its & file ? 1 : 2;
+    return kind == (TOLD == 2 ? 0 : 1) && (up == 3 || up == 4) && !(its & ahead & (TOLD == 2 ? file | beside : beside));
+}
+DEV int told_row(int place, int answer) {   // place: his usual row's in the block, as either side sees him
+    const int side = place & 64, last = TOLD == 1 ? answer == 2 : ((place >> 3 & 7) == 3) == (side != 0), row = side + 56 * last + (place & 7);
+    return !answer ? place : row ? row : TOLD == 1 ? 56 : place;
+}
+
 DEV u32 mirrored(u32 x) { return ((x & 0x9249u) << 2) | ((x >> 2) & 0x9249u) | (x & 0x12492u); }   // the first and third of those files change places
 
 DEV u32 kind_of(u32 o, u32 e, int files) {   // what the pawns do on a file, as file_kind() in rows.h. Its places in a window of so many files
@@ -214,6 +229,17 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             if (gone & me) W.square[32 + bits(gone & before)] = (u8)(left_row(kind, still) + (lane < 5 ? 0 : 64));
             together();
         }
+#if TOLD
+        u32 half[4];   // the squares of White's pawns and of Black's, 32 a word
+#pragma unroll
+        for (int k = 0; k < 4; ++k) half[k] = code == (k > 1 ? 6u : 0u) && (s >> 5) == (k & 1) ? 1u << (s & 31) : 0u;
+#pragma unroll
+        for (int k = 1; k < 32; k *= 2)
+#pragma unroll
+            for (int i = 0; i < 4; ++i) half[i] |= of_partner(half[i], k);
+        const u64 pawns[2] = {(u64)half[1] << 32 | half[0], (u64)half[3] << 32 | half[2]};
+        const int answer = on ? told_of(pawns, s, (int)code) : 0;
+#endif
 #pragma unroll
         for (int v = 0; v < 2; ++v) {
             const u32 king = v ? black_king : white_king;
@@ -221,6 +247,9 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             const int ahead = (begins ? men - evens : evens) - (((begins ? odd : even) & king) != 0);
             int j = rank - ((alike & before & king) != 0) + ((s & 1) != begins ? ahead : 0);
             u32 row = v ? (own >> 10) & 0xFFC0u : own << 6;
+#if TOLD
+            row = (u32)told_row((int)(row >> 6 & 1023u), answer) << 6;
+#endif
             if (king & me) { j = men - 1; row = JOINED ? row : 0; }
 #if SHELTER
             const int home = (int)of_lane((u32)s, highest(king)), beside = ((s & 7) - (home & 7)) * ((v ? mb : mw) ? -1 : 1), up = ((s >> 3) - (home >> 3)) * (v ? -1 : 1);

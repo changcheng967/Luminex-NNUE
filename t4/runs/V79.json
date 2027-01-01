@@ -1,0 +1,6 @@
+{
+  "like": "V75",
+  "name": "V79",
+  "what": "V75 with a rook's own row on his first rank telling whether his file holds a pawn of his own side, only pawns of the other side, or none. All 1,024 lanes hear it, where the attacks that hint at it reach 256. The rows stand in places that no pawn can ever have",
+  "told": 1
+}

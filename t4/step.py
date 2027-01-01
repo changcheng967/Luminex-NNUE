@@ -72,7 +72,7 @@ class Step:
         self.N, self.dev, self.timer, self.engine, self.seam = positions, dev, Timer(), engine, seam
         self.timer.on, self.bytes, self.at_last = False, bytes, engine
         joined, counts = bool(getattr(net, "regions", None)), bool(getattr(net, "counts", False))
-        rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts, bool(getattr(net, "touch", False)), getattr(net, "shelter", 0), getattr(net, "cells", None))
+        rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts, bool(getattr(net, "touch", False)), getattr(net, "shelter", 0), getattr(net, "cells", None), getattr(net, "told", 0))
         mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
         self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=None if engine else common, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))

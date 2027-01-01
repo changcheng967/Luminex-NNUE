@@ -1,7 +1,8 @@
 """lists.h against rows.h, which was compared with plain Python before, on all positions of the two held-out sets and on made up boards. Then its time, stage by stage.
-    python t4/lists_test.py FOLDER [two | counts | touch | stage | king]        the folder with the two held-out sets. two: the vocabulary has shapes of pawns on two files as well. counts: the board's lists have rows for the
+    python t4/lists_test.py FOLDER [two | counts | touch | stage | king | rooks | passed | knights]        the folder with the two held-out sets. two: the vocabulary has shapes of pawns on two files as well. counts: the board's lists have rows for the
                                                          men that are gone. touch: rows for two by two squares in which pawns touch stand in the place of the pairs of pawns. Those rows are held against plain Python first
-                                                         stage, king: touch, and some attacks have another row for one of the answers to CELLS 1 and 2 in rows.h"""
+                                                         stage, king: touch, and some attacks have another row for one of the answers to CELLS 1 and 2 in rows.h
+                                                         rooks, passed, knights: touch, and these men have other rows by how they stand to the pawns, TOLD 1 to 3 in rows.h"""
 import collections
 import os
 import subprocess
@@ -19,7 +20,7 @@ from board import Order, slots_for   # noqa: E402
 from cuda import Module, Timer   # noqa: E402
 from lists import HERE, Lists, vocabulary   # noqa: E402
 from pairs import HOT, MID, USES   # noqa: E402
-from rows import ATTACKS, COARSE_ON_TWO, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PASSED_ONE_SIDE, PAWN, TWO_FILES, Rows, attack_table, plain_relations   # noqa: E402
+from rows import ATTACKS, COARSE_ON_TWO, COARSE_SHAPES, FIRST_SHAPE, KING, KNIGHT, PASSED_ONE_SIDE, PAWN, TWO_FILES, Rows, attack_table, plain_relations, plain_told   # noqa: E402
 
 N, dev, bad = 131072, "cuda", []
 
@@ -63,6 +64,8 @@ def order(rec, key):
 
 net, sets, two, counts, touch = files.read(files.fetch("/tmp/net")), heldout.load(sys.argv[1]), *(sys.argv[2:] == [x] for x in ("two", "counts", "touch"))
 question = {"stage": 1, "king": 2}.get(" ".join(sys.argv[2:]), 0)
+told = {"rooks": 1, "passed": 2, "knights": 3}.get(" ".join(sys.argv[2:]), 0)
+touch = touch or bool(told)
 cells = (question, torch.randperm(3 * ATTACKS, generator=torch.Generator().manual_seed(8))[:7000].sort()[0]) if question else None
 if cells:
     touch, cells = True, (question, torch.unique(cells[1] // 3 * 4 + cells[1] % 3))
@@ -73,7 +76,7 @@ if two:
     shapes.add(everything)
     old, best = net, shapes.best(MANY)
     net = files.with_shapes(net, keys(best).cpu())
-rows = Rows(net.pawn, net.baln, counts=counts, touch=touch, cells=cells)
+rows = Rows(net.pawn, net.baln, counts=counts, touch=touch, cells=cells, told=told)
 NREL = rows.many
 S = slots_for(N)
 L = Lists(rows, S)
@@ -102,7 +105,7 @@ def compare(rec, place):
 
     l = L.lists[at].long() & 0xFFFF
     want = torch.where((board < 0) | (board % 768 >> 6 == 2 * KING), 0, board % 768)   # the view's own king is in no list
-    turn = torch.where(l == 0, 3, torch.where((l < 128 << 6) & (((l >> 6 & 63) < 8) | ((l >> 6 & 63) >= 56)), 2, ((l >> 6) ^ rule) & 1))   # the first parity, the other one, the men that are gone, then zeros
+    turn = torch.where(l == 0, 3, torch.where(counts & (l < 128 << 6) & (((l >> 6 & 63) < 8) | ((l >> 6 & 63) >= 56)), 2, ((l >> 6) ^ rule) & 1))   # the first parity, the other one, the men that are gone, then zeros
     off_board = (torch.sort(F.pad(l >> 6, (0, want.shape[1] - l.shape[1])), 1).values != torch.sort(want, 1).values).any(1) | ((l & 63) != 0).any(1) | (turn[:, 1:] < turn[:, :-1]).any(1)
 
     u, ends = L.uses[at].long() & 0xFFFF, torch.stack([L.counts[at].long() >> 8 * k & 255 for k in range(4)], 1)
@@ -183,6 +186,23 @@ if touch:
         check("a network with cells says the same", float((a - b).abs().max()) == 0, f"{float((a - b).abs().max()):.3g} centipawns at most")
     a, b = (Reference(x).values(real) for x in (net, files.with_touch(net, attack_table())))
     check("the pairs of pawns in the new rows", float(((a - b).abs() < 0.01).float().mean()) > 0.97, f"{float(((a - b).abs() < 0.01).float().mean()):.1%} of the values are the same, the largest distance is {float((a - b).abs().max()):.2f} centipawns")
+if told:
+    some = torch.cat((everything[torch.randperm(len(everything), device=dev, generator=torch.Generator(dev).manual_seed(12))[:1000]], made_up(3000)))
+    board, wrong, others = rows(some)[0].cpu().numpy(), 0, [0, 0]
+    for v, got in enumerate(board):
+        want, many = plain_told(some[v % len(some)].cpu().numpy(), v // len(some), told)
+        wrong += sorted((got[got >= 0] % 768).tolist()) != want
+        others[v % len(some) >= 1000] += many
+    check("the men that tell how they stand to the pawns", wrong == 0 and min(others) > 200, f"{wrong} of {len(board):,} views differ from a plain count, {others[0] / 2000:.2f} men a view have another row in real positions, {others[1] / 6000:.2f} on made up boards")
+    there, loud = files.with_told(net, told), files.with_told(net, told)
+    files.write("/tmp/told.nnue", there)
+    again, new = files.read("/tmp/told.nnue"), [a for a, _ in files.told_places(told)]
+    check("the file with them", again.told == told and torch.equal(again.board, there.board))
+    loud.board.view(-1, 768, 1024)[:, new] += 200   # so that a value moves wherever such a row is read
+    a, b, c = (Reference(x).values(some[:1000]) for x in (net, again, loud))
+    moved = torch.tensor([any(plain_told(r, v, told)[1] for v in (0, 1)) for r in some[:1000].cpu().numpy()], device=dev)
+    check("a network with them says the same", float((a - b).abs().max()) == 0 and bool(((a - c).abs() > 0)[moved].float().mean() > 0.9) and float((a - c).abs()[~moved].max()) == 0,
+          f"{float((a - b).abs().max()):.3g} centipawns at most, and {int(moved.sum())} of 1,000 positions read the other rows")
 if counts:
     raw = torch.cat((sets["TREE"][:2000], sets["DISJOINT"][:2000]))
     board, raw, wrong = rows(raw)[0].cpu().numpy(), raw.cpu().numpy(), 0

@@ -216,6 +216,25 @@ HD int shelter_of(const Board& b, int black) {
     return out;
 }
 
+// TOLD: a man's own row may say how he stands to the pawns, which changes seldom. No pawn stands on a first or last rank, so every block has 32 rows that nobody uses, and in them the same man stands once
+// more for another answer. 1: a rook on his own first rank, by whether a pawn of his own side stands on his file (his usual row), or pawns of the other side alone, or none. 2: a pawn on his fourth or fifth
+// rank that is passed. 3: a knight on his fourth or fifth rank whom no pawn of the other side can ever attack. The first row of a block fills up the lists of the card and has to stay empty, so a rook
+// in that corner has one row for both other answers, and a pawn or knight on that file and his fourth rank keeps his usual one. Not together with COUNTS, which uses the same rows
+#ifndef TOLD
+#define TOLD 0
+#endif
+HD int told_of(const u64* pawns, int s, int code) {   // pawns: White's and Black's. The answer of the man on s, 0 for his usual row
+    const int black = code > 5, kind = code % 6, up = black ? 7 - (s >> 3) : s >> 3;
+    const u64 mine = pawns[black], its = pawns[!black], file = 0x0101010101010101ull << (s & 7), beside = (file & 0xFEFEFEFEFEFEFEFEull) >> 1 | (file & 0x7F7F7F7F7F7F7F7Full) << 1;
+    const u64 ahead = black ? (1ull << (s & 56)) - 1 : ~0ull << (s & 56) << 8;   // the ranks that lie before him
+    if (TOLD == 1) return kind != 3 || up || mine & file ? 0 : its & file ? 1 : 2;
+    return kind == (TOLD == 2 ? 0 : 1) && (up == 3 || up == 4) && !(its & ahead & (TOLD == 2 ? file | beside : beside));
+}
+HD int told_row(int place, int answer) {   // place: his usual row's in the block, as either side sees him
+    const int side = place & 64, last = TOLD == 1 ? answer == 2 : ((place >> 3 & 7) == 3) == (side != 0), row = side + 56 * last + (place & 7);
+    return !answer ? place : row ? row : TOLD == 1 ? 56 : place;
+}
+
 // ---- lines and attacks. A slider's squares on a line come from hyperbola quintessence, known from the Chess Programming Wiki.
 
 HD u64 line_hits(u64 occ, u64 b, u64 m) {   // the squares that a slider on b sees along the line m, which does not hold b itself
@@ -436,6 +455,13 @@ extern "C" __global__ void position_rows(const u64* rec, const u64* shapes, cons
         view_planes(b, p, planes);
         for (int t = 0; t < 12; ++t)
             for (u64 x = planes[t]; x; x &= x - 1) out[m++] = (k >> 4) * 768 + t * 64 + (SHELTER && t == 10 ? shelter_of(b, p) : first64(x));
+#if TOLD
+        const u64 pawns[2] = {b.occ & ~b.c3 & ~b.c2 & ~b.c1 & ~b.c0, ~b.c3 & b.c2 & b.c1 & ~b.c0};
+        const int turn = ((king_of(b, p) & 7) < 4 ? 7 : 0) ^ (p ? 56 : 0);
+        m = 0;
+        for (int t = 0; t < 12; ++t)
+            for (u64 x = planes[t]; x; x &= x - 1, ++m) out[m] += told_row(t * 64 + first64(x), told_of(pawns, first64(x) ^ turn, (t >> 1) + 6 * ((t & 1) ^ p))) - (t * 64 + first64(x));
+#endif
         for (int t = 0; COUNTS && t < 10; ++t)
             if (count64(planes[t]) < all_of(t >> 1)) out[m++] = (k >> 4) * 768 + (t & 1) * 64 + left_row(t >> 1, count64(planes[t]));
         for (; m < PLACES_A_VIEW; ++m) out[m] = -1;

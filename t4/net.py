@@ -113,8 +113,9 @@ def read(path):
         head = numbers("<4s11i")
         board, rows = head[4], head[7]
         net.bytes = head[8:11] if head[0] == b"LNY8" else None
-        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or head[:11] != header(rows, 2, net.bytes, board)[:11] or head[11] & 7 not in (2, 3, 4) or head[11] >> 7:
+        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or head[:11] != header(rows, 2, net.bytes, board)[:11] or head[11] & 7 not in (2, 3, 4) or head[11] >> 9:
             raise ValueError(f"{path} is no network of this shape: {head}")
+        net.told = head[11] >> 7   # 128 to 384 more: some men have another row by how they stand to the pawns
         net.counts, net.shelter, sides = head[11] & 7 == 4, (head[11] >> 3 & 3) + (head[11] >> 4 & 4), 1 + (head[11] >> 5 & 1)   # layout 4 is layout 3 for a network that has rows for the men that are gone, 8 to 24 and 64 more say that the king's row tells his shelter, 32 more that the third layer reads both sides
         if board < BOARD_ROWS:
             net.regions = copy.deepcopy(ONE)
@@ -282,6 +283,23 @@ def with_shelter(net, kind=1):
         for place in places:
             k = 31 - place
             new.board[768 * block + 640:768 * block + 704] = net.board[768 * block + 640 + 8 * (k // 4) + 4 + k % 4]
+    return new
+
+
+def told_places(kind):
+    """The rows of a block in which a man stands once more for another answer, see TOLD in rows.h: (that row, his usual one)"""
+    if kind == 1:   # rooks: seen as one's own on the first rank and as the other side's on the last one, first the row for files with the other side's pawns alone, then for open ones
+        pairs = [(side * 64 + last * 56 + f, (6 + side) * 64 + 56 * side + f) for side in (0, 1) for last in (0, 1) for f in range(8)]
+    else:           # the fourth rank, then the fifth, each as its owner counts
+        pairs = [(side * 64 + fifth * 56 + f, (2 * (kind - 2) + side) * 64 + 8 * (4 - fifth if side else 3 + fifth) + f) for side in (0, 1) for fifth in (0, 1) for f in range(8)]
+    return [pair for pair in pairs if pair[0]]
+
+
+def with_told(net, kind):
+    """The network in which some men have another row by how they stand to the pawns, see TOLD in rows.h. It begins as the man's usual one, so the network says what it said before"""
+    new, (there, usual) = copy.copy(net), zip(*told_places(kind))
+    new.told, new.board = int(kind), net.board.clone()
+    new.board.view(-1, 768, L1)[:, list(there)] = net.board.view(-1, 768, L1)[:, list(usual)]
     return new
 
 
@@ -463,7 +481,7 @@ def pieces(net, clipped=None):
     counts = getattr(net, "counts", False)
     regions = getattr(net, "regions", None) or ([0, list(range(96))] if counts else None)
     board, regions = (BOARD_ROWS // 3, None) if regions == ONE else (BOARD_ROWS, regions if counts or regions != EACH else None)
-    yield "header", struct.pack("<4s11i", *header(rows, (4 if counts else 3 if regions else 2) + 8 * (int(getattr(net, "shelter", 0)) & 3) + 64 * (int(getattr(net, "shelter", 0)) >> 2) + 32 * (net.W3.shape[2] // L2 - 1), getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
+    yield "header", struct.pack("<4s11i", *header(rows, (4 if counts else 3 if regions else 2) + 8 * (int(getattr(net, "shelter", 0)) & 3) + 64 * (int(getattr(net, "shelter", 0)) >> 2) + 32 * (net.W3.shape[2] // L2 - 1) + 128 * int(getattr(net, "told", 0)), getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
     for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
         if tuple(getattr(net, name).shape) != shape:
             raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")
