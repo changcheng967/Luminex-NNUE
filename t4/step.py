@@ -71,6 +71,7 @@ class Step:
         Kusupati and others 2022"""
         self.N, self.dev, self.timer, self.engine, self.seam = positions, dev, Timer(), engine, seam
         self.timer.on, self.bytes, self.at_last = False, bytes, engine
+        self.lift = None   # with pick(): 1 over the chance of each position of this batch to be in it
         joined, counts = bool(getattr(net, "regions", None)), bool(getattr(net, "counts", False))
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts, bool(getattr(net, "touch", False)), getattr(net, "shelter", 0), getattr(net, "cells", None), getattr(net, "told", 0))
         mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
@@ -219,6 +220,8 @@ class Step:
         flag = rec[:, 26]
         w = weight * ((flag & 6) == 0)   # quiet positions alone
         known = ((flag >> 3) & 1).float()
+        if self.lift is not None:
+            known = known * self.lift
         return w / w.sum().clamp(min=1e-20), known * DRAW / known.sum().clamp(min=1.0)
 
     def forward(self, rec, weight, laid=None, spared=None):
@@ -295,6 +298,24 @@ class Step:
         return float((self.board.roots()[o.view_slot.long()].view(-1, TILES, 4, 8)[:, :, 3] > 0).float().mean())   # in steps of 1/255. A gate counts from 1/256 on
 
     # ---- training
+    def pick(self, recs, weights):
+        """Out of several batches as many positions as one has, those that teach most. A forward look at each gives its gradient g at the second layer's outputs. It stays with the chance min(1, |g| / t), where
+        t makes just one batch of it, and counts 1 over that chance. So the mean gradient is that of all batches and its noise nearly so, while the dear way back is gone once. Evenly spaced marks over the sum of
+        the chances draw them, so nothing waits for the card. Known: Katharopoulos and Fleuret 2018. Gives the records, their weights and 1 over the chances, for train()"""
+        n = recs[0].shape[0]
+        pull = torch.cat([self.forward(rec, weight)[2][0].norm(dim=1) for rec, weight in zip(recs, weights)])
+        t = pull.sum() / n
+        for _ in range(16):
+            sure = pull >= t
+            t = (pull * ~sure).sum() / (n - sure.sum()).clamp(min=1)
+        chance = (pull / t.clamp(min=1e-30)).clamp(max=1.0)
+        ends = chance.double().cumsum(0)
+        ends *= n / ends[-1]
+        at = torch.searchsorted(ends, torch.arange(n, device=self.dev) + torch.rand((), device=self.dev, dtype=torch.float64), right=True).clamp(max=len(pull) - 1)
+        self.news = (sure.sum(), pull.square().sum() / torch.maximum(pull.square(), pull * t).sum())   # how many go back for sure, and the part of all positions that would be as noisy
+        lift = 1.0 / chance[at]
+        return torch.cat(recs).view(torch.int64)[at].view(torch.uint8), torch.cat(weights)[at] * lift, lift
+
     def over_the_seams(self, rec):
         """This share of the positions right at a seam, where one man less or more means another readout, goes to that neighbour, and half of it one man farther away. So two readouts have learned the
         same where the engine changes from one to the other. It asks no more than one of them"""
@@ -320,8 +341,9 @@ class Step:
         f = 0.5 * (1.0 + math.cos(math.pi * min(1.0, self.done / max(1, self.steps))))
         return f * min(1.0, (self.done + 1) / self.warm) if self.warm else f
 
-    def train(self, rec, weight, seed=0, laid=None, spared=None):
+    def train(self, rec, weight, seed=0, laid=None, spared=None, lift=None):
         T, f, t = self.timer, self.factor(), self.done + 1
+        self.lift = lift
         rec = self.over_the_seams(rec) if self.seam else rec
         if self.school:
             low, high = self.school
@@ -332,7 +354,7 @@ class Step:
                 self.shut = [b for b in range(8) if max(4 * b + 1, 2) < low or 4 * b + 4 > high]
                 self.others = {k: getattr(self.tail, k)[self.shut].clone() for k in self.tail.NAMES[:-1]}
         r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight, laid, spared)
-        n, self.value = rec.shape[0], value
+        n, self.value, self.lift = rec.shape[0], value, None
         rate, root, how = self.lr * f / (1.0 - self.betas[0] ** t), (1.0 - self.betas[1] ** t) ** -0.5, (*self.betas, self.eps)
         first = gz + self.first[0] if self.quick else None   # the lanes of the quick look learn from both answers
         if self.fresh or t % 8 == 0:   # the lanes' units change slowly, and any of about their size will do

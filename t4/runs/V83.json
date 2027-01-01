@@ -1,0 +1,9 @@
+{
+  "like": "V75",
+  "name": "V83",
+  "what": "V75 whose steps look at four batches forward and take a quarter of the positions back, each by the size of its gradient and with 1 over its chance as weight. Such a step takes about two and a half times as long and learns from nearly four batches, so this run has as many steps as V75's time allows, at the rate that goes with so large a batch, its root",
+  "pick": 4,
+  "steps": 43500,
+  "lr": 0.003339,
+  "eps": 2.64e-08
+}

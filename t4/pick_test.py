@@ -1,0 +1,74 @@
+"""step.py's pick() on the run's own batches: does the gradient of the picked positions stay that of all that were looked at, and how quiet is it?
+    python t4/pick_test.py FOLDER [RUN]        the folder with the held-out sets. RUN is a run with `pick`, V83 as a rule, and the network is V75's end
+For each of SETS times four batches: the small layers' gradient on each of the batches, and on the one that pick() makes of them. Their differences should scatter around nought, and the picked one's
+noise from set to set should be near that of four batches"""
+import os
+import sys
+import tempfile
+import time
+
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import net as files   # noqa: E402
+import store   # noqa: E402
+from train import Job, read_run, say   # noqa: E402
+
+SETS, NAMES = 80, ("W3", "b3", "Wo", "bo", "b2")
+
+
+def main():
+    work, run = tempfile.mkdtemp(), read_run(f"t4/runs/{sys.argv[2] if len(sys.argv) > 2 else 'V83'}.json")
+    job = Job(run, sys.argv[1], work, None)
+    job.start_feeding(0)
+    job.net = files.read(store.get("V75-net", store.steps("V75-net")[0][0], "V75.nnue", os.path.join(work, "V75.nnue")))
+    job.feeding.join()
+    if job.dead:
+        raise job.dead
+    job.rings.fill_up(0.25, say=say)
+    job.S = S = job.new_step(0)
+    each, rows = job.weigh(), []
+
+    def draw():
+        job.rings.take_in()
+        rec = job.rings.batch()
+        return rec, rec[:, 28:32].contiguous().view(torch.float32).view(-1) * each
+
+    def slopes(rec, weight, lift=None):
+        S.lift = lift
+        g = S.forward(rec, weight)[2][4]
+        S.lift = None
+        return torch.cat([g[k].reshape(-1) for k in NAMES]).double()
+
+    for _ in range(SETS):
+        sets = [draw() for _ in range(run["pick"])]
+        plain = [slopes(*x) for x in sets]
+        rows.append(torch.stack((plain[0], torch.stack(plain).mean(0), slopes(*S.pick(*zip(*sets))))))
+    one, whole, picked = torch.stack(rows, 1)
+    off = picked - whole
+    z = off.mean(0) / (off.std(0) / SETS ** 0.5).clamp(min=1e-30)
+    used = one.std(0) > 0
+    z, noise = z[used], [x[:, used].var(0) for x in (one, whole, picked)]
+    quiet = [float((noise[0] / x).median()) for x in noise]
+    ok = float((z.abs() > 2).double().mean()) < 0.09 and float(z.abs().max()) < 6 and quiet[2] > 2
+    sure, part = (float(x) for x in S.news)
+    say(f"{'ok  ' if ok else 'FAIL'} the picked positions' gradient: {int(used.sum()):,} numbers of the small layers over {SETS} times {run['pick']} batches. {float((z.abs() > 2).double().mean()):.1%} of them lie more than two "
+        f"errors from the whole's (4.6 by chance), the farthest {float(z.abs().max()):.1f}. As quiet as {quiet[2]:.2f} batches where all {run['pick']} are {quiet[1]:.2f}, by pick()'s own count {part * run['pick']:.2f}. {sure:,.0f} go back for sure")
+    sets, times = [draw() for _ in range(run["pick"])], []
+    for picks in (False, True):
+        for k in range(30):
+            if k == 10:
+                torch.cuda.synchronize()
+                t = time.time()
+            rec, weight, lift = S.pick(*zip(*sets)) if picks else (*sets[k % len(sets)], None)
+            S.train(rec, weight, 1, None, None, lift)
+        torch.cuda.synchronize()
+        times.append((time.time() - t) / 20 * 1000)
+    say(f"[PICK] a plain step takes {times[0]:.1f} ms, one that picks {times[1]:.1f}, {times[1] / times[0]:.2f} times as long. So it learns {quiet[2] * times[0] / times[1]:.2f} times as much a second")
+    job.close()
+    sys.stdout.flush()
+    os._exit(not ok)   # threads may still sit in the feeder
+
+
+if __name__ == "__main__":
+    main()
