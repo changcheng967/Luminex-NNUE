@@ -374,9 +374,9 @@ def joined(net, regions, rec, device="cuda"):
             s = slice(i, i + 65536)
             far.index_add_(0, a[s], (W[o[s]] - B[n[s]]) * m[s, None])
         off = far / men.clamp(min=1)[:, None]
-    places = torch.tensor(regions[1], device=device).view(3, -1, 32)
-    for block in range(96):   # a row that no record uses: the mean of all places of its region
-        there = [32 * p + q for p, _, q in (places == block).nonzero().tolist()]
+    places, had = (torch.tensor(x).view(3, -1, 32) for x in (regions[1], (getattr(net, "regions", None) or (0, [*range(96)]))[1]))
+    for block in range(96):   # a row that no record uses: the mean of all places of its region, in the blocks where the given network has them
+        there = [k for p, _, q in (places == block).nonzero().tolist() for k in had[p, :, q].tolist()]
         none = (uses[768 * block:768 * (block + 1)] == 0).nonzero().view(-1)
         if there and len(none):
             B[768 * block + none] = W.view(96, 768, L1)[torch.tensor(there, device=device)][:, none].mean(0)
