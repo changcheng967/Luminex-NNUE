@@ -3,5 +3,6 @@
   "name": "V74",
   "what": "V71 with seven times the steps, as V73 is to V66",
   "steps": 5600000,
-  "seed": 574
+  "seed": 574,
+  "needs": {}
 }

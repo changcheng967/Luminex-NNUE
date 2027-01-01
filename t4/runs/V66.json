@@ -1,7 +1,7 @@
 {
   "like": "V50",
   "name": "V66",
-  "what": "The long cooling of the line with three board tables and all that won: the king's row tells of the own pawns on the six squares before him, the third layer reads both directions of the second one's sums, and our positions one quiet move off Leela's games join the other ones behind a random move. V44's recipe out of W20's last state. V73 is the same with seven times the steps",
+  "what": "The long cooling of the line with three board tables and all that won: the king's row tells of the own pawns on the six squares before him, the third layer reads both directions of the second one's sums, and our positions one quiet move off Leela's games join the other ones behind a random move. V44's recipe out of W20's last state. V73 is the same with seven times the steps. This one waits until there are twice as many rows out of our own searches as on January 1, so both learn from the same rows in their cold parts and the length alone is between them",
   "regions": [
     0,
     [
@@ -114,5 +114,8 @@
   "start": {
     "run": "W20",
     "at": 624227
+  },
+  "needs": {
+    "tree-luxpack": 412
   }
 }
