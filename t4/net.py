@@ -8,6 +8,7 @@
     net = with_shapes(net, k)  the same network with more pawn shapes in its vocabulary
     net = with_counts(net)     the same network with rows for the men that are gone
     net = with_touch(net, t)   the same network with rows for the two by two squares in which pawns touch, in the place of its pairs of pawns
+    net = with_sides(net)      the same network with a third layer that also reads the second one's sums below nought
 
 What the object holds after read(), all of it in the processor's memory:
     board   int16 [73728, 1024]      the board table by block, man (type, then own or other side) and square, in steps of 1/2048
@@ -15,7 +16,7 @@ What the object holds after read(), all of it in the processor's memory:
     rel     int8 [121724, 256]       the relation table in steps of 1/128
     pawn, baln   int64               the keys of the two vocabularies in ascending order: pawn shapes and balances of material
     W2 [8, 8, 2048], b2 [8, 8]       the eight readouts in fp32: the second layer, the side to move's 1,024 lanes first,
-    W3 [8, 32, 8], b3 [8, 32]        the third layer
+    W3 [8, 32, 8], b3 [8, 32]        the third layer, [8, 32, 16] with both sides of the second one's sums, see SIDES in tail.h
     Wo [8, 32], bo [8]               and the output, to be multiplied by 300 for centipawns
     Wd [8, 2048], bd [8], pd [8]     the draw head: weights, bias and the factor of the value's size. The file has none, so read() begins it at zero and write() leaves it out
     kept                             the readouts as the file had them, see tail8()
@@ -111,9 +112,9 @@ def read(path):
         head = numbers("<4s11i")
         board, rows = head[4], head[7]
         net.bytes = head[8:11] if head[0] == b"LNY8" else None
-        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or head[:11] != header(rows, 2, net.bytes, board)[:11] or head[11] & 7 not in (2, 3, 4) or head[11] >> 3 > 2:
+        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or head[:11] != header(rows, 2, net.bytes, board)[:11] or head[11] & 7 not in (2, 3, 4) or head[11] & 24 > 16 or head[11] >> 6:
             raise ValueError(f"{path} is no network of this shape: {head}")
-        net.counts, net.shelter = head[11] & 7 == 4, head[11] >> 3   # layout 4 is layout 3 for a network that has rows for the men that are gone, and 8 or 16 more say that the king's row tells his shelter
+        net.counts, net.shelter, sides = head[11] & 7 == 4, head[11] >> 3 & 3, 1 + (head[11] >> 5)   # layout 4 is layout 3 for a network that has rows for the men that are gone, 8 or 16 more say that the king's row tells his shelter, 32 more that the third layer reads both sides
         if board < BOARD_ROWS:
             net.regions = copy.deepcopy(ONE)
         elif head[11] & 7 > 2:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
@@ -141,7 +142,7 @@ def read(path):
         for _ in range(BUCKETS):
             for name, _, outs, ins in LAYERS:
                 w, b, s = found[name]
-                w.append(block(np.int8, outs, ins))
+                w.append(block(np.int8, outs, ins * sides if name == "W3" else ins))
                 b.append(block(np.float32, outs))
                 s.append(block(np.float32, outs, counted=name != "Wo"))   # the output's one scale stands without a count
         if f.read(1):
@@ -271,6 +272,13 @@ def with_shelter(net, kind=1):
         for place in places:
             k = 31 - place
             new.board[768 * block + 640:768 * block + 704] = net.board[768 * block + 640 + 8 * (k // 4) + 4 + k % 4]
+    return new
+
+
+def with_sides(net):
+    """The network whose third layer also reads the second one's sums below nought, see SIDES in tail.h. Their weights are nought, so it says what it said before"""
+    new = copy.copy(net)
+    new.W3, new.kept = torch.cat((net.W3, torch.zeros_like(net.W3)), 2), {k: v for k, v in net.kept.items() if k != "W3"}
     return new
 
 
@@ -445,7 +453,7 @@ def pieces(net, clipped=None):
     counts = getattr(net, "counts", False)
     regions = getattr(net, "regions", None) or ([0, list(range(96))] if counts else None)
     board, regions = (BOARD_ROWS // 3, None) if regions == ONE else (BOARD_ROWS, regions if counts or regions != EACH else None)
-    yield "header", struct.pack("<4s11i", *header(rows, (4 if counts else 3 if regions else 2) + 8 * int(getattr(net, "shelter", 0)), getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
+    yield "header", struct.pack("<4s11i", *header(rows, (4 if counts else 3 if regions else 2) + 8 * int(getattr(net, "shelter", 0)) + 32 * (net.W3.shape[2] // L2 - 1), getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
     for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
         if tuple(getattr(net, name).shape) != shape:
             raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")

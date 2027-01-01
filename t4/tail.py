@@ -9,7 +9,7 @@ from cuda import Module
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 B, L2, L3 = 8, 8, 32
-TAUGHT, FEW = L3 * (L2 + 2), L2 + 3   # tail.h: a bucket's numbers with a gradient, those of the 32 units and the single ones
+FEW = L2 + 3   # tail.h: the single ones of a bucket's numbers that have a gradient
 QUICK = ("b2", "W3", "b3", "Wo", "bo")   # what a quick look has of its own
 THREADS, BLOCKS = 512, 80             # a block fills half of a multiprocessor or more, and there are 40 of these
 
@@ -23,18 +23,20 @@ def whole(w, steps=127.0):
 
 
 class Tail:
-    """W2 [8, 8, 2048], b2, W3 [8, 32, 8], b3, Wo [8, 32], bo, the draw head (draw [8, 2048], draw_b, draw_p [8]) and the first layer's bias [1024], all fp32.
+    """W2 [8, 8, 2048], b2, W3 [8, 32, 8] or with sides=2 [8, 32, 16] (SIDES in tail.h), b3, Wo [8, 32], bo, the draw head (draw [8, 2048], draw_b, draw_p [8]) and the first layer's bias [1024], all fp32.
     engine: the kernel computes with whole() of the weights as the engine does, and then the zs that run() gets must be sums with whole(W2)'s numbers too. The optimizer moves the
     fp32 weights all the same, with the gradient of what the whole numbers stand for. plain: PLAIN in board.h, whose activations have 128 steps. read: how many steps those that the second layer reads have elsewhere. decided: (centipawns, share), see DECIDED in tail.h, and so is level, see LEVEL there. inputs: how many numbers the second layer reads. floor
     and uneven: see FLOOR and UNEVEN there. held, power and spared: see HELD, POWER and SPARED there."""
 
     NAMES = ("W2", "W3", "Wo", "b2", "b3", "bo", "draw", "draw_b", "draw_p", "bias")
 
-    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0, uneven=0, level=None, plain=False, held=0, power=3, read=None, spared=False):
-        self.dev, self.engine, self.read, self.spared = dev, engine, read or (128.0 if plain else 127.0), spared
+    def __init__(self, dev="cuda", steps127=False, engine=False, decided=None, inputs=2048, floor=0, uneven=0, level=None, plain=False, held=0, power=3, read=None, spared=False, sides=1):
+        self.dev, self.engine, self.read, self.spared, self.taught = dev, engine, read or (128.0 if plain else 127.0), spared, L3 * (L2 * sides + 2)   # a bucket's numbers of the 32 units that have a gradient
         defines = dict(STEPS127=int(steps127), ENGINE=int(engine), THREADS=THREADS, STEPS=f"{self.read}f")
         if spared:
             defines["SPARED"] = 1
+        if sides > 1:
+            defines["SIDES"] = sides
         if decided:
             defines.update(DECIDED=decided[0], LESS=f"{decided[1]}f")
         if level:
@@ -44,11 +46,11 @@ class Tail:
                 defines[name] = f"{float(x)}f"
         self.defines = defines
         self.build()
-        self.zeros(inputs)
+        self.zeros(inputs, sides)
 
     def build(self, **more):
         self.mod = Module(open(os.path.join(HERE, "tail.h")).read(), {**self.defines, **more}, "tail.h")
-        self.k = self.mod.kernel("tail", 4 * B * (2 * TAUGHT + FEW + 32 * FEW + (L3 + L2 + 1 if self.engine else 0)), "shared")
+        self.k = self.mod.kernel("tail", 4 * B * (2 * self.taught + FEW + 32 * FEW + (L3 + L2 + 1 if self.engine else 0)), "shared")
 
     def bend(self, knots):
         """From now on the loss reads a value by these curves in place of the logistic function, see curve.py. knots [8][KNOTS]"""
@@ -75,11 +77,11 @@ class Tail:
         n = rec.shape[0]
         gz = torch.empty((n, 9), dtype=torch.float32, device=self.dev)
         value, loss, loss2 = (torch.empty(n, dtype=torch.float32, device=self.dev) for _ in range(3))
-        d = torch.zeros(B * (TAUGHT + FEW), dtype=torch.float32, device=self.dev)
+        d = torch.zeros(B * (self.taught + FEW), dtype=torch.float32, device=self.dev)
         more = (torch.zeros_like(value) if spared is None else spared.contiguous(),) if self.spared else ()
         self.k(rec, view_slot, zs, self.pack(), wn, kn, float(clip), gz, value, loss, loss2, d, n, *more, grid=min(BLOCKS, math.ceil(n / THREADS)), block=THREADS)
-        units, single = d[:B * TAUGHT].view(B, L2 + 2, L3), d[B * TAUGHT:].view(FEW, B).t()
-        g = dict(W3=units[:, :L2].transpose(1, 2), b3=units[:, L2], Wo=units[:, L2 + 1], bo=single[:, 0], b2=single[:, 1:1 + L2], draw_b=single[:, 1 + L2], draw_p=single[:, 2 + L2])
+        units, single = d[:B * self.taught].view(B, -1, L3), d[B * self.taught:].view(FEW, B).t()
+        g = dict(W3=units[:, :-2].transpose(1, 2), b3=units[:, -2], Wo=units[:, -1], bo=single[:, 0], b2=single[:, 1:1 + L2], draw_b=single[:, 1 + L2], draw_p=single[:, 2 + L2])
         return gz, value, loss, loss2, {k: v.contiguous() for k, v in g.items()}
 
     def optimizer(self, lr, tail=1.0, decay=1e-2, betas=(0.9, 0.999), eps=2e-7):

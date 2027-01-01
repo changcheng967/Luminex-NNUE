@@ -12,7 +12,7 @@ rec is uint8 [n, 32] on the card: the occupied squares, a code of four bits for 
 
 The network. x is the bias plus the view's rows of the board table, and on the first 256 lanes also its rows of the relation table, whose sum is cut off at 511 steps of 1/128. h = c * c in whole steps of 1/127
 with c = clamp(x, 0, 1). The number of men picks one of eight readouts, four numbers of men to each. z is the second layer over the lanes of the side to move's view and of
-the other one (its weights 0 to 1,023 and 1,024 to 2,047), then come clamp(z, 0, 1) squared, 8 to 32, the same activation, 32 to 1 and the factor 300. The draw head has 2,048
+the other one (its weights 0 to 1,023 and 1,024 to 2,047), then come clamp(z, 0, 1) squared (and clamp(-z, 0, 1) squared behind it where the third layer has sixteen inputs), 8 to 32, the same activation, 32 to 1 and the factor 300. The draw head has 2,048
 weights for each bucket too, and pd times the value's size over 400 is added to its logit (the value gets no gradient from it).
 
 The loss is the mean cube of the distance between s(p / 400) and s(t / 400), s the logistic function and t the label cut at 1,500, over the quiet positions, each with its
@@ -62,6 +62,11 @@ def bf16(x):
 def square(x):   # the activation of every layer
     c = x.clamp(0, 1)
     return c * c
+
+
+def sides(act, z, W3):
+    """What the third layer reads of the second one's sums z, in both directions if it has the weights for that"""
+    return torch.cat((act(z), act(-z)), 1) if W3.shape[2] == 2 * N.L2 else act(z)
 
 
 def steps(x):
@@ -204,13 +209,13 @@ class Reference:
         z = zs[:n] + zs[n:]
         by = lambda W, a: (W @ a[:, :, None])[:, :, 0]   # noqa: E731   each record's own matrix times its vector
         if rounding == "engine":
-            a = steps(one_rounding(z[:, :N.L2], self.unit["W2"][b], P["b2"][b])).double()
+            a = sides(steps, one_rounding(z[:, :N.L2], self.unit["W2"][b], P["b2"][b]), P["W3"]).double()
             a = steps(one_rounding(by(self.eight("W3", P)[b], a), self.unit["W3"][b], P["b3"][b])).double()
             o = one_rounding((self.eight("Wo", P)[b] * a).sum(1), self.unit["Wo"][b], P["bo"][b])
         else:
             r = bf16 if rounding == "bf16" else (lambda v: v)
             act = (lambda v: steps(v) / 127) if rounding == "steps" else (lambda v: r(square(v)))
-            a = act(r(z[:, :N.L2] + r(P["b2"])[b]))
+            a = sides(act, r(z[:, :N.L2] + r(P["b2"])[b]), P["W3"])
             a = act(r(by(r(P["W3"])[b], a) + r(P["b3"])[b]))
             o = r((r(P["Wo"])[b] * a).sum(1) + r(P["bo"])[b])
         p = o * 300

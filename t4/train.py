@@ -76,7 +76,7 @@ START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two l
 BATCHES = 160   # from which the curves of a loss are read
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("shelter", "without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher", "touch", "kin", "school", "wake", "parts")
+MAY = ("sides", "shelter", "without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher", "touch", "kin", "school", "wake", "parts")
 
 
 def usual(rec, value, quick):
@@ -278,6 +278,8 @@ class Job:
             kind = int(self.run["shelter"])
             self.net = self.net if done or other and int(read_run(file_of(other[0])).get("shelter", 0)) == kind else files.with_shelter(self.net, kind)
             self.net.shelter = kind
+        if self.run.get("sides") and self.net.W3.shape[2] == files.L2:
+            self.net = files.with_sides(self.net)
         self.S = self.new_step(done)
         self.told, self.told_at, self.saved_at, self.sum = done, time.time(), time.time(), torch.zeros((), device=self.S.dev)
         if done:

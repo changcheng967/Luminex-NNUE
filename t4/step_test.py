@@ -1,5 +1,5 @@
 """One whole step on real positions against the plain reference pass, then the time of a step.
-    python t4/step_test.py FOLDER [bytes | counts | shelter | says | common]
+    python t4/step_test.py FOLDER [bytes | counts | shelter | sides | says | common]
                                                           the folder with the two held-out sets. Needs g++ and libcurl's headers for a batch from the feeder. bytes: lanes in bytes alone. counts:
                                                           rows for the men that are gone, and one block for all numbers of men, alone. says: what else a lane in a byte can say, alone. common: rows
                                                           that all blocks of the board table share, alone"""
@@ -223,6 +223,20 @@ if sys.argv[2:] == ["shelter"]:   # one table with rows for the men that are gon
         compare(T, start, 20, tag=tag + "without marks, ", room=2)   # noise stands in rows that training has made, so a few positions carry most of the gradient
         del T.windows
         timed(T, batch, f", {tag[:-2]}")
+    raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
+if sys.argv[2:] == ["sides"]:   # a third layer that also reads the second one's sums below nought
+    batch, start, usual = sample.batch(N), files.with_sides(net), (90, (1.3, 125 / 90))
+    off = (Step(start, N).values(few) - S.values(few)).abs()
+    check("with nought for the new weights the network says what it said", float(off.max()) < 0.01, f"{float(off.max()):.1e} centipawns apart")
+    del S
+    start.W3[:, :, 8:] = torch.randn(start.W3[:, :, 8:].shape, generator=torch.Generator().manual_seed(8)) * net.W3.std()
+    T = Step(start, N)
+    T.choose(rec)
+    compare(T, start, tag="both sides, ", room=2)
+    T = in_bytes(start, *usual)
+    compare(T, start, 20, tag="both sides, bytes, ", room=3)
+    del T.windows
+    timed(T, batch, ", both sides, lanes in bytes")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
 if sys.argv[2:] == ["common"]:
     batch = sample.batch(N)

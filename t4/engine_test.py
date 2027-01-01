@@ -1,8 +1,9 @@
 """The finishing run's trainer, Step(net, engine=True), on real positions: its forward pass has to be the engine's arithmetic to the last bit, its gradients have to be the plain
 reference's, its tables have to stand still, and a network has to come through the runs' files unchanged.
 
-    python t4/engine_test.py FOLDER [plain | bytes]        the folder with the two held-out sets. plain: for the engine whose activation is a lane times itself. bytes: for the one that keeps its lanes in
-                                                           bytes. The network was not trained for them, so its values are poor there, but the same on both sides
+    python t4/engine_test.py FOLDER [plain | bytes] [sides]        the folder with the two held-out sets. plain: for the engine whose activation is a lane times itself. bytes: for the one that keeps
+                                                                   its lanes in bytes. The network was not trained for them, so its values are poor there, but the same on both sides. sides: with a
+                                                                   third layer that also reads the second one's sums below nought, by weights that are drawn
 
 A failure in the middle says where to look: the readouts' numbers come first, then the first layer's activation, the second layer's sums, and the values made of them."""
 import math
@@ -23,8 +24,8 @@ from state import held, network, read, save, state
 from step import BETAS, EPS, Step
 from tail import whole
 
-PLAIN = sys.argv[2:] == ["plain"]
-BYTES = dict(one=40, tops=[2.0, 2.4], margin=0.25, push=4, over=1000) if sys.argv[2:] == ["bytes"] else None
+PLAIN = "plain" in sys.argv[2:]
+BYTES = dict(one=40, tops=[2.0, 2.4], margin=0.25, push=4, over=1000) if "bytes" in sys.argv[2:] else None
 STEPS = levels(BYTES["one"]) if BYTES else 128 if PLAIN else 127   # of the activations that the second layer reads
 N, WORK, START, BAD = 131072, os.path.join(tempfile.gettempdir(), "t4run"), time.time(), []
 ONES = torch.ones(N, device="cuda")
@@ -170,6 +171,9 @@ def the_handover(net, rec, sets):
 def main():
     sets = heldout.load(sys.argv[1])
     net = files.scale(files.read(files.fetch(WORK)), 1 / 0.9685)   # the shipped file's values are smaller than the run's that made it
+    if "sides" in sys.argv[2:]:
+        net = files.with_sides(net)
+        net.W3[:, :, files.L2:] = torch.randn(net.W3[:, :, files.L2:].shape, generator=torch.Generator().manual_seed(8)) * net.W3.std()
     S = Step(net, N, engine=True, plain=PLAIN, bytes=BYTES)
     print(S.board.kf, "|", S.board.kb, "|", S.tail.k, flush=True)
     rec = torch.cat((sets["TREE"], sets["DISJOINT"]))

@@ -10,20 +10,25 @@ typedef unsigned int u32;
 #define BUCKETS 8
 #define L2 8
 #define L3 32
-// The numbers, in par and in shared memory. First those of the third layer's units, a row for each bucket: W3 [8 inputs][32], b3 [32], Wo [32], and with ENGINE what a step of a unit's sum
+// 2: the third layer reads both sides of the second one's sums, clamp(z, 0, 1) squared and behind these eight clamp(-z, 0, 1) squared. Known as concatenated ReLU (Shang and others 2016)
+#ifndef SIDES
+#define SIDES 1
+#endif
+#define IN (L2 * SIDES)   // what a unit of the third layer reads
+// The numbers, in par and in shared memory. First those of the third layer's units, a row for each bucket: W3 [IN][32], b3 [32], Wo [32], and with ENGINE what a step of a unit's sum
 // is worth [32]. Then the single ones, eight places for the buckets each: bo, b2 [8], the draw head's bias and its weight for the size of the value, and with ENGINE what a step of
 // the second layer's sums [8] and of the output's is worth
 #define P_W3 0
-#define P_B3 256
-#define P_WO 288
-#define P_U3 320
+#define P_B3 (IN * L3)
+#define P_WO (P_B3 + L3)
+#define P_U3 (P_WO + L3)
 #define S_BO 0
 #define S_B2 1
 #define S_DB 9
 #define S_DP 10
 #define S_U2 11
 #define S_UO 19
-#define TAUGHT 320   // numbers of a row that have a gradient
+#define TAUGHT P_U3   // numbers of a row that have a gradient
 #define FEW 11       // single ones that have one
 #define COPIES (BUCKETS * 32)   // places that a single one has among the gradients
 #ifndef STEPS127
@@ -79,7 +84,7 @@ typedef unsigned int u32;
 #ifndef THREADS
 #define THREADS 512   // of a block, 96 or more
 #endif
-#define ROW (ENGINE ? 352 : 320)
+#define ROW (ENGINE ? TAUGHT + L3 : TAUGHT)
 #define PARAMS (BUCKETS * (ROW + (ENGINE ? 20 : 11)))
 #define ROOM (PARAMS + BUCKETS * (TAUGHT + FEW * 32))
 #define ONE (ENGINE ? 1.f / 127.f : 1.f)   // what an activation's number counts in
@@ -131,13 +136,18 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         int own = view_slot[white ? p : n + p], other = view_slot[white ? n + p : p];
         const float *v = room + b * ROW, *single = room + BUCKETS * ROW + b, *zo = zs + (u64)own * 16, *zt = zs + (u64)other * 16;
         float *g = d + b * TAUGHT, *mine = few + b * 32 + lane;
-        float a2[L2], s2[L2], g3[L3];
+        float a2[IN], s2[IN], g3[L3];
 #pragma unroll
         for (int k = 0; k < L2; ++k) {
             // forward() has taken STEPS out of the sums, so times STEPS they are whole numbers again
             float z = ENGINE ? fmaf(rintf((zo[k] + zt[k]) * STEPS), single[BUCKETS * (S_U2 + k)], single[BUCKETS * (S_B2 + k)]) : zo[k] + zt[k] + single[BUCKETS * (S_B2 + k)], c = unit(z);
             a2[k] = squared(c);
             s2[k] = z >= 0.f && z <= 1.f ? 2.f * c : 0.f;
+#if SIDES == 2
+            const float below = unit(-z);
+            a2[L2 + k] = squared(below);
+            s2[L2 + k] = z < 0.f && z >= -1.f ? -2.f * below : 0.f;
+#endif
         }
         float y = ENGINE ? 0.f : single[BUCKETS * S_BO];
 #pragma unroll
@@ -145,7 +155,7 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
             const float* u = v + ((lane + i) & 31);   // this thread's unit at this moment
             float s = ENGINE ? 0.f : u[P_B3];
 #pragma unroll
-            for (int k = 0; k < L2; ++k) s = fmaf(u[P_W3 + k * L3], a2[k], s);
+            for (int k = 0; k < IN; ++k) s = fmaf(u[P_W3 + k * L3], a2[k], s);
             if (ENGINE) s = fmaf(s, u[P_U3], u[P_B3]);
             float c = unit(s), a = squared(c);
             y = fmaf(u[P_WO], a, y);
@@ -170,9 +180,9 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
         float size = fabsf(cp) * (1.f / 400.f), l = zo[8] + zt[8] + single[BUCKETS * S_DB] + single[BUCKETS * S_DP] * size, drawn = ((flags >> 4) & 3) == 1 ? 1.f : 0.f;
         float q = logistic(l), dl = (q - drawn) * kn[p];
         loss2[p] = (fmaxf(l, 0.f) - drawn * l + log1pf(expf(-fabsf(l)))) * kn[p];
-        float g2[L2];
+        float g2[IN];
 #pragma unroll
-        for (int k = 0; k < L2; ++k) g2[k] = 0.f;
+        for (int k = 0; k < IN; ++k) g2[k] = 0.f;
         if (dy != 0.f) {
             atomicAdd(mine + COPIES * S_BO, dy);
             const float wo = ENGINE ? single[BUCKETS * S_UO] * 127.f : 1.f;   // what a whole number of Wo is worth
@@ -187,7 +197,7 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
                 atomicAdd(to + P_B3, h);
                 const float h3 = ENGINE ? h * (u[P_U3] * 127.f) : h;
 #pragma unroll
-                for (int k = 0; k < L2; ++k) {
+                for (int k = 0; k < IN; ++k) {
                     g2[k] = fmaf(h3, u[P_W3 + k * L3], g2[k]);
                     if (a2[k] != 0.f) atomicAdd(to + P_W3 + k * L3, h * a2[k] * ONE);
                 }
@@ -197,6 +207,9 @@ extern "C" __global__ __launch_bounds__(THREADS) void tail(const u64* rec, const
 #pragma unroll
         for (int k = 0; k < L2; ++k) {
             float f = g2[k] * s2[k];
+#if SIDES == 2
+            f = fmaf(g2[L2 + k], s2[L2 + k], f);
+#endif
             o[k] = f;
             if (f != 0.f) atomicAdd(mine + COPIES * (S_B2 + k), f);
         }
