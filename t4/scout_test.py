@@ -1,5 +1,5 @@
 """How well a tiny network that knows the label foretells how hard a position will pull on the big one. If it does, a step can let it sort out which positions deserve a look by the whole network, and pick()
-in step.py takes out of those the ones that go back.
+in step.py takes out of those the ones that go back. A small model that learns beside the big one which examples deserve work is known: Katharopoulos and Fleuret 2017, Coleman and others 2020.
     python t4/scout_test.py FOLDER MINUTES [LANES ...]        the folder with the held-out sets. The big network is V75's end, which stands still
 Each scout has 768 inputs for a view, man by square, LANES lanes, 32 numbers and one answer s. A step whose chances go with s has the noise E[g2 / s] E[s], so g2 / s + s is what it learns to make small
 (Neyman 1934). Every minute, on fresh batches: how s goes with the true pull, and how fast a step would learn that draws c batches for each of the k that the whole network looks at, one of which goes back"""
