@@ -86,8 +86,8 @@ ROOTS = {303: 50964480, 1055: 36997120, 290: 42987520, 595: 64860160, 196: 39864
          455: 28344320, 286: 12410880, 448: 27719680, 85: 11612160, 742: 24268800, 294: 11520000, 441: 23316480, 128: 10885120, 422: 20039680, 293: 10752000, 715: 19701760, 47: 9328640,
          476: 19240960, 573: 19015680, 544: 16568320, 484: 16199680, 574: 15861760, 478: 15749120, 437: 14120960, 423: 13905920, 425: 13895680, 413: 12840960, 489: 12646400,
          551: 12328960, 589: 11878400}
-ENGINE = "ceb780818c0dbd6f743febb787271299c357b672"   # in changcheng967/Luminex: main of December 26 with the option TreeRows
-NETWORK = ("https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024w_05q_i8.nnue", "1f6a05a464265c967d8a522885c7633e4d60310f8077c14f819caca64d7a7e42")   # main's
+ENGINE = "600db4625b5868929bf0db5a6da28acedb525094"   # in changcheng967/Luminex: main of January 1, 2027, with the option TreeRows
+NETWORK = ("https://github.com/changcheng967/Luminex/releases/download/engine-archives/luminex_gen1024y_01q_i8.nnue", "56923e0db3e0cefc4847f9e89bee44fc9d08392598b997d9764466ca09c37037")   # main's
 NODES, EACH, PLAYERS, SEEKERS = 60_000, 200, 3, 4     # a search's nodes, how many positions stand behind one that it names, engines at once, and those that seek the best quiet moves
 ANSWER = 500                                          # nodes to find the best answer to a move made by chance
 QUIET, DECIDED, OUT = 300, 200, 4                     # nodes to find a sharp position's best quiet move, the score from which on it is decided, and one of so many such stays. On December 29, 2026
