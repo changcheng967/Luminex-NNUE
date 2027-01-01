@@ -1,10 +1,7 @@
 {
   "like": "V66",
   "name": "V71",
-  "what": "V66 with our rows for the men that are gone, out of V70's end",
+  "what": "V66 with our rows for the men that are gone in each of the three tables",
   "counts": true,
-  "seed": 571,
-  "start": {
-    "run": "V70"
-  }
+  "seed": 571
 }

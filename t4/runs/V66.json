@@ -1,7 +1,7 @@
 {
   "like": "V50",
   "name": "V66",
-  "what": "The last long cooling of the line with three board tables and all that won: the king's row tells of both sides' pawns before him, the third layer reads both directions of the second one's sums, and our positions one quiet move off Leela's games join the other ones behind a random move. V44's recipe out of V65's end",
+  "what": "The long cooling of the line with three board tables and all that won: the king's row tells of the own pawns on the six squares before him, the third layer reads both directions of the second one's sums, and our positions one quiet move off Leela's games join the other ones behind a random move. V44's recipe out of W20's last state. V73 is the same with seven times the steps",
   "regions": [
     0,
     [
@@ -103,7 +103,7 @@
       95
     ]
   ],
-  "shelter": 3,
+  "shelter": 1,
   "sides": 1,
   "more": [
     "step-luxpack",
@@ -112,6 +112,7 @@
   ],
   "seed": 566,
   "start": {
-    "run": "V65"
+    "run": "W20",
+    "at": 624227
   }
 }
