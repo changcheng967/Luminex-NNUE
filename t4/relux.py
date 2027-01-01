@@ -1,6 +1,6 @@
 """Turns our own scored positions that stand in binpacks alone into luxpack files, and joins small files into large ones for our public dataset.
 
-    python t4/relux.py                       every part of step, tree and own whose luxpack file is missing, then the joined files, as far as the job has time
+    python t4/relux.py                       every part of step, tree, own and off whose luxpack file is missing, then the joined files, as far as the job has time
     python t4/relux.py --parts 2 --test      the first two parts of each, and nothing goes into the store
 
 A part's new file is held row by row against its binpack before it goes into the store as NAME-luxpack: the same positions and clocks in the same order, no value further off than half a step of the format, and
@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FULL = 100_000_000   # bytes of a joined file
 KINDS = {   # package: the folder of the dataset, the tests that its games come from, the bytes of a part, and what luxpack take calls its rows
     "step": ("own-steps", score.ROOTS, 3 * score.UNIT, 2), "tree": ("own-searches", score.ROOTS, score.UNIT, 3), "own": ("own-games", score.TESTS, score.PART, 0),
-    "still": ("own-sharp", score.ROOTS, score.UNIT, 6),
+    "still": ("own-sharp", score.ROOTS, score.UNIT, 6), "off": ("off-path", {}, 1, 2),
     "own-held": ("held-out", score.HELD, score.PART, 0), "tree-held": ("held-out", score.HELD, score.UNIT, 3), "off-held": ("held-out", {}, 1, 2)}   # no run trains on these, and they stay files of their own
 LEFT_OUT = "won, drawn and lost, her shares for the moves and the number of the game: they were not kept when these rows were scored"
 
@@ -62,8 +62,9 @@ def told(name, number, parts):
     if name == "step":
         text["best moves"] = "the best answer in each position, found by Luminex in a search of 500 nodes"
         text["flags"] = "the lower one is that of this answer, since Leela's own move was not kept"
-    if name == "off-held":
-        text["rows"]["2"], text["source"], text["part"] = "quiet, behind one quiet move made by chance off a game of Leela's", "0, the games are not named", "the only one"
+    if name in ("off", "off-held"):
+        text["rows"]["2"], text["source"] = "quiet, behind one quiet move made by chance off a game of Leela's", "0, the games are not named"
+        text["part"] = "the only one" if name == "off-held" else f"piece {number % 100} of stretch {number // 100} of her games"
     if name.endswith("-held"):
         text["held out"] = "no network of ours trains on these positions"
     return json.dumps(text)
@@ -168,7 +169,7 @@ def main():
         with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
             ends = list(pool.map(one, todo))
         print(f"[relux] {ends.count('done')} done, {ends.count('wrong')} wrong, {ends.count('no time')} without time", flush=True)
-        for name in ("step", "tree", "own", "still"):
+        for name in ("step", "tree", "own", "still", "off"):
             if time.time() < until:
                 join(name, lux, until, a.test)
     print("[relux] OVER", flush=True)
