@@ -1,0 +1,10 @@
+{
+  "like": "V50",
+  "name": "V57",
+  "what": "The second long cooling of the line with three tables, V50's recipe out of W20's state once that has gone on to 400,000 hot steps and more, where V50 had 250,000. Only if the one-table line with rows chosen by the own king's shelter has not come near enough, else V58 stands before it",
+  "seed": 557,
+  "start": {
+    "run": "W20",
+    "from": 400000
+  }
+}
