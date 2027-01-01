@@ -1,0 +1,10 @@
+{
+  "like": "V66",
+  "name": "V71",
+  "what": "V66 with our rows for the men that are gone, out of V70's end",
+  "counts": true,
+  "seed": 571,
+  "start": {
+    "run": "V70"
+  }
+}
