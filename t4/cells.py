@@ -56,6 +56,7 @@ def main():
     if job.dead:
         raise job.dead
     job.rings.fill_up(0.25, say=say)
+    job.S = argparse.Namespace(dev="cuda")   # weigh() asks a step where its numbers go, and no step is needed here
     each, many, views = job.weigh(), {q: torch.zeros(3 * ATTACKS, dtype=torch.float64, device="cuda") for q in NAMES}, {q: torch.zeros(3, device="cuda") for q in NAMES}
     for _ in range(a.batches):
         job.rings.take_in()
