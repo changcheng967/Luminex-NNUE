@@ -179,8 +179,8 @@ HD int left_row(int kind, int left) { const int k = kind ? 6 + 2 * kind + left :
 HD int all_of(int kind) { return kind == 0 ? 8 : kind == 4 ? 1 : 2; }
 
 // SHELTER: the view's own king stands on one square of his block, so his row can say something else. 1: which of the six squares before him, on his own file and the two beside it, the nearer rank
-// first, hold own pawns. 2: which of the three squares right before him hold own pawns, and which of the three right before the other king hold his. Only for blocks that serve one place of the king
-// (JOINED, whose kings have a row in the lists)
+// first, hold own pawns. 2: which of the three squares right before him hold own pawns, and which of the three right before the other king hold his. 3: on which of these three files an own pawn stands
+// at most two ranks before him, and on which of them one of the other side's at most four. Only for blocks that serve one place of the king (JOINED, whose kings have a row in the lists)
 #ifndef SHELTER
 #define SHELTER 0
 #endif
@@ -191,6 +191,12 @@ HD int shelter_of(const Board& b, int black) {
     for (int i = 0; i < 6; ++i) {
         const int other = SHELTER == 2 && i > 2, at = other ? e : k, beside = mirrored ? 1 - i % 3 : i % 3 - 1, file = (at & 7) + beside;
         const int rank = (at >> 3) + (other ? -1 : SHELTER == 2 ? 1 : 1 + i / 3);
+#if SHELTER == 3
+        const u64 men = pawns[black ^ (i > 2)];
+        for (int up = 1; up <= (i > 2 ? 4 : 2); ++up)
+            if (file >= 0 && file < 8 && (k >> 3) + up < 8 && (black ? swap64(men) : men) >> (8 * ((k >> 3) + up) + file) & 1) out |= 1 << i;
+        continue;
+#endif
         const u64 p = pawns[black ^ other];
         if (file >= 0 && file < 8 && rank >= 0 && rank < 8 && (black ? swap64(p) : p) >> (8 * rank + file) & 1) out |= 1 << i;
     }
