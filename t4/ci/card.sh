@@ -19,4 +19,5 @@ done
 [ $code = 3 ] || [ "$(minutes)" -lt 150 ] || exit 0   # else a run has failed early, or none is left, and the card scores in the meantime
 [ "$k" != 2 ] || python t4/relux.py || echo "relux.py has failed, the scoring goes on"   # what still stands in binpacks alone becomes luxpack first, once
 export STAYS=1
+[ "$k" != 2 ] || exec bash t4/ci/score.sh tree 0 1   # card 1 has a run of days until January 5, so card 2 takes the units of both
 exec bash t4/ci/score.sh tree $((k - 1)) 2
