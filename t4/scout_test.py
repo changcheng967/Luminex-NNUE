@@ -2,13 +2,14 @@
 in step.py takes out of those the ones that go back. A small model that learns beside the big one which examples deserve work is known: Katharopoulos and Fleuret 2017, Coleman and others 2020.
     python t4/scout_test.py FOLDER MINUTES [LANES ...]        the folder with the held-out sets. The big network is V75's end, which stands still
 Each scout has 768 inputs for a view, man by square, LANES lanes, 32 numbers and one answer s. A step whose chances go with s has the noise E[g2 / s] E[s], so g2 / s + s is what it learns to make small
-(Neyman 1934). Every minute, on fresh batches: how s goes with the true pull, and how fast a step would learn that draws c batches for each of the k that the whole network looks at, one of which goes back"""
+(Neyman 1934). At the end each goes into the store as scout-LANES. Every minute, on fresh batches: how s goes with the true pull, and how fast a step would learn that draws c batches for each of the k that the whole network looks at, one of which goes back"""
 import math
 import os
 import sys
 import tempfile
 import time
 
+import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -89,7 +90,7 @@ def main():
         return rec, g / g.square().mean().sqrt(), about / about.mean() + 0.05
 
     torch.manual_seed(1)
-    scouts = [Scout(int(x), sides(batch()[0])[1].shape[1]).cuda() for x in (sys.argv[3:] or ("32", "96", "256"))]
+    scouts = [Scout(int(x), sides(batch()[0])[1].shape[1]).cuda() for x in (sys.argv[3:] or ("64", "128", "256"))]
     opt = torch.optim.Adam([p for s in scouts for p in s.parameters()], 3e-3)
     begun, told, steps = time.time(), 0, 0
     while True:
@@ -123,6 +124,11 @@ def main():
         loss.backward()
         opt.step()
         steps += 1
+    for s in scouts:
+        name, path = f"scout-{s.rows.out_features}", os.path.join(work, "scout.npz")
+        np.savez(path, **{k: v.detach().cpu().numpy() for k, v in s.state_dict().items()})
+        if store.TOKEN:
+            store.put(name, steps, "scout.npz", path)
     say("[SCOUT] OVER")
     job.close()
     sys.stdout.flush()
