@@ -34,11 +34,13 @@ from net import rounded
 from pairs import USES, Pairs
 from rows import FAMILIES, SOURCE, Rows, attack_table
 from rows import kin as kin_parts
+from scout import Scout
 from smalls import Small
 from tail import L2, QUICK, B, Tail, whole
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRAW, BETAS, EPS = 1e-3, (0.9, 0.999), 2e-7
+LEAST = 0.1   # what a scout's guess counts at least, in parts of the mean one, so that no position comes with a weight of a thousand when the guess was wrong
 FULL = 200   # so many steps move every row of the board table, then a row waits until a batch uses it
 STILL = ("-DTABLES=0",)   # what board.h leaves out when the tables stand still
 
@@ -65,14 +67,29 @@ def both_tables(hi, lo, rhi, rlo, rows):
     return w, Board.unpack(rhi[:rows], rlo[:rows])
 
 
+def drawn(pull, n):
+    """n places out of all, each with the chance min(1, pull / t), where t makes just n of them. Evenly spaced marks over the sum of the chances draw them, so nothing waits for the card. Gives the places,
+    all chances, how many of them are 1, and t"""
+    t = pull.sum() / n
+    for _ in range(16):
+        sure = pull >= t
+        t = (pull * ~sure).sum() / (n - sure.sum()).clamp(min=1)
+    chance = (pull / t.clamp(min=1e-30)).clamp(max=1.0)
+    ends = chance.double().cumsum(0)
+    ends *= n / ends[-1]
+    marks = torch.arange(n, device=pull.device) + torch.rand((), device=pull.device, dtype=torch.float64)
+    return torch.searchsorted(ends, marks, right=True).clamp(max=len(pull) - 1), chance, sure.sum(), t
+
+
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False, kin=False, school=None, pick=0):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False, kin=False, school=None, pick=0, scout=None):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
         self.N, self.dev, self.timer, self.engine, self.seam = positions, dev, Timer(), engine, seam
         self.timer.on, self.bytes, self.at_last = False, bytes, engine
         self.lift = None   # with pick(): 1 over the chance of each position of this batch to be in it
+        self.scout = Scout(scout, dev) if scout else None
         joined, counts = bool(getattr(net, "regions", None)), bool(getattr(net, "counts", False))
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts, bool(getattr(net, "touch", False)), getattr(net, "shelter", 0), getattr(net, "cells", None), getattr(net, "told", 0))
         mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
@@ -225,8 +242,8 @@ class Step:
             known = known * self.lift
         return w / w.sum().clamp(min=1e-20), known * DRAW / known.sum().clamp(min=1.0)
 
-    def forward(self, rec, weight, laid=None, spared=None):
-        """laid: what lay_out() has given for this batch already, by this network or by one with the same `lists`. spared: see SPARED in tail.h"""
+    def forward(self, rec, weight, laid=None, spared=None, shares=None):
+        """laid: what lay_out() has given for this batch already, by this network or by one with the same `lists`. spared: see SPARED in tail.h. shares: what shares() would give"""
         T, L = self.timer, self.lists
         with T("lists"):
             r, o = laid or self.lay_out(rec)
@@ -246,7 +263,7 @@ class Step:
         with T("forward"):
             self.board.forward(o, L.lists)
         with T("tail"):
-            wn, kn = self.shares(rec, weight)
+            wn, kn = shares or self.shares(rec, weight)
             out = self.tail.run(r, o.view_slot, self.board.zs, wn, kn, **({} if spared is None else dict(spared=spared)))
             if self.quick:
                 if self.quick_new:   # what the other lanes add to the sums in the mean, for each number of men
@@ -302,30 +319,39 @@ class Step:
     def pick(self, recs, weights):
         """Out of several batches as many positions as one has, those that teach most. A forward look at each gives its gradient g at the second layer's outputs. It stays with the chance min(1, |g| / t), where
         t makes just one batch of it, and counts 1 over that chance. So the mean gradient is that of all batches and its noise nearly so, while the dear way back is gone once. Evenly spaced marks over the sum of
-        the chances draw them, so nothing waits for the card. Known: Katharopoulos and Fleuret 2018. Gives the records and what the looks know of them, for train(): `places` (Board.gather), `gz` with 1 over the
-        chance in it, `value`, the mean `loss` of all batches and their mean gradients of the small layers, and for a second forward pass `weight` and `lift`, 1 over the chance"""
-        n, own, seen = recs[0].shape[0], self.board.cc, []
-        for k, (rec, weight) in enumerate(zip(recs, weights)):
+        the chances draw them, so nothing waits for the card. Known: Katharopoulos and Fleuret 2018. With a scout (scout.py) there are more batches than looks: its guess of the pull gives every position a first
+        chance in the same way, and only those drawn by it get a look, with 1 over that chance as weight. Gives the records and what the looks know of them, for train(): `places` (Board.gather), `gz` with 1 over
+        the chance in it, `value`, the mean `loss` of all batches and their mean gradients of the small layers, and for a second forward pass `weight` and `lift`, 1 over the whole chance"""
+        n, many, own, seen = recs[0].shape[0], len(self.board.looks), self.board.cc, []
+        rec, weight, first, shares = torch.cat(recs), torch.cat(weights), None, None
+        if len(recs) > many:
+            with self.timer("scout"):
+                flag = rec[:, 26]
+                w, known = weight * ((flag & 6) == 0), ((flag >> 3) & 1).float()
+                guess = self.scout(rec)
+                at, chance, *_ = drawn((w / w.mean() + 0.05) * torch.maximum(guess, guess.mean() * LEAST), many * n)
+                first = 1.0 / chance[at]
+                shares = w[at] * first * (many / w.sum()), known[at] * first * (many * DRAW / known.sum().clamp(min=1.0))
+                rec, weight = rec.view(torch.int64)[at].view(torch.uint8), weight[at] * first
+        for k in range(many):
+            part = slice(k * n, (k + 1) * n)
             self.board.cc = self.board.looks[k]
-            _, o, out = self.forward(rec, weight)
+            _, o, out = self.forward(rec[part], weight[part], shares=shares and tuple(x[part] for x in shares))
             seen.append((o.view_slot.view(2, n) + k * self.board.slots, *out))
         self.board.cc = own
         places, gz, value, loss, loss2, grads = zip(*seen)
         gz = torch.cat(gz)
         pull = gz.norm(dim=1)
-        t = pull.sum() / n
-        for _ in range(16):
-            sure = pull >= t
-            t = (pull * ~sure).sum() / (n - sure.sum()).clamp(min=1)
-        chance = (pull / t.clamp(min=1e-30)).clamp(max=1.0)
-        ends = chance.double().cumsum(0)
-        ends *= n / ends[-1]
-        at = torch.searchsorted(ends, torch.arange(n, device=self.dev) + torch.rand((), device=self.dev, dtype=torch.float64), right=True).clamp(max=len(pull) - 1)
-        self.news = (sure.sum(), pull.square().sum() / torch.maximum(pull.square(), pull * t).sum())   # how many go back for sure, and the part of all positions that would be as noisy
-        lift, many = 1.0 / chance[at], len(recs)
-        return torch.cat(recs).view(torch.int64)[at].view(torch.uint8), types.SimpleNamespace(places=torch.cat(places, 1)[:, at].view(-1), gz=gz[at] * (lift / many)[:, None], value=torch.cat(value)[at],
+        at, chance, sure, t = drawn(pull, n)
+        each = pull.square() if first is None else pull.square() / first
+        self.news = (sure, each.sum() / torch.maximum(pull.square(), pull * t).sum())   # how many go back for sure, and the part of all positions that would be as noisy
+        lift = 1.0 / chance[at]
+        whole = lift if first is None else lift * first[at]
+        # A plain step's push counts once for each view, in units of the gradients' size. Here a position stands for `whole` out of len(recs) batches, and the units are smaller by the root of what these are worth
+        stands = (whole / len(recs) * (self.news[1] * len(recs)).sqrt()).clamp(max=16.0)
+        return rec.view(torch.int64)[at].view(torch.uint8), types.SimpleNamespace(places=torch.cat(places, 1)[:, at].view(-1), gz=gz[at] * (lift / many)[:, None], value=torch.cat(value)[at],
                                                                                              loss=sum(x.sum() for x in loss + loss2) / many, grads={k: sum(g[k] for g in grads) / many for k in grads[0]},
-                                                                                             weight=torch.cat(weights)[at] * lift, lift=lift)
+                                                                                             weight=weight[at] * lift, lift=whole, stands=stands)
 
     def over_the_seams(self, rec):
         """This share of the positions right at a seam, where one man less or more means another readout, goes to that neighbour, and half of it one man farther away. So two readouts have learned the
@@ -383,7 +409,7 @@ class Step:
             self.fresh = False
         with T("backward"):
             lazy = self.done >= max(FULL, self.warm) and not self.engine   # catch_up() knows the rate of the cosine alone
-            dw2, dbias = self.board.backward(o, self.lists.lists, gz, o.view_slot.view(2, n), rate, *how, root, seed * 1000003 + t, self.done, lazy, first)
+            dw2, dbias = self.board.backward(o, self.lists.lists, gz, o.view_slot.view(2, n), rate, *how, root, seed * 1000003 + t, self.done, lazy, first, picked and picked.stands)
             self.behind = self.behind or lazy
             if self.board.common:
                 self.board.step_common(rate * self.parts_mult, *how, root)

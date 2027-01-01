@@ -40,7 +40,8 @@ regions and the fact chooses between two sets of rows, see REGIONS in rows.h. `p
 see PLAIN in board.h. `men`: how much a game's position counts, a number for each band of men in feed.py's table (under 6, 6 to 8, 9 to 12, 13 to 17,
 18 to 21, 22 to 25, 26 to 29, more), brought to a mean of 1. `draw`: so many times as often a game's position of each of these bands is drawn, while they count as before. `teacher` (a finished run or a list of them that take turns, a share and "slopes"): so much of the slope that a position's loss has at that network's value is taken off its slope here, and a cooling run takes the share down with its rate unless "kept" stands behind, see teach.py. `calm`: no position whose best move gives check. `held`: an error of more than that pulls no harder, see HELD in tail.h, `power` is that of the error in the loss, 3 as a rule, and `curve`: whatever the power and the mix, the values keep the spread that they have at the start, see curve.py. `lanes`: the second layer reads so many lanes and no others, see narrow() in step.py. `bytes`: the engine keeps its lanes in bytes, see step.py. `told`: some men have another row by how they stand to the pawns, 1 rooks on their own first rank, 2 pawns and 3 knights on their fourth and fifth, see TOLD in rows.h. `pick`: a step looks at so many batches and learns from as many positions as one has, those with the largest gradients, each by its chance, see pick() in step.py. A run that starts from one with another number of steps to 1.0 keeps all sums as they are and moves the activation's limit, see limit_at() in net.py. `bars`: [[step, limit], ...], the run ends by itself where the mean of its calm rulers stands above the newest of these limits. `common`: the blocks of the board table learn with parts that they share, all of them ("all"), those of a number of men ("men") or "both", those of a place of the king ("kings") or all three kinds ("tree"), also those of a neighbourhood of the king ("near"), and with "ways" rows of the men by their way from the king too, see COMMON in board.h. `kin`: the rows of attacks learn with parts that they share, by the kinds of both men and the victim's square, the attacker's, or the way between them, and with "all" the other rows of that table too, see kin() in rows.py. `parts`: the rate of all these parts over that of the rows' own weights. `school`: [from, to], the run learns from positions with so many men alone, one of the three numbers of men that have a board table and readouts of their own, and what the others use stays as it is, the relation table too. `start` may have {"run": NAME, "with": {OTHER: 0, 1 or 2}}: the board rows and readouts of 26 men and more (0), of 13 to 25 (1) or of fewer (2) come from the ends of other runs, which had one start and went to such schools. `counts`: rows that tell how many men of each kind are left, see COUNTS in rows.h. `cells`: more than one row for busy attacks, by the answer to a slow question, the name of a package that cells.py has made, see CELLS in rows.h. `shapes`: more pawn shapes for the vocabulary, the name of a package that shapes.py has made. Where the run before has none, the new rows begin as the sums of the pairs of pawns in them. `touch`: rows for the exact pawns on two by two squares in which pawns touch in the place of the pairs, see TOUCH in rows.h, which begin in the same way. `wake`: a lane that moves in fewer than this share of the positions with one of the three numbers of men gets new rows there before the first step, see wake.py. `origin`: all readouts begin as this one of them. `random`: so many of the eight public files with positions after a random move, and no others. `flat` true keeps the rate where it is, so such a run never cools and is there for others to begin from:
 {"run": NAME, "now": true} as `start` takes its newest saved state, {"run": NAME, "from": STEP} too, but no earlier one, and {"run": NAME, "at": STEP} a certain one, which store.forget() has to
-be told to keep."""
+be told to keep. `pick`: a step looks at so many batches forward and takes the positions of one back, those that teach most, see pick() in step.py. `scout` [package, batches]: with that, a tiny network out
+of the store draws the positions that get a look from so many batches, see scout.py."""
 import argparse
 import glob
 import json
@@ -76,7 +77,7 @@ START, TELL, STATE = time.time(), 200, "state.bin"   # TELL: steps between two l
 BATCHES = 160   # from which the curves of a loss are read
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
-MAY = ("sides", "shelter", "without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher", "touch", "kin", "school", "wake", "parts", "cells", "told", "pick")
+MAY = ("sides", "shelter", "without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher", "touch", "kin", "school", "wake", "parts", "cells", "told", "pick", "scout")
 
 
 def usual(rec, value, quick):
@@ -238,7 +239,7 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"), nest=run.get("nest"), uneven=run.get("uneven", 0), level=run.get("level"), seam=run.get("seam", 0.0), plain=run.get("plain", False), held=run.get("held", 0), power=run.get("power", 3), bytes=run.get("bytes"), common=run.get("common"), kin=run.get("kin", False), school=run.get("school"), spared="slopes" in run.get("teacher", []), pick=run.get("pick", 0))
+        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"), nest=run.get("nest"), uneven=run.get("uneven", 0), level=run.get("level"), seam=run.get("seam", 0.0), plain=run.get("plain", False), held=run.get("held", 0), power=run.get("power", 3), bytes=run.get("bytes"), common=run.get("common"), kin=run.get("kin", False), school=run.get("school"), spared="slopes" in run.get("teacher", []), pick=run.get("pick", 0), scout=self.scout())
         S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done, warm=run.get("warm", 0), betas=run["betas"],
                    eps=run["eps"], parts=run.get("parts", 1.0))
         if run.get("loud") or run.get("school"):
@@ -394,8 +395,10 @@ class Job:
                     laid, spared = self.teacher(rec, weight, S.factor())
             picked = None
             if run.get("pick"):
+                if S.scout and S.done == begun:
+                    say(self.scouts(rec))
                 recs, weights = [rec], [weight]
-                for _ in range(run["pick"] - 1):
+                for _ in range(self.drawn() - 1):
                     rings.take_in()
                     recs.append(rings.batch())
                     weights.append(recs[-1][:, 28:32].contiguous().view(torch.float32).view(-1) * each)
@@ -416,10 +419,33 @@ class Job:
         if S.done == begun:
             raise SystemExit("this job's time was over before its first step, so no other job is started")
 
+    def drawn(self):
+        """How many batches a step draws whose positions are picked. With a scout these are more than the network looks at"""
+        return self.run["scout"][1] if self.run.get("scout") else self.run["pick"]
+
+    def scout(self):
+        """The file of the run's scout, see scout.py"""
+        if self.run.get("scout"):
+            name = self.run["scout"][0]
+            return store.get(name, store.steps(name)[0][0], "scout.npz", self.path("scout.npz"))
+
+    def scouts(self, rec):
+        """Holds the scout's kernels against the plain network, whose weights they have"""
+        import scout_test
+        a = {k: torch.from_numpy(x) for k, x in np.load(self.path("scout.npz")).items()}
+        lanes, facts = len(a["rows.bias"]), a["low.weight"].shape[1] - 2 * len(a["rows.bias"])
+        plain = scout_test.Scout(lanes, facts).to(rec.device)
+        plain.load_state_dict(a)
+        with torch.no_grad():
+            far = (self.S.scout(rec) / plain(*scout_test.sides(rec), torch.ones(len(rec), device=rec.device)) - 1).abs()
+        if not float(far.quantile(0.99)) < 0.05:
+            raise Broken(f"the scout's kernels are {float(far.quantile(0.99)):.1%} from the plain network's answers in one of 100 positions")
+        return f"[PICK] a scout of {lanes} lanes draws the positions that get a look, 99 of 100 answers within {float(far.quantile(0.99)):.2%} of the plain network's"
+
     def picks(self):
         """A line on the positions of the last step that pick() has chosen. Waits for the card"""
-        n, k, (sure, part) = self.run["positions"], self.run["pick"], (float(x) for x in self.S.news)
-        return f"[PICK] of {k * n:,} positions looked at {n:,} go back, {sure:,.0f} of them for sure, and the gradient is as quiet as that of {part * k * n:,.0f}"
+        n, k, many, (sure, part) = self.run["positions"], self.run["pick"], self.drawn(), (float(x) for x in self.S.news)
+        return f"[PICK] of {many * n:,} positions" + (f", {k * n:,} of them" if many > k else "") + f" looked at {n:,} go back, {sure:,.0f} of them for sure, and the gradient is as quiet as that of {part * many * n:,.0f}"
 
     def tell(self):
         """A line on the steps since the last one. Waits for the card"""

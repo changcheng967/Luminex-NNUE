@@ -94,7 +94,7 @@ class Board:
 
     def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None, plain=False, joined=False, bytes=0, inward=False, counts=False, mixed=False, says=None, common=None, looks=0):
         self.windows, self.margin, self.push, self.leak, self.inward = ((2.0, 4.0), (2.0, 4.0)), 0.25, 0.0, 0, (0.0, 0.0)   # with bytes: the windows of the board's sums and of the relation table's, see BYTES in board.h
-        win = 256 if bytes else win   # groups of 16 views between two moves of the sums out of 16 bits. The pushes of a lane that lies beyond its edge in most views go one way, 4 units each
+        win = 128 if bytes and looks else 256 if bytes else win   # groups of 16 views between two moves of the sums out of 16 bits. The pushes of a lane that lies beyond its edge in most views go one way, 4 units each, and twice that where positions are picked
         self.N, self.dev, self.fw, self.bw, self.gates, self.nest = positions, dev, fw, bw, gates, nest
         self.read = firsts(16, TILES, dev) if GATES[gates] == 1 else torch.arange(LANES, device=dev)   # the lanes at whose places the second layer's inputs stand
         self.shared = relation_lanes(gates, dev)
@@ -245,14 +245,17 @@ class Board:
         self.S = 2.0 ** -11 / (C.diagonal(dim1=1, dim2=2).sum() / (OUTS * gz.shape[0])).sqrt().clamp(min=1e-30)   # brings gz where half precision has room on both sides
         self.inv = (1.0 if self.gates else 2.0) / 255.0 / 1024.0 / (self.gain * self.S)   # a square's slope is twice its root, a product's is the other factor
 
-    def backward(self, o, lists, gz, slots_of, rate, b1, b2, eps, root, seed, done=0, lazy=False, first=None):
+    def backward(self, o, lists, gz, slots_of, rate, b1, b2, eps, root, seed, done=0, lazy=False, first=None, stands=None):
         """One step of the board table from gz = dL/dz [n, 9], after forward() and once scales() has run. slots_of int [2, n]: where a position's two views lie. Gives the
         gradients of the second layer [16, its inputs from a view, 9] and of the bias [lanes], and leaves the relation table's lanes in gx, in summable words. done: the steps before this one. lazy: only
-        rows that catch_up() has found in this batch are stepped, the others wait for the next catch_up() that meets them. first: the gradient for the lanes of `nest`."""
+        rows that catch_up() has found in this batch are stepped, the others wait for the next catch_up() that meets them. first: the gradient for the lanes of `nest`. stands, with looks: how many times each
+        position counts where its sums are pushed back into their windows, see two_lanes() in board.h"""
         gzh = torch.zeros((self.slots * (2 if self.nest else 1), 16), dtype=torch.float16, device=self.dev)
         for k, x in enumerate((gz, first) if self.nest else (gz,)):
             for v in (0, 1):
                 gzh[k * self.slots + slots_of[v].long(), :OUTS] = (x * self.S).half()
+                if self.looks is not None:
+                    gzh[slots_of[v].long(), 15] = 1.0 if stands is None else stands.half()
         w2b = (self.w2 * self.inv.view(1, -1, 1)).view(16, -1)[:, self.xb].clamp(-6e4, 6e4).half().contiguous()
         dw2 = torch.zeros((16, LANES, OUTS), dtype=torch.float32, device=self.dev)
         dbias = torch.zeros(LANES, dtype=torch.int32, device=self.dev)

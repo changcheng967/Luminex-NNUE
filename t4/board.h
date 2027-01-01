@@ -106,6 +106,10 @@ DEV int relation_quarter(int t, int s) { return GATED == 2 ? t & 3 : GATED ? (t 
 #ifndef SAYS
 #define SAYS 0
 #endif
+// LOOKS: batches that pick() in step.py looks at before it picks the positions of a step, see gather()
+#ifndef LOOKS
+#define LOOKS 0
+#endif
 // With COMMON a block's rows are its own plus one or two parts that it shares with others and that learn from the views of all of these, so that a rare place of the king learns from the usual ones. 1: a part
 // that all 96 blocks share. 3: one for each number of men, that its 32 places of the king share. 4: both, the one for all behind the three. 12: a third part behind them for each neighbourhood of the king,
 // two by two squares. 21: and a fourth one, for each number of men, whose rows are the men by their way from the king and not by their squares, 165 ways for each kind of man in the room of three blocks.
@@ -567,7 +571,9 @@ DEV u32 inside(u32 byte) { return mul2(sub2_unit(byte, 0u), sub2_unit(0x5BF85BF8
 // Two lanes (2w and 2w + 1) of two views on their way back. x: the four roots' bytes as forward() left them. f: the second layer's weights of these lanes, z0 and z1: the
 // gradient at its outputs 0 to 7 and 8, all as the tensor cores want them, so that f * z times a root is the gradient in the lane's units over 1024. t0 and t1: the
 // same gradient turned round for the second layer's own weights, whose sums are d. a and b: the two views' words. n0, n1: the same numbers as half floats, a lane's for both views.
-DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1, float push, float rise, float fall, bool shared, u32& ra, u32& rb) {
+// With LOOKS the last of the first view's sixteen half floats, at stands, and the one 128 behind it for the other view say how many times the push counts for them: these views were picked out of many, and
+// each stands for more or fewer than one
+DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float* d, u32& r, u32& a, u32& b, u32& n0, u32& n1, float push, float rise, float fall, bool shared, u32& ra, u32& rb, const u16* stands) {
     const u32 y0 = (x & 0x00FF00FFu) | 0x64006400u, y1 = ((x >> 8) & 0x00FF00FFu) | 0x64006400u;   // 1024 + root, lane 2w of both views and lane 2w + 1
     u32 k0 = add2(y0, 0xE400E400u), k1 = add2(y1, 0xE400E400u);
     u32 s0 = mul2(k0, sub2_unit(0x64FF64FFu, y0)), s1 = mul2(k1, sub2_unit(0x64FF64FFu, y1));   // a lane at its limit, root 255, has no slope
@@ -603,7 +609,7 @@ DEV void two_lanes(u32 x, const uint4& f, u32 z0, u32 z1, u32 t0, u32 t1, float*
             for (int j = 0; j < 4; ++j) {
                 if (!(marked >> (8 * j) & 0x80u)) continue;
                 const u32 k = x >> (8 * j) & 255u, way = k + (k >> 7 ? 5u : 3u) & 3u;
-                const float p = way & 1u ? push : -push;
+                const float p = (way & 1u ? push : -push) * (LOOKS ? lower(stands[j < 2 ? 0 : 128]) : 1.f);
                 g[j] = way & 2u ? 0.f : p;
                 o[j] = way & 2u ? p : 0.f;
             }
@@ -767,8 +773,9 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
                 } else if (GATED) {
                     two_pairs(x0, x1, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, a1, e1, n2, n3);
                 } else {
-                    two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, push, rise, fall, t < GT, ra0, re0);
-                    two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1, n2, n3, push, rise, fall, t < GT, ra1, re1);
+                    const u16* stands = (const u16*)gzt + ((size_t)g * 16 + h * 4 + s) * 16 + 15;
+                    two_lanes(x0, f0, z0, z1, t0, t1, d, r, a0, e0, n0, n1, push, rise, fall, t < GT, ra0, re0, stands);
+                    two_lanes(x1, f1, z0, z1, t0, t1, d + 8, r, a1, e1, n2, n3, push, rise, fall, t < GT, ra1, re1, stands);
                 }
                 const u32 m = __byte_perm(ms[h * 16], ms[h * 16 + 32], half);   // row 8k + q of both views in the bits k of the two halves
 #pragma unroll
