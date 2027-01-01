@@ -534,8 +534,8 @@ def spin(seconds):
 def as_a_trainer(folder, quiet):
     alone = spin(1.0)
     t = time.time()
-    f = feed.Feed(seed=time.time_ns(), folder=folder, listed=feed.files(more=["late"]))
-    many = {"games": 1 << 20, "sfm": 1 << 17, "sfe": 1 << 17, "rm": 1 << 18, "rr": 1 << 17, "ex": 1 << 17, "sh": 1 << 17, "sb": 1 << 17}
+    f = feed.Feed(seed=time.time_ns(), folder=folder, listed=feed.files(more=["late", "tree-luxpack", "still-luxpack"]))
+    many = {"games": 1 << 20, "sfm": 1 << 17, "sfe": 1 << 17, "rm": 1 << 18, "rr": 1 << 17, "ex": 1 << 17, "sh": 1 << 17, "sb": 1 << 17, "ea": 1 << 17}
     view, first = {}, {}
     for k, n in many.items():
         raw = np.empty(32 * n + 32, np.uint8)
