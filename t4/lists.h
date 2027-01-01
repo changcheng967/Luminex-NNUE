@@ -36,7 +36,7 @@ typedef unsigned char u8;
 #define COUNTS 0          // 1: rows for the men that are gone stand in the board's lists, see rows.h
 #endif
 #ifndef SHELTER
-#define SHELTER 0         // 1 to 3: the row of the view's own king says which pawns stand before him, or before both kings, see rows.h
+#define SHELTER 0         // 1 to 4: the row of the view's own king says which pawns stand before him, or before both kings, see rows.h
 #endif
 #define PAIRS (87 - FROM_BOOK)              // pairs of men that are told, about 60 are the most seen. With the rows from the book and nine zeros they fill a list of 96
 
@@ -220,7 +220,12 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             if (king & me) { j = men - 1; row = JOINED ? row : 0; }
 #if SHELTER
             const int home = (int)of_lane((u32)s, highest(king)), beside = ((s & 7) - (home & 7)) * ((v ? mb : mw) ? -1 : 1), up = ((s >> 3) - (home >> 3)) * (v ? -1 : 1);
-#if SHELTER == 3
+#if SHELTER == 4
+            const int turned = (v ? mb : mw) ? 7 : 0, file = (home & 7) ^ turned, off = ((s & 7) ^ turned) - (file > 6 ? 6 : file);
+            const bool its = code == (v ? 0u : 6u);
+            int place = on && code == (v ? 6u : 0u) && off == 0 ? (up == 1 || up == 2 ? 1 : 0) : -1;
+            if (on && its && up >= 1 && off >= -3 && off <= 1 && off != 0 && up <= (off < -1 ? 3 : 4)) place = off < 0 ? off + 5 : 5;
+#elif SHELTER == 3
             const bool its = code == (v ? 0u : 6u);
             int place = on && (its || code == (v ? 6u : 0u)) && beside >= -1 && beside <= 1 && up >= 1 && up <= (its ? 4 : 2) ? (its ? 4 : 1) + beside : -1;
 #else
@@ -233,6 +238,7 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             u32 shelter = 0u;
 #pragma unroll
             for (int i = 0; i < 6; ++i) shelter |= those(place == i) ? 1u << i : 0u;
+            if (SHELTER == 4) shelter = (shelter & 62u) | ((shelter & 3u) == 0u);   // no own pawn on the file
             if (king & me) row = (640u + shelter) << 6;
 #endif
             if (!on) { j = lane; row = 0; }

@@ -112,9 +112,9 @@ def read(path):
         head = numbers("<4s11i")
         board, rows = head[4], head[7]
         net.bytes = head[8:11] if head[0] == b"LNY8" else None
-        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or head[:11] != header(rows, 2, net.bytes, board)[:11] or head[11] & 7 not in (2, 3, 4) or head[11] >> 6:
+        if board not in (BOARD_ROWS, BOARD_ROWS // 3) or head[:11] != header(rows, 2, net.bytes, board)[:11] or head[11] & 7 not in (2, 3, 4) or head[11] >> 7:
             raise ValueError(f"{path} is no network of this shape: {head}")
-        net.counts, net.shelter, sides = head[11] & 7 == 4, head[11] >> 3 & 3, 1 + (head[11] >> 5)   # layout 4 is layout 3 for a network that has rows for the men that are gone, 8 to 24 more say that the king's row tells his shelter, 32 more that the third layer reads both sides
+        net.counts, net.shelter, sides = head[11] & 7 == 4, (head[11] >> 3 & 3) + (head[11] >> 4 & 4), 1 + (head[11] >> 5 & 1)   # layout 4 is layout 3 for a network that has rows for the men that are gone, 8 to 24 and 64 more say that the king's row tells his shelter, 32 more that the third layer reads both sides
         if board < BOARD_ROWS:
             net.regions = copy.deepcopy(ONE)
         elif head[11] & 7 > 2:   # layout 3: the fact, its answers and the board table's blocks, a byte each, stand before the board
@@ -262,7 +262,7 @@ def with_counts(net):
 
 
 def with_shelter(net, kind=1):
-    """The network whose own king's row tells which pawns stand before him, or before both kings, see the three kinds of SHELTER in rows.h. All 64 rows say what his one row said, so it says what it said before"""
+    """The network whose own king's row tells which pawns stand before him, or before both kings, see the kinds of SHELTER in rows.h. All 64 rows say what his one row said, so it says what it said before"""
     new = copy.copy(net)
     new.shelter, new.board = int(kind), net.board.clone()
     for block in range(96):
@@ -453,7 +453,7 @@ def pieces(net, clipped=None):
     counts = getattr(net, "counts", False)
     regions = getattr(net, "regions", None) or ([0, list(range(96))] if counts else None)
     board, regions = (BOARD_ROWS // 3, None) if regions == ONE else (BOARD_ROWS, regions if counts or regions != EACH else None)
-    yield "header", struct.pack("<4s11i", *header(rows, (4 if counts else 3 if regions else 2) + 8 * int(getattr(net, "shelter", 0)) + 32 * (net.W3.shape[2] // L2 - 1), getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
+    yield "header", struct.pack("<4s11i", *header(rows, (4 if counts else 3 if regions else 2) + 8 * (int(getattr(net, "shelter", 0)) & 3) + 64 * (int(getattr(net, "shelter", 0)) >> 2) + 32 * (net.W3.shape[2] // L2 - 1), getattr(net, "bytes", None), board)) + (struct.pack("<2i", regions[0], len(regions[1]) // 96) + bytes(regions[1]) if regions else b"")
     for name, shape in (("board", (BOARD_ROWS, L1)), ("bias", (L1,)), ("rel", (rows, LANES))):
         if tuple(getattr(net, name).shape) != shape:
             raise ValueError(f"{name} is {tuple(getattr(net, name).shape)}, not {shape}")

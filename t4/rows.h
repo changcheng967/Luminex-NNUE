@@ -180,7 +180,9 @@ HD int all_of(int kind) { return kind == 0 ? 8 : kind == 4 ? 1 : 2; }
 
 // SHELTER: the view's own king stands on one square of his block, so his row can say something else. 1: which of the six squares before him, on his own file and the two beside it, the nearer rank
 // first, hold own pawns. 2: which of the three squares right before him hold own pawns, and which of the three right before the other king hold his. 3: on which of these three files an own pawn stands
-// at most two ranks before him, and on which of them one of the other side's at most four. Only for blocks that serve one place of the king (JOINED, whose kings have a row in the lists)
+// at most two ranks before him, and on which of them one of the other side's at most four. 4: whether his file, or the g-file if he stands on the last one, has no own pawn at all, whether one stands at
+// most two ranks before him, and whether the other side has a pawn before him on the third and the second file toward the middle from there, at most three ranks away, and on the files right beside it, at
+// most four. Only for blocks that serve one place of the king (JOINED, whose kings have a row in the lists)
 #ifndef SHELTER
 #define SHELTER 0
 #endif
@@ -188,6 +190,17 @@ HD int shelter_of(const Board& b, int black) {
     u64 pawns[2] = {b.occ & ~b.c3 & ~b.c2 & ~b.c1 & ~b.c0, ~b.c3 & b.c2 & b.c1 & ~b.c0};
     const int k = king_of(b, black) ^ (black ? 56 : 0), e = king_of(b, !black) ^ (black ? 56 : 0), mirrored = (k & 7) < 4;
     int out = 0;
+#if SHELTER == 4
+    const int turn = mirrored ? 7 : 0, mid = (k & 7 ^ turn) > 6 ? 6 : k & 7 ^ turn;
+    const u64 mine = black ? swap64(pawns[1]) : pawns[0], its = black ? swap64(pawns[0]) : pawns[1];
+    for (int rank = 0; rank < 8; ++rank) {
+        const int up = rank - (k >> 3);
+        if (mine >> (8 * rank + (mid ^ turn)) & 1) out |= up == 1 || up == 2 ? 3 : 1;
+        for (int i = 2; i < 6; ++i)
+            if (up >= 1 && up <= (i < 4 ? 3 : 4) && its >> (8 * rank + (mid + (i < 4 ? i - 5 : 2 * i - 9) ^ turn)) & 1) out |= 1 << i;
+    }
+    return out ^ 1;
+#endif
     for (int i = 0; i < 6; ++i) {
         const int other = SHELTER == 2 && i > 2, at = other ? e : k, beside = mirrored ? 1 - i % 3 : i % 3 - 1, file = (at & 7) + beside;
         const int rank = (at >> 3) + (other ? -1 : SHELTER == 2 ? 1 : 1 + i / 3);

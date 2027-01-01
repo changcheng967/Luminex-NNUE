@@ -189,9 +189,9 @@ if sys.argv[2:] == ["shelter"]:   # one table with rows for the men that are gon
     one, two, batch, usual = [0, [b for _ in range(3) for b in range(32)]], [9, [32 * c + b for _ in range(3) for c in range(2) for b in range(32)]], sample.batch(N), (90, (1.3, 125 / 90))
     del S
     single = files.with_counts(files.joined(net, one, rec))
-    double, told, both, three = files.joined(single, two, rec), files.with_shelter(single), files.with_shelter(single, 2), files.with_shelter(files.joined(net, [0, [*range(96)]], rec), 3)
+    double, told, both, three = files.joined(single, two, rec), files.with_shelter(single, 4), files.with_shelter(single, 2), files.with_shelter(files.joined(net, [0, [*range(96)]], rec), 3)
     raw = rec[:4000]
-    for kind in (1, 2, 3):
+    for kind in (1, 2, 3, 4):
         board, plain, wrong, kinds = Rows(net.pawn, net.baln, "cuda", one, True, True, kind)(raw)[0].cpu().numpy(), raw.cpu().numpy(), 0, set()
         for v, got in enumerate(board):   # by its definition
             view, i = divmod(v, len(plain))
@@ -201,7 +201,8 @@ if sys.argv[2:] == ["shelter"]:   # one table with rows for the men that are gon
             turn = (56 if view else 0) ^ (7 if king % 8 < 4 else 0)
             own, its = ({q ^ turn for q, c in men.items() if c == 6 * s} for s in (view, 1 - view))
             at = lambda q, up, side: 8 * ((q ^ turn) // 8 + up) + (q ^ turn) % 8 + side if 0 <= (q ^ turn) % 8 + side < 8 else -1   # noqa: E731
-            want = sum(1 << k for k in range(6) if (any(at(king, up, k % 3 - 1) in (its if k > 2 else own) for up in range(1, 5 if k > 2 else 3)) if kind == 3 else
+            mid, on = min((king ^ turn) % 8, 6) - (king ^ turn) % 8, lambda men, side, most: any(at(king, up, side) in men for up in range(1, most + 1))   # noqa: E731
+            want = sum(x << k for k, x in enumerate((not any(at(king, up, mid) in own for up in range(-7, 8)), on(own, mid, 2), on(its, mid - 3, 3), on(its, mid - 2, 3), on(its, mid - 1, 4), on(its, mid + 1, 4)))) if kind == 4 else sum(1 << k for k in range(6) if (any(at(king, up, k % 3 - 1) in (its if k > 2 else own) for up in range(1, 5 if k > 2 else 3)) if kind == 3 else
                                                     at(other, -1, k - 4) in its if kind == 2 and k > 2 else at(king, 1 + k // 3, k % 3 - 1) in own))
             mine = [x % 768 - 640 for x in got.tolist() if x >= 0 and 640 <= x % 768 < 704]
             wrong += mine != [want]
@@ -216,7 +217,7 @@ if sys.argv[2:] == ["shelter"]:   # one table with rows for the men that are gon
     double.board[32 * 768:64 * 768] += noise(double.board[32 * 768:64 * 768]).to(double.board.dtype)
     for x, many in ((told, 32), (both, 32), (three, 96)):
         x.board.view(-1, 768, LANES)[:many, 640:704] += noise(x.board.view(-1, 768, LANES)[:many, 640:704]).to(x.board.dtype)
-    for tag, start in (("the king's row tells his shelter, ", told), ("the king's row tells both shelters, ", both), ("three tables whose king's row tells of both sides' pawns before him, ", three)):
+    for tag, start in (("the king's row tells of his file and the pawns that come, ", told), ("the king's row tells both shelters, ", both), ("three tables whose king's row tells of both sides' pawns before him, ", three)):
         T = in_bytes(start, *usual)
         compare(T, start, 20, tag=tag, room=3)
         T = in_bytes(start, *usual)

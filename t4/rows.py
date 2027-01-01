@@ -175,7 +175,7 @@ def hash_table(keys, draws=48):
 
 class Rows:
     def __init__(self, pawn, baln, device="cuda", regions=None, counts=False, touch=False, shelter=False):
-        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts, touch and shelter (1 to 3): COUNTS, TOUCH and SHELTER there"""
+        """regions: (fact, table) of a network whose king has regions in place of places, see REGIONS in rows.h, counts, touch and shelter (1 to 4): COUNTS, TOUCH and SHELTER there"""
         shapes, shape_mul, shape_shift = hash_table(pawn.cpu().numpy())
         balances, balance_mul, balance_shift = hash_table(baln.cpu().numpy())
         self.coarse = COARSE_SHAPES + COARSE_ON_TWO * (int(pawn[-1]) >= TWO_FILES)
