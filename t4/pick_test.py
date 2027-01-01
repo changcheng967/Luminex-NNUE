@@ -89,6 +89,11 @@ def main():
         torch.cuda.synchronize()
         times.append((time.time() - t) / 20 * 1000)
     say(f"[PICK] a plain step takes {times[0]:.1f} ms, one that picks {times[1]:.1f}, {times[1] / times[0]:.2f} times as long. So it learns {quiet[2] * times[0] / times[1]:.2f} times as much a second")
+    S.timer.on = True
+    for _ in range(10):
+        rec, picked = S.pick(*zip(*sets))
+        S.train(rec, None, 1, picked=picked)
+    say("[PICK] such a step by its parts, milliseconds: " + ", ".join(f"{k} {x:.1f}" for k, x in S.timer.report().items()))
     job.close()
     sys.stdout.flush()
     os._exit(not ok)   # threads may still sit in the feeder
