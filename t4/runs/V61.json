@@ -1,0 +1,12 @@
+{
+  "like": "V59",
+  "name": "V61",
+  "what": "V59 with the other form of the king's row: the three squares right before him and the three right before the other side's king. V54 (no such row) and V59 (the six squares before the own king, 0.30 percent under V54 at step 105,000) are its controls, from one state by one schedule",
+  "shelter": 2,
+  "bars": [
+    [
+      105000,
+      9
+    ]
+  ]
+}

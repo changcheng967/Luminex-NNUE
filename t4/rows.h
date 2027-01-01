@@ -178,19 +178,21 @@ HD void view_planes(const Board& b, int black, u64* out) {
 HD int left_row(int kind, int left) { const int k = kind ? 6 + 2 * kind + left : left; return k < 7 ? k + 1 : k + 49; }   // pawns 0 to 7, knights, bishops and rooks 0 or 1, no queen
 HD int all_of(int kind) { return kind == 0 ? 8 : kind == 4 ? 1 : 2; }
 
-// SHELTER: the view's own king stands on one square of his block, so his row can say something else: which of the six squares before him, on his own file and the two beside it, the nearer rank first,
-// hold own pawns. Only for blocks that serve one place of the king (JOINED, whose kings have a row in the lists)
+// SHELTER: the view's own king stands on one square of his block, so his row can say something else. 1: which of the six squares before him, on his own file and the two beside it, the nearer rank
+// first, hold own pawns. 2: which of the three squares right before him hold own pawns, and which of the three right before the other king hold his. Only for blocks that serve one place of the king
+// (JOINED, whose kings have a row in the lists)
 #ifndef SHELTER
 #define SHELTER 0
 #endif
 HD int shelter_of(const Board& b, int black) {
-    u64 pawns = black ? ~b.c3 & b.c2 & b.c1 & ~b.c0 : b.occ & ~b.c3 & ~b.c2 & ~b.c1 & ~b.c0;
-    if (black) pawns = swap64(pawns);
-    const int k = king_of(b, black) ^ (black ? 56 : 0), mirrored = (k & 7) < 4;
+    u64 pawns[2] = {b.occ & ~b.c3 & ~b.c2 & ~b.c1 & ~b.c0, ~b.c3 & b.c2 & b.c1 & ~b.c0};
+    const int k = king_of(b, black) ^ (black ? 56 : 0), e = king_of(b, !black) ^ (black ? 56 : 0), mirrored = (k & 7) < 4;
     int out = 0;
     for (int i = 0; i < 6; ++i) {
-        const int beside = mirrored ? 1 - i % 3 : i % 3 - 1, file = (k & 7) + beside, rank = (k >> 3) + 1 + i / 3;
-        if (file >= 0 && file < 8 && rank < 8 && pawns >> (8 * rank + file) & 1) out |= 1 << i;
+        const int other = SHELTER == 2 && i > 2, at = other ? e : k, beside = mirrored ? 1 - i % 3 : i % 3 - 1, file = (at & 7) + beside;
+        const int rank = (at >> 3) + (other ? -1 : SHELTER == 2 ? 1 : 1 + i / 3);
+        const u64 p = pawns[black ^ other];
+        if (file >= 0 && file < 8 && rank >= 0 && rank < 8 && (black ? swap64(p) : p) >> (8 * rank + file) & 1) out |= 1 << i;
     }
     return out;
 }

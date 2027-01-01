@@ -36,7 +36,7 @@ typedef unsigned char u8;
 #define COUNTS 0          // 1: rows for the men that are gone stand in the board's lists, see rows.h
 #endif
 #ifndef SHELTER
-#define SHELTER 0         // 1: the row of the view's own king says which own pawns stand before him, see rows.h
+#define SHELTER 0         // 1, 2: the row of the view's own king says which pawns stand before him, or before both kings, see rows.h
 #endif
 #define PAIRS (87 - FROM_BOOK)              // pairs of men that are told, about 60 are the most seen. With the rows from the book and nine zeros they fill a list of 96
 
@@ -220,7 +220,11 @@ extern "C" __global__ __launch_bounds__(WARPS * 32, 32 / WARPS) void make_lists(
             if (king & me) { j = men - 1; row = JOINED ? row : 0; }
 #if SHELTER
             const int home = (int)of_lane((u32)s, highest(king)), beside = ((s & 7) - (home & 7)) * ((v ? mb : mw) ? -1 : 1), up = ((s >> 3) - (home >> 3)) * (v ? -1 : 1);
-            const int place = on && code == (v ? 6u : 0u) && beside >= -1 && beside <= 1 && (up == 1 || up == 2) ? up * 3 + beside - 2 : -1;
+            int place = on && code == (v ? 6u : 0u) && beside >= -1 && beside <= 1 && (up == 1 || (SHELTER == 1 && up == 2)) ? up * 3 + beside - 2 : -1;
+#if SHELTER == 2
+            const int there = (int)of_lane((u32)s, highest(v ? white_king : black_king)), aside = ((s & 7) - (there & 7)) * ((v ? mb : mw) ? -1 : 1);
+            if (on && code == (v ? 0u : 6u) && aside >= -1 && aside <= 1 && ((s >> 3) - (there >> 3)) * (v ? -1 : 1) == -1) place = 4 + aside;
+#endif
             u32 shelter = 0u;
 #pragma unroll
             for (int i = 0; i < 6; ++i) shelter |= those(place == i) ? 1u << i : 0u;

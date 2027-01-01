@@ -275,8 +275,9 @@ class Job:
             self.net.counts = done or other and read_run(file_of(other[0])).get("counts")
             self.net = self.net if self.net.counts else files.with_counts(self.net)
         if self.run.get("shelter"):
-            self.net = self.net if done or other and read_run(file_of(other[0])).get("shelter") else files.with_shelter(self.net)
-            self.net.shelter = True
+            kind = int(self.run["shelter"])
+            self.net = self.net if done or other and int(read_run(file_of(other[0])).get("shelter", 0)) == kind else files.with_shelter(self.net, kind)
+            self.net.shelter = kind
         self.S = self.new_step(done)
         self.told, self.told_at, self.saved_at, self.sum = done, time.time(), time.time(), torch.zeros((), device=self.S.dev)
         if done:

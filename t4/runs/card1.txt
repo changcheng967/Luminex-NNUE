@@ -1,10 +1,2 @@
 # card 1, see ci/card.sh. A run is over when the store holds NAME-net, so a name leaves this list before that package goes
-V54
-V50
-Q50
-V60
-Q60
-V58
-Q58
-V57
-Q57
+V62

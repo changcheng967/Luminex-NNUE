@@ -185,33 +185,37 @@ if sys.argv[2:] == ["counts"]:
         del T.windows
         timed(T, batch, f", lanes in bytes, {tag[:-2]}")
     raise SystemExit(f"{len(bad)} checks fail: {', '.join(bad)}" if bad else 0)
-if sys.argv[2:] == ["shelter"]:   # one table with rows for the men that are gone, once with two sets of rows by the own king's shelter, once with his row telling it
+if sys.argv[2:] == ["shelter"]:   # one table with rows for the men that are gone, once with two sets of rows by the own king's shelter, then with his row telling it or both kings', and three tables with such a row
     one, two, batch, usual = [0, [b for _ in range(3) for b in range(32)]], [9, [32 * c + b for _ in range(3) for c in range(2) for b in range(32)]], sample.batch(N), (90, (1.3, 125 / 90))
     del S
     single = files.with_counts(files.joined(net, one, rec))
-    double, told = files.joined(single, two, rec), files.with_shelter(single)
+    double, told, both, three = files.joined(single, two, rec), files.with_shelter(single), files.with_shelter(single, 2), files.with_shelter(files.joined(net, [0, [*range(96)]], rec))
     raw = rec[:4000]
-    board, raw, wrong, kinds = Rows(net.pawn, net.baln, "cuda", one, True, True, True)(raw)[0].cpu().numpy(), raw.cpu().numpy(), 0, set()
-    for v, got in enumerate(board):   # by its definition
-        view, i = divmod(v, len(raw))
-        occ = int.from_bytes(bytes(raw[i, :8]), "little")
-        men = {q: int(raw[i, 8 + k // 2] >> 4 * (k % 2)) & 15 for k, q in enumerate(q for q in range(64) if occ >> q & 1)}
-        king = next(q for q, c in men.items() if c == 5 + 6 * view)
-        turn = (56 if view else 0) ^ (7 if king % 8 < 4 else 0)
-        f, r = (king ^ turn) % 8, (king ^ turn) // 8
-        own = {q ^ turn for q, c in men.items() if c == 6 * view}
-        want = sum(1 << k for k in range(6) if 0 <= f + k % 3 - 1 < 8 and 8 * (r + 1 + k // 3) + f + k % 3 - 1 in own)
-        mine = [x % 768 - 640 for x in got.tolist() if x >= 0 and 640 <= x % 768 < 704]
-        wrong += mine != [want]
-        kinds.add(want)
-    check("the row of a king's shelter", wrong == 0 and len(kinds) > 30, f"{wrong} of {len(board):,} views differ from a plain count, {len(kinds)} kinds of shelter")
-    a, b, c = (in_bytes(x, *usual).values(few) for x in (single, double, told))
+    for kind in (1, 2):
+        board, plain, wrong, kinds = Rows(net.pawn, net.baln, "cuda", one, True, True, kind)(raw)[0].cpu().numpy(), raw.cpu().numpy(), 0, set()
+        for v, got in enumerate(board):   # by its definition
+            view, i = divmod(v, len(plain))
+            occ = int.from_bytes(bytes(plain[i, :8]), "little")
+            men = {q: int(plain[i, 8 + k // 2] >> 4 * (k % 2)) & 15 for k, q in enumerate(q for q in range(64) if occ >> q & 1)}
+            king, other = (next(q for q, c in men.items() if c == 5 + 6 * s) for s in (view, 1 - view))
+            turn = (56 if view else 0) ^ (7 if king % 8 < 4 else 0)
+            own, its = ({q ^ turn for q, c in men.items() if c == 6 * s} for s in (view, 1 - view))
+            at = lambda q, up, side: 8 * ((q ^ turn) // 8 + up) + (q ^ turn) % 8 + side if 0 <= (q ^ turn) % 8 + side < 8 else -1   # noqa: E731
+            want = sum(1 << k for k in range(6) if (at(other, -1, k - 4) in its if kind == 2 and k > 2 else at(king, 1 + k // 3, k % 3 - 1) in own))
+            mine = [x % 768 - 640 for x in got.tolist() if x >= 0 and 640 <= x % 768 < 704]
+            wrong += mine != [want]
+            kinds.add(want)
+        check(f"the king's row, form {kind}", wrong == 0 and len(kinds) > 30, f"{wrong} of {len(board):,} views differ from a plain count, {len(kinds)} kinds of shelter")
+    a, b, c, d = (in_bytes(x, *usual).values(few) for x in (single, double, told, both))
     check("two equal sets of rows say what one said", float((a - b).abs().max()) < 0.01 and float(a.abs().mean()) > 1, f"{float((a - b).abs().max()):.1e} centipawns apart")
-    check("equal rows of the king say what his one row said", float((a - c).abs().max()) < 0.01, f"{float((a - c).abs().max()):.1e} centipawns apart")
+    check("equal rows of the king say what his one row said", float((a - c).abs().max()) < 0.01 and float((a - d).abs().max()) < 0.01, f"{float((a - c).abs().max()):.1e} and {float((a - d).abs().max()):.1e} centipawns apart")
+    a, b = (in_bytes(x, *usual).values(few) for x in (net, three))
+    check("so with three tables", float((a - b).abs().max()) < 0.01, f"{float((a - b).abs().max()):.1e} centipawns apart")
     noise = lambda x: torch.randn(x.shape, generator=torch.Generator().manual_seed(8)) * 0.05 * (2048 if x.dtype == torch.int16 else 2 ** 27)   # noqa: E731
     double.board[32 * 768:64 * 768] += noise(double.board[32 * 768:64 * 768]).to(double.board.dtype)
-    told.board.view(-1, 768, LANES)[:32, 640:704] += noise(told.board.view(-1, 768, LANES)[:32, 640:704]).to(told.board.dtype)
-    for tag, start in (("two sets by the king's shelter, ", double), ("the king's row tells his shelter, ", told)):
+    for x, many in ((told, 32), (both, 32), (three, 96)):
+        x.board.view(-1, 768, LANES)[:many, 640:704] += noise(x.board.view(-1, 768, LANES)[:many, 640:704]).to(x.board.dtype)
+    for tag, start in (("the king's row tells his shelter, ", told), ("the king's row tells both shelters, ", both), ("three tables whose king's row tells his shelter, ", three)):
         T = in_bytes(start, *usual)
         compare(T, start, 20, tag=tag, room=3)
         T = in_bytes(start, *usual)
