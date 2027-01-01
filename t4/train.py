@@ -238,7 +238,7 @@ class Job:
 
     def new_step(self, done=0):
         run = self.run
-        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"), nest=run.get("nest"), uneven=run.get("uneven", 0), level=run.get("level"), seam=run.get("seam", 0.0), plain=run.get("plain", False), held=run.get("held", 0), power=run.get("power", 3), bytes=run.get("bytes"), common=run.get("common"), kin=run.get("kin", False), school=run.get("school"), spared="slopes" in run.get("teacher", []))
+        S = Step(self.net, run["positions"], engine=run["engine"], without=run.get("without", ()), small=run.get("small"), decided=run.get("decided"), nest=run.get("nest"), uneven=run.get("uneven", 0), level=run.get("level"), seam=run.get("seam", 0.0), plain=run.get("plain", False), held=run.get("held", 0), power=run.get("power", 3), bytes=run.get("bytes"), common=run.get("common"), kin=run.get("kin", False), school=run.get("school"), spared="slopes" in run.get("teacher", []), pick=run.get("pick", 0))
         S.schedule(run["lr"], math.inf if run.get("flat") else self.steps, tail=run["tail"], relation=run["relation"], decay=run["decay"], done=done, warm=run.get("warm", 0), betas=run["betas"],
                    eps=run["eps"], parts=run.get("parts", 1.0))
         if run.get("loud") or run.get("school"):
@@ -392,7 +392,7 @@ class Job:
             if self.teacher:
                 with S.timer("teacher"):
                     laid, spared = self.teacher(rec, weight, S.factor())
-            lift = None
+            picked = None
             if run.get("pick"):
                 recs, weights = [rec], [weight]
                 for _ in range(run["pick"] - 1):
@@ -400,10 +400,10 @@ class Job:
                     recs.append(rings.batch())
                     weights.append(recs[-1][:, 28:32].contiguous().view(torch.float32).view(-1) * each)
                 with S.timer("looks"):
-                    rec, weight, lift = S.pick(recs, weights)
+                    rec, picked = S.pick(recs, weights)
                 if S.done == begun:
                     say(self.picks())
-            self.sum += S.train(rec, weight, run["seed"], laid, spared, lift)
+            self.sum += S.train(rec, weight, run["seed"], laid, spared, picked)
             if S.done % TELL == 0:
                 self.tell()
             if S.done % run["look"] == 0 and S.done < self.steps:

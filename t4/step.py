@@ -23,6 +23,7 @@ Step(net, 131072, school=(2, 12)) learns from positions with so many men alone. 
 import copy
 import math
 import os
+import types
 
 import torch
 
@@ -65,7 +66,7 @@ def both_tables(hi, lo, rhi, rlo, rows):
 
 
 class Step:
-    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False, kin=False, school=None):
+    def __init__(self, net, positions=131072, steps127=False, dev="cuda", engine=False, without=(), small=None, decided=None, nest=None, uneven=0, level=None, seam=0.0, plain=False, held=0, power=3, bytes=None, common=None, spared=False, kin=False, school=None, pick=0):
         """nest: (from, to, share[, floor]): these lanes, whole tiles of 32, also give a quick look of their own, through small layers that foretell the whole network's value, or with a floor a number
         that the value passes in all but this part of the cases. What that adds to the loss weighs this share. Their sums are a part of the whole network's, so a quick look that does not settle a position is no work lost. Networks whose parts answer alone: Yu and others 2018,
         Kusupati and others 2022"""
@@ -76,7 +77,7 @@ class Step:
         rows = Rows(net.pawn, net.baln, dev, net.regions if joined else None, counts, bool(getattr(net, "touch", False)), getattr(net, "shelter", 0), getattr(net, "cells", None), getattr(net, "told", 0))
         mixed = joined and len({(k // (len(net.regions[1]) // 3), b) for k, b in enumerate(net.regions[1])}) > len(set(net.regions[1]))   # whether two phases share a block
         self.k_cells = Module(SOURCE + open(os.path.join(HERE, "prep.h"), encoding="utf-8").read(), rows.defines, "prep.h").kernel("view_cells")
-        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=None if engine else common, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
+        self.board = Board(positions, dev, nest=nest[:2] if nest else None, plain=plain, joined=joined, counts=counts, mixed=mixed, bytes=bytes["one"] if bytes else 0, inward=bool(bytes and "inward" in bytes and not engine), says=bytes.get("says") if bytes else None, common=None if engine else common, looks=pick, **(dict(out=0, options=STILL) if engine else dict(gates=getattr(net, "gates", None))))
         inputs = 2 * len(self.board.read)
         self.tail = Small(small, dev, inputs) if small else Tail(dev, steps127, engine, decided, inputs, uneven=uneven, level=level, plain=plain, held=held, power=power, read=levels(bytes["one"], bytes.get("says")) if bytes else None, spared=spared, sides=net.W3.shape[2] // L2)
         self.nest, self.quick = nest, Tail(dev, engine=engine, inputs=0, floor=nest[3] if len(nest) > 3 else 0, plain=plain) if nest else None
@@ -301,9 +302,17 @@ class Step:
     def pick(self, recs, weights):
         """Out of several batches as many positions as one has, those that teach most. A forward look at each gives its gradient g at the second layer's outputs. It stays with the chance min(1, |g| / t), where
         t makes just one batch of it, and counts 1 over that chance. So the mean gradient is that of all batches and its noise nearly so, while the dear way back is gone once. Evenly spaced marks over the sum of
-        the chances draw them, so nothing waits for the card. Known: Katharopoulos and Fleuret 2018. Gives the records, their weights and 1 over the chances, for train()"""
-        n = recs[0].shape[0]
-        pull = torch.cat([self.forward(rec, weight)[2][0].norm(dim=1) for rec, weight in zip(recs, weights)])
+        the chances draw them, so nothing waits for the card. Known: Katharopoulos and Fleuret 2018. Gives the records and what the looks know of them, for train(): `places` (Board.gather), `gz` with 1 over the
+        chance in it, `value`, the mean `loss` of all batches and their mean gradients of the small layers, and for a second forward pass `weight` and `lift`, 1 over the chance"""
+        n, own, seen = recs[0].shape[0], self.board.cc, []
+        for k, (rec, weight) in enumerate(zip(recs, weights)):
+            self.board.cc = self.board.looks[k]
+            _, o, out = self.forward(rec, weight)
+            seen.append((o.view_slot.view(2, n) + k * self.board.slots, *out))
+        self.board.cc = own
+        places, gz, value, loss, loss2, grads = zip(*seen)
+        gz = torch.cat(gz)
+        pull = gz.norm(dim=1)
         t = pull.sum() / n
         for _ in range(16):
             sure = pull >= t
@@ -313,8 +322,10 @@ class Step:
         ends *= n / ends[-1]
         at = torch.searchsorted(ends, torch.arange(n, device=self.dev) + torch.rand((), device=self.dev, dtype=torch.float64), right=True).clamp(max=len(pull) - 1)
         self.news = (sure.sum(), pull.square().sum() / torch.maximum(pull.square(), pull * t).sum())   # how many go back for sure, and the part of all positions that would be as noisy
-        lift = 1.0 / chance[at]
-        return torch.cat(recs).view(torch.int64)[at].view(torch.uint8), torch.cat(weights)[at] * lift, lift
+        lift, many = 1.0 / chance[at], len(recs)
+        return torch.cat(recs).view(torch.int64)[at].view(torch.uint8), types.SimpleNamespace(places=torch.cat(places, 1)[:, at].view(-1), gz=gz[at] * (lift / many)[:, None], value=torch.cat(value)[at],
+                                                                                             loss=sum(x.sum() for x in loss + loss2) / many, grads={k: sum(g[k] for g in grads) / many for k in grads[0]},
+                                                                                             weight=torch.cat(weights)[at] * lift, lift=lift)
 
     def over_the_seams(self, rec):
         """This share of the positions right at a seam, where one man less or more means another readout, goes to that neighbour, and half of it one man farther away. So two readouts have learned the
@@ -341,9 +352,9 @@ class Step:
         f = 0.5 * (1.0 + math.cos(math.pi * min(1.0, self.done / max(1, self.steps))))
         return f * min(1.0, (self.done + 1) / self.warm) if self.warm else f
 
-    def train(self, rec, weight, seed=0, laid=None, spared=None, lift=None):
+    def train(self, rec, weight, seed=0, laid=None, spared=None, picked=None):
+        """picked: what pick() knows of these records, which makes the forward pass needless, and the weights too"""
         T, f, t = self.timer, self.factor(), self.done + 1
-        self.lift = lift
         rec = self.over_the_seams(rec) if self.seam else rec
         if self.school:
             low, high = self.school
@@ -353,8 +364,17 @@ class Step:
             if self.others is None:   # a readout has four numbers of men. One that has others too stands still, 25 to 28 for example
                 self.shut = [b for b in range(8) if max(4 * b + 1, 2) < low or 4 * b + 4 > high]
                 self.others = {k: getattr(self.tail, k)[self.shut].clone() for k in self.tail.NAMES[:-1]}
-        r, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight, laid, spared)
-        n, self.value, self.lift = rec.shape[0], value, None
+        if picked:
+            with T("lists"):
+                _, o = self.lay_out(rec)
+                self.board.sort_out(o, self.lists.lists)
+            with T("gather"):
+                self.board.gather(o.view_slot, picked.places)
+            gz, value, loss, grads = picked.gz, picked.value, picked.loss, picked.grads
+        else:
+            _, o, (gz, value, loss, loss2, grads) = self.forward(rec, weight, laid, spared)
+            loss = loss.sum() + loss2.sum()
+        n, self.value = rec.shape[0], value
         rate, root, how = self.lr * f / (1.0 - self.betas[0] ** t), (1.0 - self.betas[1] ** t) ** -0.5, (*self.betas, self.eps)
         first = gz + self.first[0] if self.quick else None   # the lanes of the quick look learn from both answers
         if self.fresh or t % 8 == 0:   # the lanes' units change slowly, and any of about their size will do
@@ -383,4 +403,4 @@ class Step:
                 self.tail.draw *= self.open
             self.refresh()
         self.done = t
-        return loss.sum() + loss2.sum()
+        return loss

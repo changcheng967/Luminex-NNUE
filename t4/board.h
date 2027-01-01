@@ -885,3 +885,20 @@ extern "C" __global__ __launch_bounds__(BW * 32, 1) void backward(uint4* hi, uin
         if ((X.x ^ X0.x) | (X.y ^ X0.y) | (X.z ^ X0.z) | (X.w ^ X0.w)) mx[at] = X;
     }
 }
+
+#if LOOKS
+// What backward() reads of the views that pick() in step.py has chosen, out of the looks that saw them, so that no second forward pass is needed. looks [LOOKS] times what forward() leaves in cc, and cc as it
+// would have left it for the new order. from [SLOTS]: a view's look * SLOTS + its slot there, -1 for nobody. A warp takes one group of a tile, a thread eight lanes of two views
+DEV uint4 halves_of(const uint4* looks, int from, int t, int s) {
+    if (from < 0) return make_uint4(0u, 0u, 0u, 0u);
+    const int look = from / SLOTS, v = from % SLOTS, by = v & 8 ? 16 : 0;
+    const uint4 x = looks[((((size_t)look * TILES + t) * (SLOTS / 16) + (v >> 4)) * 8 + (v & 7)) * 4 + s];
+    return make_uint4(x.x >> by & 0xFFFFu, x.y >> by & 0xFFFFu, x.z >> by & 0xFFFFu, x.w >> by & 0xFFFFu);
+}
+extern "C" __global__ __launch_bounds__(512) void gather(const uint4* looks, const int* from, uint4* cc) {
+    const int unit = blockIdx.x * 16 + (threadIdx.x >> 5), t = unit / (SLOTS / 16), g = unit % (SLOTS / 16), lane = threadIdx.x & 31, q = lane >> 2, s = lane & 3;
+    if (t >= TILES) return;
+    const uint4 a = halves_of(looks, from[g * 16 + q], t, s), b = halves_of(looks, from[g * 16 + q + 8], t, s);
+    cc[(((size_t)t * (SLOTS / 16) + g) * 8 + q) * 4 + s] = make_uint4(a.x | b.x << 16, a.y | b.y << 16, a.z | b.z << 16, a.w | b.w << 16);
+}
+#endif

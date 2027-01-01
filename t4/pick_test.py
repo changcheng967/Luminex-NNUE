@@ -1,7 +1,7 @@
 """step.py's pick() on the run's own batches: does the gradient of the picked positions stay that of all that were looked at, and how quiet is it?
     python t4/pick_test.py FOLDER [RUN]        the folder with the held-out sets. RUN is a run with `pick`, V83 as a rule, and the network is V75's end
 For each of SETS times four batches: the small layers' gradient on each of the batches, and on the one that pick() makes of them. Their differences should scatter around nought, and the picked one's
-noise from set to set should be near that of four batches"""
+noise from set to set should be near that of four batches. Then what a second forward pass over the picked ones would leave for the way back, against what gather() brings out of the looks"""
 import os
 import sys
 import tempfile
@@ -43,7 +43,8 @@ def main():
     for _ in range(SETS):
         sets = [draw() for _ in range(run["pick"])]
         plain = [slopes(*x) for x in sets]
-        rows.append(torch.stack((plain[0], torch.stack(plain).mean(0), slopes(*S.pick(*zip(*sets))))))
+        rec, picked = S.pick(*zip(*sets))
+        rows.append(torch.stack((plain[0], torch.stack(plain).mean(0), slopes(rec, picked.weight, picked.lift))))
     one, whole, picked = torch.stack(rows, 1)
     off = picked - whole
     z = off.mean(0) / (off.std(0) / SETS ** 0.5).clamp(min=1e-30)
@@ -54,14 +55,30 @@ def main():
     sure, part = (float(x) for x in S.news)
     say(f"{'ok  ' if ok else 'FAIL'} the picked positions' gradient: {int(used.sum()):,} numbers of the small layers over {SETS} times {run['pick']} batches. {float((z.abs() > 2).double().mean()):.1%} of them lie more than two "
         f"errors from the whole's (4.6 by chance), the farthest {float(z.abs().max()):.1f}. As quiet as {quiet[2]:.2f} batches where all {run['pick']} are {quiet[1]:.2f}, by pick()'s own count {part * run['pick']:.2f}. {sure:,.0f} go back for sure")
+    _, o = S.lay_out(rec)
+    S.board.sort_out(o, S.lists.lists)
+    S.board.gather(o.view_slot, picked.places)
+    mine = S.board.roots()[o.view_slot.long()].int()
+    S.lift = picked.lift
+    _, o, out = S.forward(rec, picked.weight)
+    S.lift = None
+    other, size = S.board.roots()[o.view_slot.long()].int(), float(out[0].norm() / picked.gz.norm())
+    apart, angle = (mine - other).abs(), float((out[0].double() * picked.gz.double()).sum() / (out[0].double().norm() * picked.gz.double().norm()))
+    same = float((apart == 0).double().mean()) > 0.999 and angle > 0.9999 and 0.97 < size < 1.03 and float((mine > 4).double().mean()) > 0.05
+    say(f"{'ok  ' if same else 'FAIL'} what gather() brings: {float((apart == 0).double().mean()):.5%} of {apart.numel():,} roots are those of a second forward pass, the largest distance {int(apart.max())}, "
+        f"{float((mine > 4).double().mean()):.0%} of them above nought. The gradients point the same way ({angle:.7f}), theirs {size:.4f} times as large")
+    ok = ok and same
     sets, times = [draw() for _ in range(run["pick"])], []
     for picks in (False, True):
         for k in range(30):
             if k == 10:
                 torch.cuda.synchronize()
                 t = time.time()
-            rec, weight, lift = S.pick(*zip(*sets)) if picks else (*sets[k % len(sets)], None)
-            S.train(rec, weight, 1, None, None, lift)
+            if picks:
+                rec, picked = S.pick(*zip(*sets))
+                S.train(rec, None, 1, picked=picked)
+            else:
+                S.train(*sets[k % len(sets)], 1)
         torch.cuda.synchronize()
         times.append((time.time() - t) / 20 * 1000)
     say(f"[PICK] a plain step takes {times[0]:.1f} ms, one that picks {times[1]:.1f}, {times[1] / times[0]:.2f} times as long. So it learns {quiet[2] * times[0] / times[1]:.2f} times as much a second")

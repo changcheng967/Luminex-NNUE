@@ -92,7 +92,7 @@ class Board:
     out: tiles whose gradients backward() leaves in gx, 8 for the relation table's lanes. gates: what the second layer reads, see GATED in board.h, and plain, joined, mixed, counts and bytes, see PLAIN, JOINED, MIXED, COUNTS and BYTES there. says: a name in SAYS. common: a name in COMMON. nest: (from, to), the
     lanes that give a quick look."""
 
-    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None, plain=False, joined=False, bytes=0, inward=False, counts=False, mixed=False, says=None, common=None):
+    def __init__(self, positions, dev="cuda", fw=16, bw=12, win=1024, out=8, options=(), gates=None, nest=None, plain=False, joined=False, bytes=0, inward=False, counts=False, mixed=False, says=None, common=None, looks=0):
         self.windows, self.margin, self.push, self.leak, self.inward = ((2.0, 4.0), (2.0, 4.0)), 0.25, 0.0, 0, (0.0, 0.0)   # with bytes: the windows of the board's sums and of the relation table's, see BYTES in board.h
         win = 256 if bytes else win   # groups of 16 views between two moves of the sums out of 16 bits. The pushes of a lane that lies beyond its edge in most views go one way, 4 units each
         self.N, self.dev, self.fw, self.bw, self.gates, self.nest = positions, dev, fw, bw, gates, nest
@@ -100,8 +100,10 @@ class Board:
         self.shared = relation_lanes(gates, dev)
         self.slots = slots_for(positions)
         self.chunks = self.slots // 16 // CHUNK + BLOCKS
-        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], PLAIN=int(plain), JOINED=int(joined), MIXED=int(mixed), COUNTS=int(counts), BYTES=int(bytes), INWARD=int(inward), SAYS=SAYS[says], COMMON=COMMON[common], SPLIT=int(gates == "pawns"), **(dict(NEST0=nest[0] // 32, NEST=nest[1] // 32) if nest else {})), "board.h", options)
+        self.mod = Module(open(os.path.join(HERE, "board.h"), encoding="utf-8").read(), dict(SLOTS=self.slots, FW=fw, BW=bw, WIN=win, GT=out, GATED=GATES[gates], PLAIN=int(plain), JOINED=int(joined), MIXED=int(mixed), COUNTS=int(counts), **({"LOOKS": looks} if looks else {}), BYTES=int(bytes), INWARD=int(inward), SAYS=SAYS[says], COMMON=COMMON[common], SPLIT=int(gates == "pawns"), **(dict(NEST0=nest[0] // 32, NEST=nest[1] // 32) if nest else {})), "board.h", options)
         self.k_sort, self.k_catch = self.mod.kernel("sort_out"), self.mod.kernel("catch_up")
+        self.looks = torch.empty((looks, TILES, self.slots, 32), dtype=torch.uint8, device=dev) if looks else None   # what forward() leaves in cc of each of the batches that pick() in step.py looks at
+        self.k_gather = self.mod.kernel("gather") if looks else None
         self.kf = self.mod.kernel("forward", (ROWS * 16 + DENSE * 16) * 4, "shared")
         self.kb = self.mod.kernel("backward", (ROWS * 16 + 8 * 32 * OUTS) * 4, "shared")
         part = lambda: torch.zeros((BLOCKS * TILES, ROWS, 16), dtype=torch.int32, device=dev)   # noqa: E731
@@ -210,6 +212,12 @@ class Board:
     def forward(self, o, lists):
         """Fills zs, a view's share of the nine sums, and cc. xr has the sums of the relation rows"""
         self.kf(self.hi, self.xr, self.bias, o.ustart, o.bg, self.most, o.gkind, lists, self.dense, self.sets, self.mask, self.w2f, self.cc, self.zs, self.early, *(float(x) for w in self.windows for x in w), float(self.margin), int(self.leak), *((self.common_words,) if self.common else ()), grid=self.chunks, block=32 * self.fw)
+
+    def gather(self, slot_of, places):
+        """cc for a new order of views that the looks have seen. slot_of: their slots now, places: their look times SLOTS plus their slot there"""
+        source = torch.full((self.slots,), -1, dtype=torch.int32, device=self.dev)
+        source[slot_of.long()] = places.int()
+        self.k_gather(self.looks, source, self.cc, grid=TILES * (self.slots // 16) // 16 + 1, block=512)
 
     def roots(self):
         """What forward() left for backward(): the activations' roots in steps of 1/255, uint8 [slots, lanes]"""
