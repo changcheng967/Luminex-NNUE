@@ -1,13 +1,13 @@
 {
   "like": "V83",
   "name": "V85",
-  "what": "V83 with a scout: a tiny network of 64 lanes draws the positions that get a look, three batches out of nine, and the push that keeps sums inside their windows counts as much as in a plain step. By the count such a step is worth five plain batches, so it has the rate for that, and as many steps as V75's time allows",
+  "what": "V83 with a scout: a tiny network of 64 lanes draws the positions that get a look, three batches out of nine, and the push that keeps sums inside their windows counts as much as in a plain step. Such a step is worth 4 plain batches by the small layers' numbers and 4.9 by its own count, so it has the rate for 4.4, and as many steps as V75's time allows",
   "pick": 3,
   "scout": [
     "scout-64",
     9
   ],
   "steps": 49000,
-  "lr": 0.003935,
-  "eps": 2.24e-08
+  "lr": 0.00369,
+  "eps": 2.38e-08
 }
