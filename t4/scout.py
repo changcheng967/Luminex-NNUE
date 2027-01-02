@@ -12,7 +12,7 @@ import torch
 
 from cuda import Module
 
-BLOCKS = 320
+BLOCKS = 1280   # of threads, more than run at once, so that none of the card's processors ends late
 
 
 class Scout:

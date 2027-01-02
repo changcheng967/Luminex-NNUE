@@ -69,16 +69,19 @@ def both_tables(hi, lo, rhi, rlo, rows):
 
 def drawn(pull, n):
     """n places out of all, each with the chance min(1, pull / t), where t makes just n of them. Evenly spaced marks over the sum of the chances draw them, so nothing waits for the card. Gives the places,
-    all chances, how many of them are 1, and t"""
-    t = pull.sum() / n
-    for _ in range(16):
-        sure = pull >= t
-        t = (pull * ~sure).sum() / (n - sure.sum()).clamp(min=1)
+    all chances, how many of them are 1, and t. A part of the places is enough to find t to half a percent. What is missing then the chances make up for, all by one factor, so they are still what
+    the draw goes by"""
+    every = max(1, len(pull) // 131072)
+    some, part = pull[::every], n / every
+    t = some.sum() / part
+    for _ in range(12):
+        sure = some >= t
+        t = (some * ~sure).sum() / (part - sure.sum()).clamp(min=1)
     chance = (pull / t.clamp(min=1e-30)).clamp(max=1.0)
     ends = chance.double().cumsum(0)
-    ends *= n / ends[-1]
-    marks = torch.arange(n, device=pull.device) + torch.rand((), device=pull.device, dtype=torch.float64)
-    return torch.searchsorted(ends, marks, right=True).clamp(max=len(pull) - 1), chance, sure.sum(), t
+    more = n / ends[-1]
+    marks = (torch.arange(n, device=pull.device) + torch.rand((), device=pull.device, dtype=torch.float64)) / more
+    return torch.searchsorted(ends, marks, right=True).clamp(max=len(pull) - 1), chance * more.float(), (pull >= t).sum(), t
 
 
 class Step:
