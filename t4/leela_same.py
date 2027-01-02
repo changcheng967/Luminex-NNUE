@@ -1,7 +1,7 @@
 """Whether Leela's network says the same on another machine as on ours: rows of our public dataset are scored again there and compared with all that the files keep of her. leela_test.py looks at
 won less lost alone, and a fault in the chance of a draw or in the moves would go unseen there.
 
-    python t4/leela_same.py [ROWS]        with leela.py, ROWS of each kind
+    python t4/leela_same.py [ROWS [FILE ...]]        with leela.py, ROWS of each kind, or of these files of the dataset
 
     import leela_same
     leela_same.main(judge)                with another scorer, called like leela.Judge
@@ -50,10 +50,10 @@ def said(name, most):
     return out
 
 
-def main(judge=None, most=10_000):
+def main(judge=None, most=10_000, names=FILES):
     judge = judge or leela.Judge(leela.fetch(tempfile.gettempdir()))
     bad = 0
-    for name in FILES:
+    for name in names:
         old = said(name, most)
         n, wide = len(old), max(len(r["moves"]) for r in old)
         rows = np.frombuffer(b"".join(row(r["board"].fen(en_passant="xfen")) for r in old), np.uint8).reshape(n, 34).copy()
@@ -78,4 +78,4 @@ def main(judge=None, most=10_000):
 
 
 if __name__ == "__main__":
-    sys.exit(not main(most=int(sys.argv[1]) if len(sys.argv) > 1 else 10_000))
+    sys.exit(not main(None, int(sys.argv[1]) if len(sys.argv) > 1 else 10_000, sys.argv[2:] or FILES))

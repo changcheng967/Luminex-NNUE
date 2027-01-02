@@ -103,7 +103,7 @@ STORED = {"off": "random", "step": "random", "own": "extra", "tree": "extra",   
           "walk-luxpack": "extra", "still-luxpack": "sharp",                     # the same rows in our own format
           "away50": "games", "away100": "games"}                               # the games of seven months with other values, made by twins.py
 DATASET, FOLDERS = "changcheng967/luminex-training-data", {"own-steps": "random"}   # our public dataset, and the source that a folder's luxpack files join. Those alone that a notebook has written,
-                                                                                    # NUMBER-PASS.luxpack: the others are the store's
+                                                                                    # NUMBER-PASS.luxpack, and passes-NNN.luxpack that joins them: the others are the store's
 RANDOM = (615448796, 614437942, 615293076, 615135384, 639619588, 639658450, 639959418, 663480334)
 SEARCHED = [int(x) for x in """
 4206226852 4213514622 4218994274 4211848082 4175653984 4173622096 4216034178 4233816860 4219857772 4181462456 4582804784 4241728228 4200919256
@@ -157,7 +157,7 @@ def folder(name, site=SITE):
     out, url = [], f"{site}/api/datasets/{DATASET}/tree/main/{name}?limit=1000"
     while url:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "binpack-feed/1"}), timeout=60) as r:
-            out += [(x["path"], x["size"]) for x in json.load(r) if re.search(r"/\d+-\d+\.luxpack$", x["path"])]
+            out += [(x["path"], x["size"]) for x in json.load(r) if re.search(r"/(\d+|passes)-\d+\.luxpack$", x["path"])]
             url = next((x.split(";")[0].strip(" <>") for x in (r.headers.get("Link") or "").split(",") if 'rel="next"' in x), None)
     return sorted(out)
 
