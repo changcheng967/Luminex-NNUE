@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-FULL, BACK, REST, PLAIN = 14.9, 17.5, 7.0, 36.0   # milliseconds for 131,072 positions: a look, lists and way back, what every step has, a plain step
+FULL, BACK, REST, PLAIN = 19.2, 35.4, 7.0, 53.0   # milliseconds for 131,072 positions as the card has them: a look, lists and way back, what every step has beside them, a plain step
 
 
 def sides(rec):
@@ -104,11 +104,12 @@ def main():
                 say(f"[SCOUT] after {steps:,} steps: E[g2] / E[g]2 {float(g.square().mean() / g.mean() ** 2):.1f}, four full looks are worth {full:.2f} batches, {full / (4 * FULL + BACK + REST) * PLAIN:.2f} times a plain step's pace")
                 for s in scouts:
                     q = torch.cat([s(*sides(rec), about) for rec, _, about in sets])
-                    here, text, ways = g > 0, [], {(c, k): worth(g, q, c, k) for c in (2, 3, 4, 6) for k in (1, 2, 3)}
-                    for cost in (0.5, 1.0, 2.0):
+                    here, text, ways = g > 0, [], {(c, k): worth(g, q, c, k) for c in (2, 3, 4, 6) for k in (1, 2, 3, 4, 5)}
+                    for cost in (0.8, 1.2):
                         best = max((x / (cost * c * k + FULL * k + BACK + REST) * PLAIN, c, k) for (c, k), x in ways.items())
                         text.append(f"{best[0]:.2f} at {cost} ms a batch ({best[1]} x {best[2]})")
                     alone = float(g.square().mean() / ((g.square() / q).mean() * q.mean()))
+                    say("[SCOUT]   worth of c x k: " + ", ".join(f"{c} x {k} {x:.2f}" for (c, k), x in ways.items() if k > 1))
                     say(f"[SCOUT]   {s.rows.out_features} lanes: goes with the pull {float(torch.corrcoef(torch.stack((q[here].log(), g[here].log())))[0, 1]):.2f}, alone {alone:.2f}, pace " + ", ".join(text))
             if gone >= minutes:
                 break
