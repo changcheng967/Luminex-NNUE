@@ -32,7 +32,8 @@ less an even position weighs, `gates` a form of gates for the second layer's inp
 look of their own, from and to, the share of its loss and perhaps a floor, see step.py. `drawn` lets the run begin from
 nothing, all weights at random ("alike": with the same rows in every block of the board table), and `start` lends its vocabularies alone. `warm`: over so many steps the rate rises in the
 beginning. `more` lists sets in feed.MORE from which the source `ex` comes, and packages in feed.STORED: our own rows after a quiet move join `rm` and `rr`, those of our own games `ex`, sharp positions with the worth of their best quiet move `sh`, whose values `lift` raises, and the positions behind these moves `sb`, see feed.py. `needs`: a list leaves the
-run out until each of these packages has so many files. `older` is how many GB of feed.OLDER join the games, other ones in every job. `t91` leaves the games of test91
+run out until each of these packages has so many files. `older` is how many GB of feed.OLDER join the games, other ones in every job. `fresh` says for a source how many MB
+of its files come each second in place of feed.RATE, where a run would read the same chunks several times: {"games": 20}. It may change while a run goes on. `t91` leaves the games of test91
 alone, under BT4's labels ("bt4") or the values of Leela's own search ("search"). `loud`, for a finishing run: the small layers learn positions in which the side to move can win something at once,
 1 whatever Leela plays there, 2 where her move takes nothing, as in all other runs. The first layer's bias stands still as well, and the held-out sets give just such positions. `seam`: this share of the
 positions right where the number of men switches the readout learns in the neighbour, see step.py. `regions` (a fact and a table of blocks): the king's places are joined into
@@ -78,6 +79,7 @@ BATCHES = 160   # from which the curves of a loss are read
 RECIPE = ("name", "steps", "positions", "lr", "tail", "relation", "decay", "eps", "betas", "seed", "start")
 REST = ("what", "engine", "sources", "decoders", "fill", "choose", "look", "worst", "minutes", "save_minutes")
 MAY = ("sides", "shelter", "without", "small", "decided", "uneven", "level", "gates", "nest", "drawn", "warm", "more", "older", "flat", "t91", "random", "loud", "seam", "origin", "plain", "regions", "men", "lanes", "held", "power", "curve", "calm", "needs", "bytes", "lift", "shapes", "counts", "bars", "common", "draw", "teacher", "touch", "kin", "school", "wake", "parts", "cells", "told", "pick", "scout")
+FREE = ("fresh",)   # what it may say beside them and may change while the run goes on
 
 
 def usual(rec, value, quick):
@@ -114,7 +116,7 @@ def read_run(path):
         run = json.load(f)
     if "like" in run:
         run = {**read_run(file_of(run.pop("like"))), **run}
-    odd = sorted((set(run) ^ {*RECIPE, *REST}) - {*MAY})
+    odd = sorted((set(run) ^ {*RECIPE, *REST}) - {*MAY, *FREE})
     if odd:
         raise SystemExit(f"{path}: {', '.join(odd)}: missing, or not known")
     return run
@@ -229,7 +231,8 @@ class Job:
 
         def work():
             try:
-                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91"), random=run.get("random")), loud=run.get("loud", 0), by=run.get("men"), calm=run.get("calm", False), lift=run.get("lift", 0.0), draw=run.get("draw"))
+                feed = Feed(seed=seed, folder=self.work, ring=ring, decoders=run["decoders"], listed=feed_files(more=run.get("more", ()), older=1e9 * run.get("older", 0), seed=seed, t91=run.get("t91"), random=run.get("random")), loud=run.get("loud", 0), by=run.get("men"), calm=run.get("calm", False), lift=run.get("lift", 0.0), draw=run.get("draw"),
+                            rate={source: 1e6 * mb for source, mb in run.get("fresh", {}).items()})
                 self.rings = Rings(feed.fill, {kind: (k, ring[kind], run["sources"][kind]["draws"]) for kind, (k, _) in self.shares.items()}, seed)
                 self.feed = feed
             except Exception as e:

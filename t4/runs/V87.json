@@ -1,0 +1,8 @@
+{
+  "like": "V75",
+  "name": "V87",
+  "what": "V75 with 20 MB a second of Leela's games in place of 8, so each chunk is read once and not twice. What such a run learns seems to go with the different games that it reads: V85 drew four times as many positions out of the same files as V75 and ended level with it, and V83's lead began with the 9 GB of other games that its second job brought",
+  "fresh": {
+    "games": 20
+  }
+}

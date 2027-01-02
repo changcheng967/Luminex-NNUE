@@ -1,0 +1,8 @@
+{
+  "like": "V83",
+  "name": "V88",
+  "what": "V83 with 32 MB a second of Leela's games in place of 8, as many as its four batches a step can read once. V86 asks the same picks on the usual stream and V87 the plain steps on a faster one",
+  "fresh": {
+    "games": 32
+  }
+}
