@@ -1,6 +1,6 @@
 """How well a tiny network that knows the label foretells how hard a position will pull on the big one. If it does, a step can let it sort out which positions deserve a look by the whole network, and pick()
 in step.py takes out of those the ones that go back. A small model that learns beside the big one which examples deserve work is known: Katharopoulos and Fleuret 2017, Coleman and others 2020.
-    python t4/scout_test.py FOLDER MINUTES [LANES ...]        the folder with the held-out sets. The big network is V75's end, which stands still
+    [NET=V75] python t4/scout_test.py FOLDER MINUTES [LANES ...]        the folder with the held-out sets. The big network is the end of the run NET, which stands still
 Each scout has 768 inputs for a view, man by square, LANES lanes, 32 numbers and one answer s. A step whose chances go with s has the noise E[g2 / s] E[s], so g2 / s + s is what it learns to make small
 (Neyman 1934). At the end each goes into the store as scout-LANES. Every minute, on fresh batches: how s goes with the true pull, and how fast a step would learn that draws c batches for each of the k that the whole network looks at, one of which goes back"""
 import math
@@ -73,7 +73,8 @@ def main():
     work, run, minutes = tempfile.mkdtemp(), read_run("t4/runs/V83.json"), float(sys.argv[2])
     job = Job(run, sys.argv[1], work, None)
     job.start_feeding(0)
-    job.net = files.read(store.get("V75-net", store.steps("V75-net")[0][0], "V75.nnue", os.path.join(work, "V75.nnue")))
+    name = os.environ.get("NET", "V75")
+    job.net = files.read(store.get(f"{name}-net", store.steps(f"{name}-net")[0][0], f"{name}.nnue", os.path.join(work, f"{name}.nnue")))
     job.feeding.join()
     if job.dead:
         raise job.dead
